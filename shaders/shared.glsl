@@ -13,6 +13,7 @@
 #define FLAG_GLOSSY 1024u // waxy leaf top: gets a specular sun highlight
 #define FLAG_SEA 4096u    // globe: the water is sea (deep blue, salt), not a lake or river
 #define FLAG_LAWN 8192u   // a blade of the lawn (lawn.glsl): an impostor hit on the ground
+#define FLAG_SNOW 32768u  // snow lying on a plant (tools/snow_trees.py: triangles of material 3): main.rgen's snow light
 #define FLAG_AIRCRAFT 16384u // the aircraft (aircraft.rchit): roughness, metal in the payload's trans, emission in wtan
 #define MAX_VARIANTS 256 // atlas slots (one per plant variant)
 #define MAX_SPECIES 64
@@ -154,6 +155,20 @@ vec3 foliageLook(vec3 alb, uint look, uint seed) {
     } else if (look == 6u) t = vec4(1.19, 1.12, 0.90, 0.62);
     else return alb;
     return mix(alb, l * t.rgb, t.a);
+}
+
+// Winter foliage (the snow scene): a conifer's needles in the cold are a deep, dull blue-green,
+// with none of summer's yellow; and frost and blown powder whiten what faces the sky a little
+// (`up`: the surface normal's upward part). And rime: some sprays of needles are frozen white,
+// in patches of 10-40 cm through the crown, inside it too (`wp`: the place; `r`: a random number
+// of the leaf, 0.5 where there is none: the impostor's texels).
+vec3 winterNeedles(vec3 alb, float up, vec3 wp, float r) {
+    float l = dot(alb, vec3(0.30, 0.59, 0.11));
+    alb = mix(alb, l * vec3(0.72, 1.02, 0.86), 0.65) * 0.78;
+    alb = mix(alb, vec3(0.80, 0.82, 0.85), 0.22 * smoothstep(0.0, 0.8, up));
+    float fn = vnoise(wp.xz * 4.2 + wp.y * 2.9) * 0.6 + vnoise(wp.zx * 13.0 - wp.y * 9.0) * 0.4;
+    float frost = smoothstep(0.5, 0.82, fn * 0.62 + r * 0.38 + 0.2 * up);
+    return mix(alb, vec3(0.74, 0.79, 0.84), 0.8 * frost);
 }
 
 vec3 treeTint(uint seed, float leafiness) {

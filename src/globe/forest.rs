@@ -52,6 +52,22 @@ pub struct Species {
     pub deadwood: Vec<usize>,
     /// per variant: the biomes it grows in (bit = biomes.rs number; bit 0 = no biome data)
     pub biomes: Vec<u16>,
+    /// the time of year the plants grow in (snow.rs season: 1 midwinter in the north); None: no
+    /// snow, every plant in leaf
+    pub winter: Option<f32>,
+}
+
+/// A plant's winter state where snow lies (rt.glsl plantLook; impostor.rchit / impostor.rint):
+/// an evergreen in the cold, or a rock or log with snow on it; a broadleaf without its leaves.
+pub const LOOK_WINTER: u32 = 7;
+pub const LOOK_BARE: u32 = 8;
+/// Trees that keep their foliage through the winter.
+const EVERGREEN: &[&str] = &["Spruce", "Pine", "Palm", "Bamboo"];
+
+/// A random number in [0, 1) from the generator's state, without drawing from it: what snow
+/// decides must not move the plants (the same forest stands there in summer).
+fn aside(rng: &Rng, salt: u64) -> f64 {
+    (hash(rng.0 ^ salt) >> 11) as f64 / (1u64 << 53) as f64
 }
 
 /// Biomes an understory species belongs to (bit per biomes.rs number), by catalog name: desert
@@ -189,6 +205,12 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
     let (u0, v0, s) = id.uv();
     let edge = id.edge();
     let mut rng = Rng(hash(0xA5A5 ^ ((id.face as u64) << 56) ^ ((id.x as u64) << 24) ^ id.y as u64));
+    // Snow (snow.rs): can any lie on this tile (its centre's climate, 400 m higher)? Then each
+    // plant asks for its own place.
+    let winter = sp.winter.filter(|w| {
+        let (la, lo) = lat_lon(id.center_dir());
+        super::snow::cover(la, lo, terrain.height(la, lo) + 400.0, *w) > 0.0
+    });
     // (spacing m, layer): 0 shrubs, 1 ferns, 2 grass, 3 deadwood, 4 rocks
     for (spacing, layer) in [(3.4f64, 0u32), (2.1, 1), (2.3, 2), (6.0, 3), (5.0, 4)] {
         let n = (edge / spacing).ceil() as usize;
@@ -196,6 +218,7 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
             for i in 0..n {
                 let (fu, fv) = ((i as f64 + rng.f()) / n as f64, (j as f64 + rng.f()) / n as f64);
                 let (r_keep, r_pick, r_size, r_yaw) = (rng.f(), rng.f(), rng.f(), rng.f());
+                let r_snow = aside(&rng, 0x5EED_51DE);
                 let d = face_dir(id.face, u0 + fu * s, v0 + fv * s);
                 let (lat, lon) = lat_lon(d);
                 // (the class from a point up to ~7 m away: the land cover's 10 m pixels have
@@ -205,6 +228,13 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                 let Some(g) = terrain.cover.class_group(lat + jn, lon + je) else { continue };
                 use super::landcover as lc;
                 let biome = tree_biome(terrain, lat, lon);
+                // Under snow: grass and ferns are buried, of the shrubs only the tallest twigs
+                // stand out of it, a share of the rocks and logs show, with snow on them
+                let snowed = winter.map(|w| super::snow::cover(lat, lon, terrain.height(lat, lon), w) as f64).unwrap_or(0.0);
+                let wintry = snowed > 0.0 && r_snow < snowed;
+                if wintry && (layer == 1 || layer == 2 || (layer == 0 && (r_snow * 977.0).fract() > 0.3) || (layer >= 3 && (r_snow * 977.0).fract() > 0.7)) {
+                    continue;
+                }
                 // deserts and dry scrub: dry grass only, and far fewer plants (mostly bare ground)
                 let arid = biome == b::DESERT;
                 let dryish = matches!(biome, b::SAVANNA | b::MEDITERRANEAN);
@@ -321,7 +351,7 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                         rec[ri * 4 + ci] = (*v as f32).to_bits();
                     }
                 }
-                let lk = if layer <= 1 { look(biome, true) } else { 0 };
+                let lk = if wintry { if layer == 0 { LOOK_BARE } else { LOOK_WINTER } } else if layer <= 1 { look(biome, true) } else { 0 };
                 rec[12] = vid as u32 | seed << 8 | dry << 21 | lk << 28;
                 let (bmin, bmax) = (info.bmin, info.bmax);
                 let mut lo = [f32::MAX; 3];
@@ -447,24 +477,32 @@ pub struct Roles {
     biome: Vec<Vec<(usize, f32, bool)>>,
     /// wet-ground species, weight, temperate only (not in the tropics)
     wet: Vec<(usize, f32, bool)>,
+    /// per species: its snow-laden fork (tools/snow_trees.py: the species "<name>_Snow"), if there
+    snow_of: Vec<Option<usize>>,
+    /// per species: it keeps its foliage through the winter
+    evergreen: Vec<bool>,
 }
 
 impl Roles {
     pub fn new(im: &Species) -> Self {
-        let find = |k: &str| im.species.iter().position(|s| s.0.contains(k) && !s.1.is_empty());
+        // (the snow-laden forks are not species of their own: a tree becomes one where snow lies)
+        let fork = |n: &str| n.ends_with("_Snow");
+        let find = |k: &str| im.species.iter().position(|s| s.0.contains(k) && !fork(&s.0) && !s.1.is_empty());
         let resolve = |list: &[(&str, f32)]| -> Vec<(usize, f32, bool)> {
             list.iter().filter_map(|(n, w)| find(n).map(|i| (i, *w, CONIFERS.iter().any(|c| n.contains(c))))).collect()
         };
         let mut biome: Vec<Vec<(usize, f32, bool)>> = BIOME_TREES.iter().map(|l| resolve(l)).collect();
         let temperate = biome[4].clone();
-        let any: Vec<(usize, f32, bool)> = (0..im.species.len()).filter(|i| !im.species[*i].1.is_empty()).map(|i| (i, 1.0, false)).collect();
+        let any: Vec<(usize, f32, bool)> = (0..im.species.len()).filter(|i| !im.species[*i].1.is_empty() && !fork(&im.species[*i].0)).map(|i| (i, 1.0, false)).collect();
         for b in biome.iter_mut() {
             if b.is_empty() {
                 *b = if temperate.is_empty() { any.clone() } else { temperate.clone() };
             }
         }
         let wet = WET_TREES.iter().filter_map(|(n, w)| find(n).map(|i| (i, *w, n.contains("Poplar")))).collect();
-        Roles { biome, wet }
+        let snow_of = im.species.iter().map(|s| im.species.iter().position(|t| t.0 == format!("{}_Snow", s.0) && !t.1.is_empty())).collect();
+        let evergreen = im.species.iter().map(|s| EVERGREEN.iter().any(|e| s.0.contains(e))).collect();
+        Roles { biome, wet, snow_of, evergreen }
     }
 
     fn is_empty(&self) -> bool {
@@ -594,6 +632,13 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
             let field = |sp: usize| (CONTRAST as f32 * (field_at(sp, sp as f64, fu, fv) - 0.5)).exp();
             let biome = tree_biome(terrain, lat, lon);
             let Some(sp) = roles.pick(biome, alt, wet, cool, &field, rng.f() as f32) else { continue };
+            // Where snow lies (snow.rs: the climate here, now) the tree is in its winter state: a
+            // conifer loaded with snow (its species' fork), a broadleaf bare. Along the snowline
+            // by chance, tree by tree, so the white thins out downhill instead of ending at a line.
+            let snowed = im.winter.map(|w| super::snow::cover(lat, lon, alt, w) as f64).unwrap_or(0.0);
+            let wintry = snowed > 0.0 && aside(&rng, 0x5EED_51DE) < snowed;
+            let winter_look = if roles.evergreen[sp] { LOOK_WINTER } else { LOOK_BARE };
+            let sp = if wintry { roles.snow_of[sp].unwrap_or(sp) } else { sp };
             let vars = &im.species[sp].1;
             // variants run from old (large) to young: stands of an age, also as smooth bands
             let age = (field_at(im.species.len(), 101.0, fu, fv) as f64 * 1.3 - 0.15 + (rng.f() - 0.5) * 0.35).clamp(0.0, 0.999);
@@ -637,7 +682,7 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
             }
             // levels coarser than the finest (impostor.rint thins the trees on with distance)
             let k = (TREE_LEVEL - id.level).min(7) as u32;
-            rec[12] = vid as u32 | seed << 8 | dryness(biome) << 21 | k << 25 | look(biome, false) << 28;
+            rec[12] = vid as u32 | seed << 8 | dryness(biome) << 21 | k << 25 | (if wintry { winter_look } else { look(biome, false) }) << 28;
             // tile-local bounds of the transformed box
             let (bmin, bmax) = (info.bmin, info.bmax);
             let mut lo = [f32::MAX; 3];

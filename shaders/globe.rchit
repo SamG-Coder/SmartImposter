@@ -69,6 +69,7 @@ float fbmN(vec2 p, int octaves) {
     }
     return s / norm;
 }
+#include "snow.glsl"
 
 // ---- shoreline field (tiles.rs water_field) and water level grid (water_levels), stored after
 // each tile's vertices: cell size, LG x LG levels, FIELD x FIELD bytes
@@ -544,9 +545,56 @@ void main() {
     // (ETOPO blurred: below sea level there). Low land alone is not enough: all of south Florida
     // is under 4 m, and every pond in the Everglades got a beach.
     bool seaSide = elev < 4.0 && elevAt(elevUV(upE), 3.0) < 0.5;
+    // Snow, where the climate has it lying (snow.glsl: the place's temperature from its latitude,
+    // longitude and height and the time of year). The snowline is not a contour: slopes that face
+    // the pole keep their snow longer and lower than those that face the sun, and it ends in
+    // patches and tongues (hollows and drifts hold it, knolls lose it first). Cliffs shed it, the
+    // waterline is wet and bare, and a cold desert gets too little for more than a dusting.
+    // (Worked out before the ground itself: what lies wholly under snow needs none of its scans.)
+    float snowS = 0.0, snowClim = 0.0;
+    bool ice = false;
+    vec3 east = vec3(1.0, 0.0, 0.0), north = vec3(0.0, 0.0, -1.0);
+    if (g.snow.w > 0.5 && (!water || lake)) {
+        vec2 Tc = climateTemp(lat, degrees(atan(upE.y, upE.x)), elev, g.snow.z);
+        if (snowCover(Tc - 6.0) > 0.0) {
+            float fBig = 1.0 - smoothstep(60.0, 250.0, footprint), fFine = 1.0 - smoothstep(4.0, 16.0, footprint);
+            float nBig = mix(0.5, fbmN(uvm * 0.0037 + 91.0, 3), fBig), nFine = mix(0.5, fbmN(uvm * 0.055 + 67.0, 3), fFine);
+            // Lakes freeze over where it is well below freezing (the large lakes of milder land
+            // stay open), and the snow lies on the ice, blown off it in places.
+            if (water && Tc.x + (nBig - 0.5) * 3.0 < -4.0) {
+                water = false;
+                lake = false;
+                ice = true;
+                depth = 0.0;
+                n = up;
+                ng = up;
+            }
+            if (!water) {
+                snowClim = snowCover(Tc);
+                east = normalize(mat3(gl_ObjectToWorldEXT) * cross(vec3(0.0, 0.0, 1.0), upE) + vec3(1e-5, 0.0, 0.0));
+                north = cross(up, east);
+                float slope = 1.0 - max(dot(ng, up), 0.0);
+                float facing = clamp(dot(ng, north) * sign(lat) * 2.5, -1.0, 1.0); // 1: faces the pole
+                float dT = -2.2 * facing + (nBig - 0.5) * 5.0 + (nFine - 0.5) * 2.2;
+                float s = snowCover(Tc + dT);
+                // (thin snow lies in patches, not as a grey film: sharpened up close)
+                s = mix(s, smoothstep(0.3, 0.7, s + (nFine - 0.5) * 0.5), fFine);
+                s *= 1.0 - smoothstep(0.34, 0.5, slope + (nBig - 0.5) * 0.1 + (nFine - 0.5) * 0.08);
+                // (the wet strip at open water is bare, seen from near; not along a frozen lake)
+                if (cover && !ice) s *= 1.0 - shore * (1.0 - smoothstep(3.0, 12.0, footprint)) * (seaSide ? 1.0 : smoothstep(-5.0, -3.0, Tc.x));
+                if (biome == 13) s *= smoothstep(0.42, 0.7, nBig * 0.7 + nFine * 0.3);
+                if (ice) s = min(s + 0.5, 1.0) * mix(0.35, 1.0, smoothstep(0.3, 0.5, fbmN(uvm * 0.012 + 23.0, 3) * 0.7 + nFine * 0.3));
+                snowS = s;
+            }
+        }
+    }
     if (water) {
         n = up;
         alb = groundMaterial(A, B, C.xy, uvm, elev, up, n, footprint, 1.0, 0.0, 1.0, max(-elevAt(elevUV(upE), 0.0), 0.0), biome, !lake, ao);
+    } else if (ice) {
+        alb = vec3(0.24, 0.30, 0.34);
+    } else if (snowS > 0.995) {
+        alb = vec3(0.5); // (buried)
     } else if (cover) {
         float coast = smoothstep(28.0 + 12.0 * nW0, 8.0, sd);
         alb = groundMaterial(A, B, C.xy, uvm, elev, up, n, footprint, 0.0, shore, coast, 0.0, biome, seaSide, ao);
@@ -564,6 +612,30 @@ void main() {
     } else {
         alb = landAlbedo(lat, elev, 1.0 - max(dot(n, up), 0.0));
     }
+    if (snowS > 0.0) {
+        // (the directions on the ground the texture coordinates run along: the snow's relief is a
+        // height field in them)
+        vec3 Tq = east, Bq = -north;
+        if (footprint < 14.0) {
+            uint b0 = tri.x * 12u, b1 = tri.y * 12u, b2 = tri.z * 12u;
+            vec3 e1 = vec3(V.v[b1], V.v[b1 + 1u], V.v[b1 + 2u]) - vec3(V.v[b0], V.v[b0 + 1u], V.v[b0 + 2u]);
+            vec3 e2 = vec3(V.v[b2], V.v[b2 + 1u], V.v[b2 + 2u]) - vec3(V.v[b0], V.v[b0 + 1u], V.v[b0 + 2u]);
+            vec2 d1 = vec2(V.v[b1 + 10u], V.v[b1 + 11u]) - vec2(V.v[b0 + 10u], V.v[b0 + 11u]);
+            vec2 d2 = vec2(V.v[b2 + 10u], V.v[b2 + 11u]) - vec2(V.v[b0 + 10u], V.v[b0 + 11u]);
+            float det = d1.x * d2.y - d2.x * d1.y;
+            if (abs(det) > 1e-9) {
+                vec3 tu = mat3(gl_ObjectToWorldEXT) * ((e1 * d2.y - e2 * d1.y) / det);
+                vec3 tv = mat3(gl_ObjectToWorldEXT) * ((e2 * d1.x - e1 * d2.x) / det);
+                if (dot(tu, tu) > 1e-6 && dot(tv, tv) > 1e-6) { Tq = normalize(tu); Bq = normalize(tv); }
+            }
+        }
+        vec3 nS;
+        vec3 snowAlb = snowSurface(uvm, footprint, ng, Tq, Bq, nS);
+        // (far away the relief comes from the elevation grid: the snow keeps that normal)
+        n = normalize(mix(n, mix(nS, n, wTex), snowS));
+        alb = mix(alb, snowAlb, snowS);
+        ao = mix(ao, 1.0, snowS);
+    }
     // Trees thin out with distance (forest.rs: beyond NEAR a tile k levels coarser keeps 1 / 4^k of
     // them, beyond the horizon range none). Their crowns are then a pixel or less: the pixel shows
     // the average of the trees that were dropped, the canopy colour by the tree cover fraction
@@ -579,8 +651,11 @@ void main() {
         }
         if (t > gg.misc.w) kept = 0.0;
         float canopy = A.x * 0.85 * (1.0 - kept);
-        alb = mix(alb, vec3(0.040, 0.062, 0.024), canopy);
+        // (a snowed-in forest from afar: dark crowns loaded with white, bare ones with the white
+        // ground showing through)
+        alb = mix(alb, mix(vec3(0.040, 0.062, 0.024), vec3(0.25, 0.27, 0.29), snowClim), canopy);
         ao = mix(ao, 0.55, canopy);
+        snowS *= 1.0 - canopy;
     }
     // Roads (roads.glsl): painted on the ground where OpenStreetMap has one. A road wins over
     // mapped water (causeways, and bridges as far as the ground reaches): the 10 m land cover
@@ -624,7 +699,8 @@ void main() {
                 // mud where it is wet), in stretches of one or the other; grass creeps back in from
                 // outside in tongues, and the width changes along the road.
                 float out_ = -rh.edge; // metres outside the seal
-                if (out_ > 0.0 && footprint < 8.0) {
+                // (under snow the verge is the plough's bank, not worn ground)
+                if (out_ > 0.0 && footprint < 8.0 && snowS < 0.5) {
                     float wob = fbmN(rq * 0.11 + 3.0, 2);
                     float shoulderW = 0.5 + 0.9 * wob, dirtW = shoulderW + 0.5 + 1.6 * fbmN(rq * 0.07 + 9.0, 2);
                     vec3 gravel = scanColor(7, uvm, footprint, vec3(0.16));
@@ -647,9 +723,12 @@ void main() {
                     vec3 side = mix(dirt, gravel, inShoulder);
                     alb = mix(alb, side, max(inDirt, inShoulder) * (1.0 - rcov) * smoothstep(8.0, 3.0, footprint));
                 }
+                // (a ploughed road in the snow: dark and wet, grey slush left in drifts along it)
+                if (snowS > 0.0) rc = mix(rc * 0.8, vec3(0.5, 0.51, 0.53), snowS * 0.45 * smoothstep(0.35, 0.75, fbmN(rq * vec2(0.5, 0.5) + 13.0, 2)));
                 alb = mix(alb, rc, rcov);
                 n = normalize(mix(n, up, 0.85 * rcov));
                 ao = mix(ao, 1.0, rcov);
+                snowS *= 1.0 - rcov;
             }
         }
     }
@@ -662,11 +741,13 @@ void main() {
     pl.t = t;
     pl.n = n;
     pl.ng = ng;
-    pl.flags = MAT_TERRAIN | (water ? FLAG_WATER : 0u) | (water && !lake ? FLAG_SEA : 0u);
+    if (water) snowS = 0.0;
+    // (snow: how much of the ground in trans.x, main.rgen's snow light)
+    pl.flags = MAT_TERRAIN | (water ? FLAG_WATER : 0u) | (water && !lake ? FLAG_SEA : 0u) | (snowS > 0.0 ? FLAG_SNOW : 0u);
     pl.ao = ao;
     pl.sunVis = 1.0;
     pl.shadowMask = 0xFFu;
-    pl.trans = vec3(0.0);
+    pl.trans = vec3(snowS, 0.0, 0.0);
     pl.wdepth = depth;
     if (water) {
         // Earth-fixed water coordinates for main.rgen's ripples and foam: the texture coordinates

@@ -54,6 +54,7 @@ float fbmN(vec2 p, int octaves) {
     }
     return s / norm;
 }
+#include "snow.glsl"
 
 // Hex-tile stochastic texturing (Mikkelsen 2022, "Practical Real-Time Hex-Tiling"): the plane is
 // split into hexagons; each texture lookup blends 3 samples, one per surrounding hex vertex, each
@@ -100,6 +101,10 @@ vec3 hexWeights(vec3 w, vec3 lum) {
 // A layer whose scan is missing (bit not set in the layer mask) uses a procedural stand-in.
 #define GROUND_LAYERS 12
 // lawn: how much of the ground here is grass (the grass, wet grass and mossy grass slots).
+// How much of the ground at the last groundMaterial() is snow (the snow scene; main.rgen's
+// sparkle and soft light go by it, through the payload's trans.x).
+float gSnow = 0.0;
+
 void groundMaterial(vec3 p, inout vec3 n, float footprint, uint layerMask, float bank, out vec3 albedo, out float ao, out float lawn) {
     vec4 mkF = textureLod(groundTex[MAX_GROUND_TEX - 2], (p.xz + TERRAIN_HALF) / (2.0 * TERRAIN_HALF), 0.0);
     vec4 mkN = textureLod(groundTex[MAX_GROUND_TEX - 1], (p.xz + NEAR_HALF) / (2.0 * NEAR_HALF), 0.0);
@@ -297,7 +302,23 @@ void groundMaterial(vec3 p, inout vec3 n, float footprint, uint layerMask, float
     // Tangent frame: u along +X, v along +Z.
     vec3 T = normalize(vec3(1.0, 0.0, 0.0) - n * n.x);
     vec3 B = cross(T, n);
+    vec3 nBase = n;
     n = normalize(T * nxy.x + B * nxy.y + n * sqrt(max(1.0 - dot(nxy, nxy), 0.05)));
+    gSnow = 0.0;
+    if (g.snow.x > 0.5) {
+        // Deep snow (the snow scene): it lies on everything that is not too steep to hold it
+        // (cliffs shed it: ~50 degrees and up, ragged), a metre and more, so nothing of the ground
+        // shows through and its small relief is gone: a smooth white blanket, shaped by the wind.
+        float s = 1.0 - smoothstep(0.34, 0.5, slope + (nA - 0.5) * 0.12 + (nB - 0.5) * 0.06);
+        // Its surface and colour: snow.glsl (the globe's snow is the same).
+        vec3 nS;
+        vec3 snowAlb = snowSurface(p.xz, footprint, nBase, T, B, nS);
+        n = normalize(mix(n, nS, s));
+        albedo = mix(albedo, snowAlb, s);
+        ao = mix(ao, 1.0, s);
+        lawn = 0.0;
+        gSnow = s;
+    }
 }
 
 vec3 terrainAlbedo(vec3 p, vec3 n) {
@@ -495,6 +516,16 @@ void main() {
         // the grass pale next to the layer further out, whose texels are many blades each)
         extraFlags = bake ? FLAG_GLOSSY : 0u;
         trans = albedo * 2.0;
+    } else if (mat == 3u) {
+        // Snow lying on the plant (tools/snow_trees.py: real geometry, pads on the boughs): white,
+        // matt, its smooth normal; main.rgen lights it as snow (FLAG_SNOW). A fine grain up close.
+        vec3 wp = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT;
+        float spread = g.camFwd.w;
+        float footprint = spread > 0.0 ? gl_HitTEXT * spread : -spread;
+        float grain = 1.0 - smoothstep(0.004, 0.03, footprint);
+        albedo = vec3(0.90, 0.905, 0.915) * mix(1.0, mix(0.965, 1.0, vnoise(wp.xz * 60.0 + wp.y * 37.0)), grain);
+        extraFlags = FLAG_SNOW;
+        mat = MAT_BARK;
     } else if (textured) {
         Vec2Ref UV = Vec2Ref(m.uv);
         vec2 t0 = UV.v[tri.x], t1 = UV.v[tri.y], t2 = UV.v[tri.z];
@@ -559,13 +590,40 @@ void main() {
         albedo = vec3(0.105, 0.082, 0.064);
     }
 
+    // Winter (the snow scene; on the globe the plants of snowed-in land, forest.rs LOOK_WINTER /
+    // LOOK_BARE, as impostor.rchit has them): an evergreen's needles in the cold; a broadleaf has
+    // dropped its leaves (tri.rahit), and the few that hang on are withered brown; and snow lies
+    // on the boughs, rocks and logs, on what faces the sky.
+    vec3 upW = g.planet.w > 0.5 ? normalize(gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * tHit - g.planet.xyz) : vec3(0.0, 1.0, 0.0);
+    if (instLook == 8u && mat == MAT_LEAF) {
+        albedo = dot(albedo, vec3(0.30, 0.59, 0.11)) * vec3(1.3, 1.0, 0.68) * 0.6;
+        trans = albedo * 0.08;
+        extraFlags = 0u;
+    }
+    if ((instLook == 7u || instLook == 8u) && mat != MAT_LEAF && mat != MAT_TERRAIN && mat != 3u) {
+        vec3 wps = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * tHit;
+        float cap = smoothstep(0.62, 0.84, dot(n, upW) + (vnoise(wps.xz * 9.0 + wps.y * 5.0) - 0.5) * 0.3);
+        albedo = mix(albedo, vec3(0.90, 0.905, 0.915), cap);
+        ao = mix(ao, 1.0, cap);
+        if (cap > 0.5) extraFlags = FLAG_SNOW;
+    }
+    if ((g.snow.x > 0.5 || instLook == 7u) && mat == MAT_LEAF && !bake) {
+        vec3 wpl = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * tHit;
+        float lr01 = float(pcg(leafId * 7919u + 331u) & 0xFFFFu) / 65535.0;
+        vec3 before = albedo;
+        albedo = winterNeedles(albedo, abs(dot(n, upW)), wpl, lr01);
+        // (frozen needles pass little light)
+        // (and winter needles are thick and dark: back-lit they are a dim blue-green, not summer's yellow glow)
+        trans = dot(trans, vec3(0.30, 0.59, 0.11)) * vec3(0.5, 0.82, 0.66) * 0.5 * clamp(1.0 - 1.6 * (dot(albedo, vec3(0.333)) - dot(before, vec3(0.333))), 0.2, 1.0);
+    }
     pl.albedo = albedo;
     pl.t = tHit;
     pl.n = n;
     pl.ng = ng;
-    pl.flags = mat | extraFlags;
+    // (snow on the ground: how much of it in trans.x, main.rgen's snow light)
+    pl.flags = mat | extraFlags | (mat == MAT_TERRAIN && gSnow > 0.0 ? FLAG_SNOW : 0u);
     pl.ao = ao;
     pl.sunVis = sunVis;
     pl.shadowMask = 0xFFu;
-    pl.trans = trans;
+    pl.trans = mat == MAT_TERRAIN ? vec3(gSnow, 0.0, 0.0) : trans;
 }

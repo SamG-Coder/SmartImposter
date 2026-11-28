@@ -10,5 +10,6 @@ pub mod ocean;
 pub mod roads;
 pub mod scene;
 pub mod sky;
+pub mod snow;
 pub mod tiles;
 pub mod weather;

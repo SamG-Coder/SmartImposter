@@ -343,7 +343,42 @@ pub const PRESETS: &[Preset] = &[
         haze: 0.85,
         exposure: 0.95,
     },
+    // Midwinter in the mountains: spruce and pine under deep snow (snowy(): the ground, the trees'
+    // loads and the light are the snow's, tri.rchit / impostor.rchit / main.rgen). Nothing of the
+    // field layer shows: it lies under a metre and more of snow.
+    Preset {
+        name: "snow",
+        title: "Snow: a mountain's conifers in midwinter",
+        // (the snow-laden forks of the species, tools/snow_trees.py -> assets/species_snow)
+        roles: [&["Spruce_Snow"], &["Spruce_Snow"], &["Pine_Snow"], &[], &["Pine_Snow"], &[]],
+        forest: 0.9,
+        riparian: 0.5,
+        riparian_from: 0.25,
+        spacing: 1.25,
+        tree_scale: 1.0,
+        shrubs: &[("Heather", 1.0, Open)],
+        plants: &[("Bilberry", 1.0, Under)],
+        shrub_cover: 0.0,
+        plant_cover: 0.0,
+        grass: &[("Tufted_Grass", 1.0, Moist)],
+        grass_cover: 0.0,
+        rocks: 0.35,
+        deadwood: 0.15,
+        ground: ground(BOREAL_FLOOR, MOSS, GRASS, LICHEN, SOIL_MUD, PEBBLES, WET_GRASS),
+        dry_tint: 0,
+        dry_bias: 0.0,
+        wet_scale: 1.0,
+        alt_shift: -450.0,
+        sun: [150.0, 24.0],
+        haze: 0.55,
+        exposure: 0.4,
+    },
 ];
+
+/// The run is the snow scene (`--biome snow`).
+pub fn snowy() -> bool {
+    current().name == "snow"
+}
 
 static CURRENT: OnceLock<&'static Preset> = OnceLock::new();
 

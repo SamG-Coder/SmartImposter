@@ -22,12 +22,44 @@ void main() {
     bool solid = imps[vid].bmin.w > 1.5;
     bool foliageOnly = imps[vid].bmin.w > 0.5 && !solid;
     float leafiness = solid ? 0.0 : foliageOnly ? 1.0 : smoothstep(0.85, 1.0, alb.g / max(alb.r, 1e-4));
+    // Winter (the snow scene; on the globe the plants of snowed-in land, forest.rs look()):
+    // 7 = an evergreen in the cold (and rocks and logs: snow lies on them), 8 = a broadleaf that
+    // has dropped its leaves (impostor.rint lets most of its crown through: what is left of it
+    // are its twigs).
+    uint look = plantLook(pr);
+    bool winter = g.snow.x > 0.5 || look == 7u;
+    bool bare = look == 8u && !solid && !foliageOnly;
+    vec3 wp = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT;
+    vec3 upW = g.planet.w > 0.5 ? normalize(wp - g.planet.xyz) : vec3(0.0, 1.0, 0.0);
 
     // Baked visibility: x = a, y = length of the averaged normal, z = b.y (see bake.rgen).
     vec4 v = unpackUnorm4x8(hit.vis);
 
     pl.albedo = alb * treeTint(plantSeed(pr), leafiness);
     pl.albedo = mix(pl.albedo, foliageLook(dryTint(pl.albedo, plantDry(pr)), plantLook(pr), plantSeed(pr)), leafiness);
+    // Snow on the plant (tools/snow_trees.py: the snow-laden fork of a species, bmax.w = 1; the
+    // snow is baked into the atlas with the rest): texels that are near white. They keep their
+    // colour (no leaf tint, no transmission) and get the snow's light. From far away a texel is
+    // a bough's needles and its snow together: by how pale it is, that share of it is snow (dark
+    // needles and bark have hardly any blue or red; the ramp starts above them), so that a
+    // snowed-in forest stays white-crowned at any distance and is not tinted as foliage.
+    float snowLoad = imps[vid].bmax.w > 0.5 ? smoothstep(0.14, 0.6, min(alb.r, min(alb.g, alb.b))) : 0.0;
+    if (winter) pl.albedo = mix(pl.albedo, winterNeedles(pl.albedo, dot(n, upW), wp, 0.5), leafiness);
+    if (bare) {
+        // twigs: grey-brown, each texel its own shade, a little rime on what faces the sky
+        float tw = dot(alb, vec3(0.30, 0.59, 0.11));
+        vec3 twig = vec3(0.150, 0.118, 0.095) * clamp(0.55 + 4.0 * tw, 0.6, 1.5);
+        twig = mix(twig, vec3(0.72, 0.75, 0.79), 0.25 * smoothstep(0.2, 0.9, dot(n, upW)));
+        pl.albedo = mix(pl.albedo, twig, leafiness);
+        leafiness = 0.0;
+    }
+    if (solid && look == 7u) {
+        // rocks and logs: snow lies on what faces up, to a ragged edge
+        float cap = smoothstep(0.45, 0.7, dot(n, upW) + (vnoise(wp.xz * 5.0 + wp.y * 3.0) - 0.5) * 0.3);
+        alb = mix(alb, vec3(0.90, 0.905, 0.915), cap);
+        snowLoad = cap;
+    }
+    pl.albedo = mix(pl.albedo, alb, snowLoad);
     pl.t = gl_HitTEXT;
     // Normal spread (length of the averaged baked normal, bake.rgen). Trees: the normal is
     // shortened to it, so main.rgen's Lambert term gives the mean diffuse over the leaves while
@@ -37,13 +69,15 @@ void main() {
     float spread = clamp(v.y, 0.2, 1.0);
     pl.n = foliageOnly ? n : n * spread;
     pl.ng = n;
-    pl.flags = FLAG_IMPOSTOR | (leafiness > 0.5 ? (MAT_LEAF | FLAG_GLOSSY) : MAT_BARK);
+    pl.flags = FLAG_IMPOSTOR | (snowLoad > 0.5 ? (MAT_BARK | FLAG_SNOW) : leafiness > 0.5 ? (MAT_LEAF | FLAG_GLOSSY) : MAT_BARK);
     // Large-scale sky occlusion from the baked visibility, cosine-weighted around up (plants only
     // rotate about Y, or tilt slightly with the slope): interior leaves see little sky.
     float skyVis = clamp(v.x + (2.0 / 3.0) * (v.z - 0.5) * 3.0, 0.0, 1.0); // a + 2/3 b.y
     pl.ao = a.a * mix(0.7, 1.0, skyVis);
     // Self-shadowing is traced (shadow rays march this plant's own impostor layer by layer).
     pl.sunVis = foliageOnly ? spread : 1.0;
-    pl.trans = pl.albedo * imps[vid].trans.rgb * leafiness; // albedo x species mean transmission
+    pl.trans = pl.albedo * imps[vid].trans.rgb * leafiness * (1.0 - snowLoad); // albedo x species mean transmission
+    // (winter needles are thick and dark: against the light a crown is a silhouette, not a green glow)
+    if (winter) pl.trans = dot(pl.trans, vec3(0.30, 0.59, 0.11)) * vec3(0.5, 0.82, 0.66) * 0.2;
     pl.shadowMask = 0xFFu;
 }

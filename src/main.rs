@@ -82,6 +82,9 @@ struct Args {
     /// `--walk on|off`: the first-person walking camera (walk.rs) instead of the fly camera
     /// (key V switches). Default: on in the park, off elsewhere.
     walk: Option<bool>,
+    /// `--rider x,z,heading`: the snowboarder (assets/rider/snowboarder.acm, tools/humans) stands
+    /// on the ground there, facing heading degrees (the forest scenes)
+    rider: Option<[f32; 3]>,
     /// `--tour file`: a scripted globe camera tour for recording (tour.rs)
     tour: Option<String>,
     /// `--biome name`: what grows on the generated terrain (biome.rs)
@@ -146,6 +149,7 @@ fn parse_args() -> Args {
         gallery: false,
         park: false,
         walk: None,
+        rider: None,
         tour: None,
         biome: None,
         sun_given: false,
@@ -324,6 +328,12 @@ fn parse_args() -> Args {
                 i -= 1;
             }
             "--walk" => a.walk = Some(next != "off"),
+            "--rider" => {
+                let v = floats(&next);
+                if v.len() == 3 {
+                    a.rider = Some([v[0], v[1], v[2]]);
+                }
+            }
             "--foliage" => {
                 if !world::set_foliage(&next) {
                     eprintln!("--foliage: one of {}", world::FOLIAGE_LOOKS.join(", "));
@@ -506,6 +516,10 @@ impl App {
         }
         let t = Instant::now();
         let (pack, cat) = catalog::load("assets/species", &a.asset, "assets/textures", a.species.as_deref())?;
+        // (the snow scene, and the globe, where snow lies by the climate: the snow-laden forks of
+        // the conifers as well, tools/snow_trees.py)
+        let forks = if a.globe { globe::snow::enabled() } else { a.biome.as_deref() == Some("snow") };
+        let (pack, cat) = if forks { catalog::add_dir(pack, cat, "assets/species_snow")? } else { (pack, cat) };
         let tris: usize = pack.meshes.iter().map(|m| m.tri_count() as usize).sum();
         println!(
             "Catalog: {} species, {} variants, {} unique meshes, {:.1}M unique triangles",
@@ -528,6 +542,14 @@ impl App {
         }
         let (pack, cat) = (pack, cat);
         let globe_terrain = if a.globe { Some(std::sync::Arc::new(globe::dem::Terrain::load(std::path::Path::new("assets/earth"))?)) } else { None };
+        // the globe's clock: given, or 10:30 local solar time on the June solstice at the start
+        let globe_time = a.time.as_deref().and_then(globe::sky::parse_utc).unwrap_or_else(|| {
+            globe::sky::parse_utc("2026-06-21").unwrap() + (10.5 - a.at[1] / 15.0).rem_euclid(24.0) * 3600.0
+        });
+        if a.globe {
+            // (the time of year the plants grow in: where snow lies now, snow.rs)
+            globe::snow::set_season(globe_time);
+        }
         if let Some([lat, lon]) = a.site {
             let terrain = std::sync::Arc::new(globe::dem::Terrain::load(std::path::Path::new("assets/earth"))?);
             world::set_site(terrain, lat, lon);
@@ -559,9 +581,10 @@ impl App {
         // Walking (not on the globe; a capture run keeps the camera it was given unless asked)
         let walk_on = a.walk.unwrap_or(park && a.shot.is_none() && a.bench_move == 0.0 && !a.fly);
 
-        let aircraft = match a.test_flight {
-            true => Some(aircraft::load(std::path::Path::new("assets/aircraft/f16c.acm"))?),
-            false => None,
+        let aircraft = match (a.test_flight, a.rider.is_some() && !a.globe) {
+            (true, _) => Some(aircraft::load(std::path::Path::new("assets/aircraft/f16c.acm"))?),
+            (false, true) => Some(aircraft::load(std::path::Path::new("assets/rider/snowboarder.acm"))?),
+            _ => None,
         };
         let size = window.inner_size();
         let r = Renderer::new(
@@ -580,6 +603,19 @@ impl App {
             globe_terrain.clone(),
             aircraft,
         )?;
+        let mut r = r;
+        if let (Some([x, z, heading]), false) = (a.rider, a.globe) {
+            // The rider on the slope: his board lies on the ground, so he stands along its normal
+            // (from the heights 0.8 m either way), turned to his heading (degrees, as the
+            // camera's: 0 looks down -z). The model: y up, facing -z, the board's base at y = 0.
+            let h = |dx: f32, dz: f32| r.world.surface_at(x + dx, z + dz);
+            let n = Vec3::new(h(-0.8, 0.0) - h(0.8, 0.0), 1.6, h(0.0, -0.8) - h(0.0, 0.8)).normalize();
+            let yaw = glam::Quat::from_rotation_y(-heading.to_radians());
+            let tilt = glam::Quat::from_rotation_arc(Vec3::Y, n);
+            let y = h(0.0, 0.0);
+            r.place_model(glam::Affine3A::from_rotation_translation(tilt * yaw, Vec3::new(x, y, z)));
+            println!("Rider at {x:.1}, {y:.1}, {z:.1}");
+        }
         let start_y = r.world.surface_at(0.0, 0.0) + 1.8;
         let cam = match a.cam {
             Some(c) => Camera { pos: Vec3::new(c[0], c[1], c[2]), yaw: c[3].to_radians(), pitch: c[4].to_radians(), fov_y: 60f32.to_radians() },
@@ -592,10 +628,7 @@ impl App {
             Some(t) => {
                 let ecef = geo_place(t, a.at[0], a.at[1], a.at[2]);
                 let c = Camera { pos: Vec3::ZERO, yaw: a.at[3].to_radians() as f32, pitch: a.at[4].to_radians() as f32, fov_y: 60f32.to_radians() };
-                // the clock: given, or 10:30 local solar time on the June solstice here
-                let time = a.time.as_deref().and_then(globe::sky::parse_utc).unwrap_or_else(|| {
-                    globe::sky::parse_utc("2026-06-21").unwrap() + (10.5 - a.at[1] / 15.0).rem_euclid(24.0) * 3600.0
-                });
+                let time = globe_time;
                 let capture = a.shot.is_some() || a.bench_move != 0.0;
                 let rate = a.time_rate.unwrap_or(if capture { 0.0 } else { 1.0 });
                 (c, Some(Geo { ecef, time, rate, adapt: 0.0, prev: None, frame: globe::scene::frame_at(ecef) }))
@@ -1142,8 +1175,19 @@ impl App {
             biome: biome::current().ground_packed(),
             lawn: [[0.0; 4]; 4], // (set by the renderer)
             road: [[0.0; 4]; 3], // (set by the renderer)
+            snow: match s.geo.as_ref() {
+                // (the globe: the time of year; snow lies where the climate has it, snow.glsl)
+                Some(geo) if globe::snow::enabled() => [0.0, 0.85, globe::snow::winter_north(geo.time), 1.0],
+                Some(_) => [0.0; 4],
+                None if biome::snowy() => [1.0, 0.85, 0.0, 0.0],
+                None => [0.0; 4],
+            },
             ..Default::default()
         };
+        if self.args.rider.is_some() && !self.args.globe {
+            // (the rider stands still: a point on him was where it is)
+            g.ac_prev = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        }
         if let (Some(p), Some(geo)) = (s.pilot.as_mut(), s.geo.as_ref()) {
             s.r.ac_pose = Some(p.fill(&mut g, geo.frame, geo.ecef));
         }

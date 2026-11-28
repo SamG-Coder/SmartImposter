@@ -37,6 +37,9 @@ pub struct Model {
     pub meshes: Vec<MeshData>,
     pub materials: Vec<MaterialGpu>,
     pub dir: PathBuf,
+    /// the file's name without its ending: its three texture maps are <stem>_albedo / _orm /
+    /// _normal.png beside it
+    pub stem: String,
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -73,7 +76,9 @@ pub fn load(path: &Path) -> Result<Model> {
         let _name = r.text()?;
         let v = r.f32s(9)?;
         let flags = r.u32()?;
-        materials.push(MaterialGpu { base: [v[0], v[1], v[2], v[3]], mre: [v[4], v[5], (flags & 1) as f32, 0.0], emit: [v[6], v[7], v[8], 0.0] });
+        // (flags: 1 = the textured skin; 2 = its texture is an ordinary UV-mapped one, as a
+        // character's, not the aircraft's four drawings: aircraft.rchit)
+        materials.push(MaterialGpu { base: [v[0], v[1], v[2], v[3]], mre: [v[4], v[5], (flags & 1) as f32, ((flags >> 1) & 1) as f32], emit: [v[6], v[7], v[8], ((flags >> 2) & 1) as f32] }); // (flag 4: hair, its normals are the fibres' tangents)
     }
     let (mut parts, mut meshes) = (Vec::new(), Vec::new());
     for _ in 0..r.u32()? {
@@ -88,7 +93,8 @@ pub fn load(path: &Path) -> Result<Model> {
         meshes.push(MeshData { name: format!("aircraft {name}"), positions, normals, uvs, indices: (0..3 * n as u32).collect(), materials, grid: 0 });
         parts.push(Part { name, pivot: Vec3::new(v[0], v[1], v[2]), axis: Vec3::new(v[3], v[4], v[5]), glass: flags & 1 != 0 });
     }
-    Ok(Model { parts, meshes, materials, dir: path.parent().unwrap_or(Path::new(".")).to_path_buf() })
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(Model { parts, meshes, materials, dir: path.parent().unwrap_or(Path::new(".")).to_path_buf(), stem })
 }
 
 /// Half the size (a box filter): the roughness and normal maps do not need the colour's detail.
@@ -107,8 +113,9 @@ fn halve(w: u32, h: u32, px: &[u8]) -> (u32, u32, Vec<u8>) {
 }
 
 /// The skin's three maps (binding 36): colour, occlusion / roughness / metal, normal.
-pub fn load_textures(gpu: &Gpu, dir: &Path) -> Result<Vec<Image>> {
-    let jobs = [("f16c_albedo.png", vk::Format::R8G8B8A8_SRGB, false), ("f16c_orm.png", vk::Format::R8G8B8A8_UNORM, true), ("f16c_normal.png", vk::Format::R8G8B8A8_UNORM, true)];
+pub fn load_textures(gpu: &Gpu, dir: &Path, stem: &str) -> Result<Vec<Image>> {
+    let names = [format!("{stem}_albedo.png"), format!("{stem}_orm.png"), format!("{stem}_normal.png")];
+    let jobs = [(names[0].as_str(), vk::Format::R8G8B8A8_SRGB, false), (names[1].as_str(), vk::Format::R8G8B8A8_UNORM, true), (names[2].as_str(), vk::Format::R8G8B8A8_UNORM, true)];
     let decoded: Vec<Result<(u32, u32, Vec<u8>)>> = std::thread::scope(|s| {
         let hs: Vec<_> = jobs
             .iter()

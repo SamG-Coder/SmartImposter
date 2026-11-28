@@ -34,6 +34,7 @@ struct Globals {
     vec4 road0;     // globe roads (roads.glsl): a point of the camera frame -> metres east of the roads' anchor (xyz . p + w)
     vec4 road1;     //   and north
     vec4 road2;     //   x which half of the road buffer is current, y 1 once roads are loaded, zw the grids' cell sizes
+    vec4 snow;      // x 1 = the snow scene (--biome snow): all the land lies under snow, y the trees' load 0..1; the globe: z the time of year (1 midwinter in the north, -1 its midsummer), w 1 = snow lies where the climate has it (snow.glsl)
     vec4 acInv0;    // --test-flight, the aircraft: the renderer's frame -> its model frame (rows, w the translation)
     vec4 acInv1;
     vec4 acInv2;
