@@ -10,10 +10,11 @@ It runs in three modes, all through the same renderer:
 
 - **A generated forest** (the default): a 144 km landscape from a tectonic uplift and river
   erosion simulation, with a forest grown on it by seed dispersal and succession, in any of eight
-  biomes (`--biome temperate|boreal|rainforest|savanna|desert|tundra|mediterranean|alpine`).
+  biomes (`--biome temperate|boreal|rainforest|savanna|desert|tundra|mediterranean|alpine`), or in
+  midwinter under deep snow (`--biome snow`).
 - **A real place** (`--site lat,lon`): the same forest scene on real terrain and land cover.
 - **The whole Earth at 1:1** (`--globe`): terrain, land cover, forests, clouds and the sea streamed
-  in from orbit down to standing height.
+  in from orbit down to standing height, with snow where the climate has it at the time of year.
 
 The default temperate forest holds **about 6.2 million plants** in an 8 km radius:
 
@@ -509,6 +510,25 @@ wet grass:
 and `alpine`. The terrain stays the erosion simulation's; a preset decides what grows on it and how
 the ground looks:
 
+A ninth preset, `--biome snow`, is midwinter in the mountains: spruce and pine under deep snow.
+
+![--biome snow](docs/images/snow/scene.jpg)
+
+- **The ground** is a metre and more of snow on everything that is not too steep to hold it
+  (`shaders/snow.glsl` `snowSurface`): soft pillows and hollows of 5-15 m, wind ripples drawn out
+  along the wind, the grain of settled powder up close; albedo 0.9, evenly over the colours (its
+  blue shadows are the sky's light, not its own colour). `main.rgen` lights it as snow: light
+  goes a few centimetres in and comes out elsewhere (a wrapped diffuse term), the crust has a
+  broad sheen towards the sun, and near the camera single crystal faces flash.
+- **The trees are a fork of the assets, not a tint** (`tools/snow_trees.py`: `assets/species_snow`).
+  Snow is let fall through a voxel grid of each tree: boughs catch it by how much foliage they
+  hold, the inside of the crown gets a dusting, the catch gathers into pads that marching cubes
+  turn into geometry (its own material), and each bough sags under the load it carries. The
+  needles are winter's: a dull blue-green, rimed in patches. The impostors are baked from the
+  forked trees, snow and all.
+- The globe uses the same ground, light and trees wherever the climate has snow lying (see
+  [The Earth](#the-earth-a-11-globe-and-real-places)).
+
 - **Canopy:** the succession works with six ecological roles (shade-tolerant climax trees, trees
   of wet ground, edge pioneers, clonal groves, an understory tree, others). A preset fills them with
   its species: spruce over birch pioneers and aspen groves in the taiga, Aleppo pine and oak in the
@@ -741,6 +761,52 @@ so far:
 
   Species and scans are found by name: a Quixel asset that is not downloaded is skipped (the
   biome's other species, or a stand-in, take its place) and grows where it belongs once it is.
+- **Snow, where the climate has it.** Snow is not a scene or a switch: it lies where the place is
+  cold enough at the time of year the clock says (`--time`), anywhere on the globe.
+
+  ![The Alps in January](docs/images/snow/alps_valley.jpg)
+
+  | | |
+  |---|---|
+  | ![Europe in January from orbit](docs/images/snow/europe_orbit.jpg) Europe on 20 January: the Alps, the Apennines' crest and the east are white, France and the Po plain are not | ![The high Alps in July](docs/images/snow/alps_july.jpg) the same Alps in July: only what even the warmest month cannot melt |
+  | ![Finland's lakes in January](docs/images/snow/finland_lakes.jpg) Finland: frozen lakes with the snow blown off the ice in places | ![Białowieża in January](docs/images/snow/bialowieza.jpg) Białowieża: bare broadleaf woods, the conifers among them loaded with snow |
+  | ![Snow-laden pine](docs/images/snow/alps_close.jpg) close up: the snow is geometry on the boughs, the needles winter-dull and rimed | ![Bare aspens](docs/images/snow/bare_close.jpg) a broadleaf in winter: its leaves are down but for a few withered ones, snow lies on its boughs |
+
+  - **The climate** (`shaders/snow.glsl` `climateTemp`, the same numbers in `src/globe/snow.rs`):
+    the mean temperature of a place now and in its warmest month, from its latitude (27 °C on the
+    equator, falling to the poles), the season (deeper with latitude, half as deep in the oceanic
+    south), its height (5.6 K per km in the tropics, 6.5 K outside them) and the handful of regions
+    that are far from their latitude's mean: Europe in the Gulf Stream's warmth, the mild Pacific
+    coast of North America, the cold interiors of North America and Siberia, and the high
+    plateaus (Tibet, the Altiplano, the Rockies' basins). Snow lies where it is freezing now (the
+    season's snow) or where even the warmest month cannot melt the winter's (the high mountains
+    in summer, the ice caps). A unit test holds it to places one knows: in January Moscow, Oslo,
+    Minneapolis and an alp at 1500 m are white while Paris, London and Miami are not; in July the
+    taiga, the tundra and Tibet's plateau are clear while the Alps above 3300 m, Greenland's ice
+    and Kilimanjaro's summit are not, and the Australian Alps have their winter.
+  - **The snowline is not a contour.** Slopes that face the pole keep their snow lower than those
+    that face the sun; it ends in patches and tongues (two Earth-fixed noise fields move the
+    temperature by a few kelvin), thin snow lies in patches instead of as a grey film; cliffs shed
+    it, the strip at open water is wet and bare, a cold desert gets a dusting. Lakes freeze where
+    it is well below freezing (large lakes of milder land stay open) and carry snow, blown off
+    the ice in places. Roads are ploughed: dark and wet, with slush left along them.
+  - **The surface** is the snow scene's (below): pillows and hollows, wind ripples, the grain of
+    settled powder, each fading where a pixel is wider than it, and the same light (a wrapped
+    diffuse term, the crust's sheen, sparkle near the camera). Snow country also lights what
+    stands on it from below: the land's albedo there is 0.7, not 0.12, in the sky light traced
+    for the ground and plants and in its far-field estimate.
+  - **The plants are in their winter state where snow lies** (`globe/forest.rs`, by the same
+    climate, tree by tree along the snowline so the white thins out downhill): spruce and pine
+    become the snow-laden forks of their species (`tools/snow_trees.py`, below), their needles
+    winter-dull and rimed; broadleaves stand bare (`tri.rahit` takes the leaves off the mesh but
+    for a few withered ones, `impostor.rint` lets most of a leafy texel through, in streaks that
+    run out from the crown as twigs do, and their shadows thin with them); grass and ferns are
+    buried, a few shrubs' twigs stand out of the snow, rocks and logs carry snow on what faces
+    up. The same forest stands there in summer: snow never moves a plant. From far away, where
+    trees are no longer drawn, the canopy colour is a snowed-in forest's.
+  - **It costs nothing**: ground that lies wholly under snow skips the scanned-ground texturing
+    it would hide, so a snowed-in view traces faster than the same view without snow (the Alps
+    valley above at 1080p on an RTX 5080: 6.6 ms with snow, 7.1 ms with `SI_SNOW=off`).
 - **`--site lat,lon`: a real place in the forest renderer.** The local tangent plane at that point
   (with the Earth's curvature), heights from GLO-30 / ETOPO, lakes and rivers from WorldCover,
   streams from a priority-flood drainage of the real 30 m heights, and the forest grown only where
@@ -1000,6 +1066,7 @@ cargo run --release
 | `SI_VALIDATION` | same as `--validation` |
 | `SI_PROF_SKIP` | profiling, a sum of: 1 no sun-shadow rays, 2 no AO rays, 4 no traced sky light, 8 no clouds in the view, 16 none in reflections, 32 no cloud shadows |
 | `SI_PROF_FRAMES=n` | with `--shot`: once the view has streamed in, hold it n more frames and time those alone (the profile line otherwise averages every frame since the start, loading included) |
+| `SI_SNOW=off` | globe: no snow but the land cover's own ice (by default snow lies where the climate has it at the clock's time of year: `--time 2026-01-20T11:00` is midwinter in the north; the conifers' snow-laden forks are loaded if `assets/species_snow` has them) |
 | `SI_ROADS=off\|offline` | globe: the main roads (motorway to tertiary) are fetched live from OpenStreetMap through the Overpass API as one flies, one request per ~40 km map tile, cached in `assets/earth/osm`, and painted on the ground (`src/globe/roads.rs`, `shaders/roads.glsl`); `off`: no roads, `offline`: only what is cached. Map data © OpenStreetMap contributors, ODbL |
 | `SI_TEX_MAX`, `SI_GROUND_TEX_MAX` | maximum plant / ground texture size (default 2048) |
 | `SI_GROUND_DIR` | Fab library cache with the ground surfaces |
@@ -1075,6 +1142,7 @@ cargo run --release
 | `tools/ue_export_megaplants.py` | run inside Unreal: export every Megaplant's meshes, Nanite assembly hierarchy, textures and material parameters |
 | `tools/megaplant_to_mtree.py` | flatten an exported Megaplant into `.mtree` + species `.json` |
 | `tools/grass_to_mtree.py` | Megascans 3D grass (Fab glTF) → grass-patch species pack |
+| `tools/snow_trees.py`, `tools/mtree_io.py` | a species' snow-laden fork (`python tools/snow_trees.py Tree_Norway_Spruce --sag 0.05`, `Tree_Baltic_Pine --sag 0.022` → `assets/species_snow`): snowfall through a voxel grid of each tree, pads of snow as geometry on the boughs, the boughs bent under their load; `mtree_io.py` reads and writes `.mtree` |
 | `tools/usd_to_mtree.py`, `tools/ue_export.py` | single-species route from a Fab USD download |
 | `tools/compare.ps1`, `tools/grid.py`, `tools/treestats.py` | render the same view as impostors and as meshes in several debug modes, lay the pairs out in a labelled grid and compare tree-pixel statistics |
 | `tools/sweep.ps1`, `tools/sweep_plot.py` | tree brightness vs camera distance, smooth vs hard LOD switching |
@@ -1157,6 +1225,14 @@ tours/   tour files for --tour
 - **Globe:** the ground colour where there is no land cover data is a latitude stand-in; no stars;
   site mode (`--site`) grows the temperate preset unless `--biome` picks another. Terrain pools take ~1–2 GB of
   VRAM in a typical view.
+- **Snow:** the climate is a formula (latitude, height, season and a handful of regional
+  corrections), not weather data: it is right about where winter is white and how high the
+  summer snowline lies, not about a given year or a rain shadow. The sea does not freeze. Plants
+  keep the season the run started in if the clock is moved by months while it runs (the ground
+  follows the clock). Only spruce and pine have snow-laden forks; a bare broadleaf is its own
+  wood without its finest twigs (they were part of its leaf cards). The forks are not included
+  (`tools/snow_trees.py` makes them from the Megaplants); without them conifers stand in the
+  snow with rimed needles and no load.
 - **Test flight (`--test-flight`):** the globe only. No landing gear, runway, sound, instruments
   in the cockpit or head-up display: the speed, Mach number, height, g and angle of attack are
   in the window's title. Hitting the ground puts the aircraft back at the start. From outside

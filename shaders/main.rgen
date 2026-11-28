@@ -11,6 +11,8 @@ layout(set = 0, binding = 1, r32f) uniform writeonly image2D depthImg;
 layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D curImg;
 layout(set = 0, binding = 3) uniform GlobalsUBO { Globals g; };
 #include "clouds.glsl"
+#define SNOW_CLIMATE_ONLY
+#include "snow.glsl"
 #include "aircraft.glsl"
 
 // ---- the sea's waves (globe/ocean.rs): CASCADES FFT patches, texture A = (Dx, h, Dz, foam),
@@ -336,6 +338,37 @@ void main() {
             E *= cloudSun;
         }
         vec3 direct = alb / PI * E * max(ndl, 0.0) * sh;
+        // Snow (FLAG_SNOW: on a plant all of the hit; on the ground tri.rchit / globe.rchit put
+        // how much of it is snow in trans.x)
+        float snowG = (pl.flags & FLAG_SNOW) == 0u ? 0.0 : (mat == MAT_TERRAIN && !imp) ? ((pl.flags & (FLAG_WATER | FLAG_LAWN)) == 0u ? pl.trans.x : 0.0) : 1.0;
+        vec3 snowSpec = vec3(0.0);
+        if (snowG > 0.0) {
+            // Light goes a few centimetres into snow and comes out again somewhere else: slopes
+            // that the sun only grazes are brighter than a hard surface would be, and the
+            // terminator is soft (a wrapped diffuse term, its energy kept).
+            const float WRAP = 0.3;
+            float soft = clamp((ndl + WRAP) / (1.0 + WRAP), 0.0, 1.0);
+            direct = mix(direct, alb / PI * E * mix(max(ndl, 0.0), soft * soft * (1.0 + WRAP), 0.6) * sh, snowG);
+            vec3 V = -dir;
+            vec3 H = normalize(L + V);
+            // The crust's sheen: a broad, faint highlight towards the sun, stronger at grazing angles
+            float F = 0.02 + 0.98 * pow(1.0 - max(dot(H, V), 0.0), 5.0);
+            snowSpec = E * sh * snowG * F * pow(max(dot(nDir, H), 0.0), 18.0) * 1.2;
+            // Sparkle: crystal faces lying every which way; the few that mirror the sun into the
+            // eye flash. Cells of a few pixels (so they neither alias nor swim), each with one
+            // facet; near the camera only, and denser towards the sun's reflection.
+            float fp = pl.t * g.camFwd.w;
+            if (fp < 0.03 && ndl > 0.0) {
+                float cs = max(fp * 2.5, 0.004);
+                ivec3 c = ivec3(floor(p / cs));
+                uint hsh = pcg(uint(c.x) * 73856093u ^ uint(c.y) * 19349663u ^ uint(c.z) * 83492791u);
+                vec3 r3 = vec3(float(hsh & 1023u), float((hsh >> 10) & 1023u), float((hsh >> 20) & 1023u)) / 1023.0 - 0.5;
+                vec3 nf = normalize(nDir + r3 * 1.6);
+                float glint = smoothstep(0.992, 0.999, dot(nf, H));
+                snowSpec += E * sh * snowG * glint * 9.0 * smoothstep(0.03, 0.012, fp);
+            }
+            direct += snowSpec;
+        }
         // Leaf transmission: the foliage texture's translucency map times Unreal's "Translucency Tint"
         // (veins and thick spots transmit less), so back-lit leaves glow with visible veins.
         // A mesh leaf transmits by its own orientation, so back-light spreads over many leaves at
@@ -465,6 +498,14 @@ void main() {
         // (in a cloud's shadow the light from above is the cloud's, the sun's diffused through
         // it: grey, and more than the blue sky's)
         skyUp = mix(vec3(0.30, 0.31, 0.33), skyUp, cloudSun);
+        // (the snow scene: the land below sends most of the light on it back up, white: the
+        // undersides of boughs and the shaded sides of trunks are lit from below)
+        if (g.snow.x > 0.5) {
+            // (and the sky over a snowfield is brighter and whiter than over dark land: the light
+            // the snow sends up is scattered back down; shade on snow is a pale blue, not ink)
+            skyUp = mix(skyUp, vec3(dot(skyUp, vec3(0.2126, 0.7152, 0.0722))) * 1.1, 0.3) * 1.45;
+            ground = 0.85 * (E * max(L.y, 0.0) * (0.65 / PI) + skyUp);
+        }
         vec3 amb = mix(ground, skyUp, n.y * 0.5 + 0.5);
         if (globe()) {
             // sky light: the zenith radiance over the hemisphere (as globe.rgen did)
@@ -488,6 +529,16 @@ void main() {
             // the land must not change tone where the tracing ends.
             vec3 skyMean = mix(skyZ0 * 1.25, Eclear * max(dot(L, up), 0.0) * (SKY_OVERCAST / PI) + skyZ0 * 0.35, cFrac);
             amb = skyMean * PI * (0.6 + 0.4 * dot(nDir, up));
+            // Snow country (snow.glsl: the climate here): the land sends most of the light on it
+            // back up, white. What faces down or sideways is lit from below (the undersides of
+            // boughs, the shaded sides of trunks and rocks), and shade on snow is pale, not ink.
+            float landAlb = 0.12;
+            if (g.snow.w > 0.5) {
+                vec3 pe = cloudEarth(gq);
+                float snowEnv = snowCover(climateTemp(degrees(asin(clamp(pe.z / length(pe), -1.0, 1.0))), degrees(atan(pe.y, pe.x)), length(gq) - R_GROUND, g.snow.z));
+                landAlb = mix(0.12, 0.7, snowEnv);
+                amb += (landAlb - 0.12) * (E * max(dot(L, up), 0.0) + skyMean * PI) * (0.5 - 0.5 * dot(nDir, up));
+            }
             vec3 ambFar = amb;
             float traceW = 1.0 - smoothstep(1700.0, 2500.0, pl.t);
             // (water: its bed's light hardly shows; far land: the estimate above)
@@ -513,7 +564,7 @@ void main() {
                         Ls = Ls * cl.a + cl.rgb;
                     }
                 } else {
-                    Ls = (E * max(dot(L, up), 0.0) + skyZ * PI) * (0.12 / PI);
+                    Ls = (E * max(dot(L, up), 0.0) + skyZ * PI) * (landAlb / PI);
                 }
                 // (the sky by the sun is many times the zenith's: kept from turning into speckle)
                 float cap = 6.0 * dot(skyZ0, vec3(0.2126, 0.7152, 0.0722)) + 1e-4;

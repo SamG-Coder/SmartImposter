@@ -175,6 +175,34 @@ pub fn load(dir: &str, fallback: &str, fallback_tex: &str, only: Option<&str>) -
     Ok((pack, cat))
 }
 
+/// The species packs of another directory, added to a loaded catalog (the snow scene's forks).
+pub fn add_dir(mut pack: TreePack, mut cat: Catalog, dir: &str) -> Result<(TreePack, Catalog)> {
+    let any = std::fs::read_dir(dir).map(|rd| rd.filter_map(|e| e.ok()).any(|e| e.path().extension().is_some_and(|x| x == "json"))).unwrap_or(false);
+    if !any {
+        return Ok((pack, cat));
+    }
+    let (p2, c2) = load(dir, "", "", None)?;
+    let (mesh_base, var_base, sp_base) = (pack.meshes.len() as u32, pack.trees.len(), cat.species.len());
+    for mut t in p2.trees {
+        for part in &mut t.parts {
+            part.mesh += mesh_base;
+        }
+        pack.trees.push(t);
+    }
+    pack.meshes.extend(p2.meshes);
+    cat.mesh_species.extend(c2.mesh_species.iter().map(|s| s + sp_base as u32));
+    cat.mesh_alpha.extend(c2.mesh_alpha);
+    cat.variants.extend(c2.variants.into_iter().map(|mut v| {
+        v.species += sp_base;
+        v
+    }));
+    cat.species.extend(c2.species.into_iter().map(|mut s| {
+        s.variants = s.variants.start + var_base..s.variants.end + var_base;
+        s
+    }));
+    Ok((pack, cat))
+}
+
 /// Ground layers in shader order (tri.rchit): Fab library folder name prefix of each Megascans
 /// surface (`<Name>-<first 8 hex digits of the Fab listing id>`).
 pub const GROUND_LAYERS: [&str; 27] = [

@@ -77,6 +77,10 @@ pub struct Globals {
     /// east (row 0) and north (row 1) of the roads' anchor; row 2: x which half of the buffer is
     /// current, y 1 once roads are loaded, zw the grids' cell sizes
     pub road: [[f32; 4]; 3],
+    /// Snow. The globe: z the time of year, w 1 = snow lies where the climate has it (snow.glsl).
+    /// The snow scene (`--biome snow`): x 1 = everything lies under snow (tri.rchit, impostor.rchit,
+    /// main.rgen), y how much of it the trees carry (0..1)
+    pub snow: [f32; 4],
     /// `--test-flight` (the aircraft; main.rgen, aircraft.glsl, clouds.glsl): the renderer's frame
     /// -> the aircraft's model frame (rows, w the translation)
     pub ac_inv: [[f32; 4]; 3],
@@ -576,6 +580,8 @@ pub struct Renderer {
     _cluster_blas: Vec<Accel>,
     /// TLAS instances that never change: terrain and the plant clusters.
     static_insts: Vec<vk::AccelerationStructureInstanceKHR>,
+    /// the instance list is to be made again (something was added to static_insts)
+    force_rebuild: bool,
     /// cells with draw-distance plants, their complete BLASes to build in this frame, and the
     /// ones to free once the frame in flight is done
     near_cells: Vec<NearCell>,
@@ -1012,7 +1018,9 @@ impl Renderer {
                         _ => 0.0,
                     },
                 ],
-                bmax: [hi.x, hi.y, hi.z, 0.0],
+                // w: 1 = a snow-laden fork (tools/snow_trees.py): its near-white texels are snow
+                // (impostor.rchit)
+                bmax: [hi.x, hi.y, hi.z, if catalog.species.get(vi.species).is_some_and(|s| s.name.ends_with("_Snow")) { 1.0 } else { 0.0 }],
                 // mean transmission (x albedo in impostor.rchit); w = draw distance
                 trans: [0.33 * sp.trans_tint[0], 0.33 * sp.trans_tint[1], 0.33 * sp.trans_tint[2], vi.cull],
                 grid: imp.grid,
@@ -1116,8 +1124,8 @@ impl Renderer {
         let (ac_tex, ac_mats) = match &aircraft {
             Some(a) => {
                 let t = Instant::now();
-                let tex = crate::aircraft::load_textures(&gpu, &a.dir)?;
-                println!("Aircraft: {} parts, {} triangles, skin in {:.2}s", a.parts.len(), a.meshes.iter().map(|m| m.tri_count()).sum::<u32>(), t.elapsed().as_secs_f32());
+                let tex = crate::aircraft::load_textures(&gpu, &a.dir, &a.stem)?;
+                println!("Model {}: {} parts, {} triangles, skin in {:.2}s", a.stem, a.parts.len(), a.meshes.iter().map(|m| m.tri_count()).sum::<u32>(), t.elapsed().as_secs_f32());
                 (tex, gpu.upload_buffer(bytemuck::cast_slice(&a.materials), vk::BufferUsageFlags::STORAGE_BUFFER, "aircraft materials")?)
             }
             None => (
@@ -1462,6 +1470,7 @@ impl Renderer {
             state_writes: Vec::new(),
             _cluster_blas: clusters.blas,
             static_insts: clusters.insts,
+            force_rebuild: false,
             near_cells: clusters.near,
             near_builds: Vec::new(),
             near_retire: Vec::new(),
@@ -1507,7 +1516,7 @@ impl Renderer {
                     }
                 }
                 // understory variants by kind / name (catalog.rs Kind)
-                let mut sp = crate::globe::forest::Species { infos: r.imp_infos.clone(), species, ..Default::default() };
+                let mut sp = crate::globe::forest::Species { infos: r.imp_infos.clone(), species, winter: crate::globe::snow::season(), ..Default::default() };
                 for s in &r.catalog.species {
                     let v: Vec<usize> = s.variants.clone().collect();
                     let n = s.name.to_ascii_lowercase();
@@ -2422,9 +2431,22 @@ impl Renderer {
     /// band (the shaders then dissolve between the two copies). Only plants in grid cells within
     /// reach of the largest mesh distance are examined; the TLAS (clusters + terrain + near meshes)
     /// is rebuilt only when a plant changes state.
+    /// Stand the loaded model (the rider of the snow scene: its parts are the aircraft's slots)
+    /// in the forest scene at `xform` (model -> world), for good.
+    pub fn place_model(&mut self, xform: glam::Affine3A) {
+        let opaque = vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE | vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE;
+        for (k, part) in self.ac_parts.iter().enumerate() {
+            let mesh = self.ac_first + k;
+            let m = xform * glam::Affine3A::from_translation(part.pivot);
+            // (hit group 4: aircraft.rchit; mask 1 as the scene's own meshes, so every ray sees it)
+            self.static_insts.push(accel::make_instance(&m, mesh as u32, 1, 4, opaque, self.blas[mesh].addr));
+        }
+        self.force_rebuild = true;
+    }
+
     fn update_instances(&mut self, cam: Vec3, lod: f32, band: f32) -> Result<FrameStats> {
         let t_begin = Instant::now();
-        let mut changed = self.first_update;
+        let mut changed = self.first_update || std::mem::take(&mut self.force_rebuild);
         self.first_update = false;
         self.lod_frame = self.lod_frame.wrapping_add(1);
         let stamp = self.lod_frame;
@@ -2951,9 +2973,11 @@ impl Renderer {
                     let seed = ((r[12] >> 8) & 0x1FFF) << 11;
                     let data = (rec & 0xFF_FFFF) | ((v as u32) << INST_VARIANT_SHIFT);
                     let iflags = if state == 1 { INST_HAS_MESH } else { 0 } | ((r[12] >> 21) & 15) << 1 | ((r[12] >> 28) & 15) << 5;
+                    // (a broadleaf in winter: tri.rahit takes its leaves off)
+                    let bare = (r[12] >> 28) & 15 == crate::globe::forest::LOOK_BARE;
                     for (pi, p) in pack.trees[v].parts.iter().enumerate() {
                         let alpha = catalog.mesh_alpha[p.mesh as usize];
-                        let (flags, sbt) = if state == 2 && !alpha { (mesh_flags, 0) } else { (band_flags, 2) };
+                        let (flags, sbt) = if state == 2 && !alpha && !bare { (mesh_flags, 0) } else { (band_flags, 2) };
                         insts.push(accel::make_instance(&(plant * p.xform), p.mesh | seed, 1, sbt, flags, blas[p.mesh as usize].addr));
                         inst_data.push(InstInfo { center: center.to_array(), data, flags: iflags | (pi as u32) << INST_PART_SHIFT });
                     }

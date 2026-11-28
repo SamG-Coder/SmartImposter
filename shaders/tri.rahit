@@ -57,6 +57,16 @@ void main() {
     }
     if (g.lodParams.z < -0.5) return; // impostor bake: no LOD dissolve
     InstInfo ii = insts[gl_InstanceID];
+    if (((ii.flags >> 5) & 15u) == 8u && (m.flags >> 8) == 0u) {
+        // A broadleaf in winter (forest.rs LOOK_BARE): its leaves are down, but for the few that
+        // hang on withered (which: by leaf, part and plant). Its wood stands as it is.
+        uint word = UintRef(m.mat).v[gl_PrimitiveID >> 2];
+        uint mbyte = (word >> ((gl_PrimitiveID & 3u) * 8u)) & 0xFFu;
+        if ((mbyte & 3u) == MAT_LEAF && (pcg((mbyte >> 2) * 7919u + (ii.data & 0xFFFFFFu) * 2053u + (ii.flags >> 9) * 31u) & 255u) >= 9u) {
+            ignoreIntersectionEXT;
+            return;
+        }
+    }
     if ((ii.flags & 1u) == 0u) return; // plain mesh instance (alpha-tested only)
     float f = meshFade(g, distance(g.camPos.xyz, ii.center) / imps[instVariant(ii.data)].lodScale);
     if (lodRand(g, ii.data & 0xFFFFFFu, 1u) >= f) ignoreIntersectionEXT;
