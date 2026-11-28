@@ -366,13 +366,27 @@ pub fn set(p: &'static Preset) {
 }
 
 impl Preset {
-    /// The ground slot map for the shaders: 12 scan indices, one byte each (Globals.biome).
+    /// The ground slot map for the shaders: 12 scan indices, one byte each (Globals.biome), and
+    /// in the last word's low byte the ground's albedo (clouds.glsl cloudGroundAlbedo).
     pub fn ground_packed(&self) -> [u32; 4] {
         let mut out = [0u32; 4];
         for (i, s) in self.ground.iter().enumerate() {
             out[i / 4] |= (*s as u32) << (8 * (i % 4));
         }
+        out[3] = (self.ground_albedo() * 255.0).round() as u32;
         out
+    }
+
+    /// The share of the light on it that the scene's ground as a whole sends back up: what lights
+    /// the clouds' bases from below (a forest ~0.15, dry grass and scrub ~0.22, sand ~0.35, snow
+    /// ~0.8: over a snowfield the cloud bases are nearly as bright as the snow).
+    pub fn ground_albedo(&self) -> f32 {
+        match self.name {
+            "snow" => 0.8,
+            "desert" => 0.35,
+            "savanna" | "mediterranean" | "tundra" => 0.22,
+            _ => 0.15,
+        }
     }
 }
 
@@ -396,6 +410,7 @@ mod tests {
         let g = PRESETS[0].ground_packed();
         assert_eq!(g[0] & 0xFF, 0);
         assert_eq!((g[2] >> 24) & 0xFF, 11);
+        assert_eq!(g[3], 38, "the ground's albedo, 0.15, for the clouds");
         assert_eq!(find("Desert").map(|p| p.name), Some("desert"));
     }
 }

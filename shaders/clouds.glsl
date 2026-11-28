@@ -56,6 +56,9 @@ float cFoot = 0.0;
 float cloudPixAngle() { return 2.0 * g.camUp.w / float(gl_LaunchSizeEXT.y); }
 // the forest scenes (not the globe)
 bool cloudsLocal() { return g.planet.w < 0.5; }
+// The forest scenes: the share of the light on it that the scene's ground sends back up, onto
+// the clouds' bases (biome.rs Preset::ground_albedo: forest ~0.15, sand 0.35, snow 0.8).
+float cloudGroundAlbedo() { return float(g.biome.w & 0xFFu) / 255.0; }
 
 // Earth-fixed position in km (ECEF) of a point relative to the planet centre (camera frame).
 vec3 cloudEarth(vec3 x) {
@@ -260,15 +263,21 @@ float dropletPhase(float mu, float k) {
 // `fine`: the first ~200 m through the detailed shape, so each billow shades the next one
 // towards the shadow side: the lit and shaded lobes that make a cumulus read as a solid.
 // (`cov`: lowCover at x; the coarse rays, of reflections and the sky light, take 5 longer steps)
-float lightDepthCloud(vec3 x, vec3 L, int layer, vec4 W, float cov, bool fine) {
-    float od = 0.0, t = 0.0, dl = layer == 0 ? (fine ? 25.0 : 60.0) : 120.0;
+// In two parts: x the first 900 m (the sample's own cloud: how deep in it the sample lies), y
+// what the steps beyond meet, to 3 km (as a rule another cloud, standing between this one and the
+// sun). Both shade the sample from the sun; only the first stands between it and the sky.
+const float LIGHT_NEAR = 900.0;
+vec2 lightDepthCloud(vec3 x, vec3 L, int layer, vec4 W, float cov, bool fine) {
+    vec2 od = vec2(0.0);
+    float t = 0.0, dl = layer == 0 ? (fine ? 25.0 : 60.0) : 120.0;
     for (int j = 0; j < (fine ? 7 : 5); ++j) {
         t += dl;
         vec3 y = x + L * (t - 0.5 * dl);
         float h = length(y) - R_GROUND;
         vec3 e = cloudEarth(y);
         float d = layer == 0 ? lowDensityC(e, h, W, cov, fine && j < 3) : midDensity(e, h, W, false);
-        od += d * dl;
+        if (t <= LIGHT_NEAR) od.x += d * dl;
+        else od.y += d * dl;
         dl *= 2.0;
     }
     return od;
@@ -473,7 +482,13 @@ vec4 cloudScatter(vec3 ro, vec3 rd, float tmax, int steps, float jitter, out flo
     bool craft = g.acState.x > 0.5;
     int cand[6];
     int nc = craft ? wakeNear(ro, rd, cand) : 0;
-    for (int layer = 0; layer < 3; ++layer) {
+    // The layers in the order the ray meets them: from below upwards for a ray that climbs, from
+    // the top down for one that descends (from an airliner's height, from orbit). Each is dimmed
+    // by what the ray has crossed before it: taken low to high always, a ray from above had the
+    // cirrus and altocumulus hidden by the cumulus under them.
+    bool descending = dot(rd, ro) < 0.0;
+    for (int li = 0; li < 3; ++li) {
+        int layer = descending ? 2 - li : li;
         float rb = R_GROUND + (layer == 0 ? LOW_BASE : layer == 1 ? MID_BASE : HIGH_BASE);
         float rt = R_GROUND + (layer == 0 ? LOW_TOP : layer == 1 ? MID_TOP : HIGH_TOP);
         vec2 sl = cloudSlab(ro, rd, rb, rt, tmax);
@@ -504,9 +519,10 @@ vec4 cloudScatter(vec3 ro, vec3 rd, float tmax, int steps, float jitter, out flo
         // (worked out at the layer's first cloud sample: most rays through a broken sky meet none)
         vec3 xm = ro + rd * (0.5 * (sl.x + sl.y));
         vec3 up = normalize(xm);
-        vec3 Esun = vec3(0.0), bounce = vec3(0.0);
+        vec3 Esun = vec3(0.0), bounce = vec3(0.0), fillUp = vec3(0.0);
         bool lightReady = false;
-        float odPrev = -1.0;
+        vec2 odPrev = vec2(-1.0);
+        float tLit = 0.0; // the last sample in cloud
         int lit = 0;
         // Two speeds (Schneider, Nubis): long steps on the cheap shape alone through the clear air
         // between clouds; on touching one, back up a long step and go on in short steps with the
@@ -578,6 +594,10 @@ vec4 cloudScatter(vec3 ro, vec3 rd, float tmax, int steps, float jitter, out flo
             }
             if (adaptive) fine = 8;
             if (tFirst < 0.0) tFirst = t;
+            // (clear air since the last cloud sample: this is another cloud, marched towards the
+            // sun anew, not lit as the far side of the one before it was)
+            if (t - tLit > max(250.0, 4.0 * ds)) odPrev = vec2(-1.0);
+            tLit = t;
             if (!lightReady) {
                 lightReady = true;
                 // light at the layer: the sun through the air above it, the sky above and the
@@ -601,21 +621,27 @@ vec4 cloudScatter(vec3 ro, vec3 rd, float tmax, int steps, float jitter, out flo
                 // Light from below: the sunlit surface under the layer, sea ~0.06, land ~0.15, and
                 // where the layer is broken cumulus over more cloud, the cloud deck's ~0.6 (clouds
                 // light each other's flanks and bases)
-                float below = mix(mix(0.06, 0.15, landAt(normalize(cloudEarth(xm)))), 0.6, clamp(Wm.x * 1.2, 0.0, 1.0) * (layer > 0 ? 1.0 : 0.4));
+                float ground = cloudsLocal() ? cloudGroundAlbedo() : mix(0.06, 0.15, landAt(normalize(cloudEarth(xm))));
+                float below = mix(ground, 0.6, clamp(Wm.x * 1.2, 0.0, 1.0) * (layer > 0 ? 1.0 : 0.4));
                 bounce = Esun * max(dot(up, L), 0.0) * below;
+                // (the surface's light on the shaded cloud over it, `fill` below: from the share
+                // of the surface the clouds leave in the sun, and a quarter of it under them)
+                float cFrac = pow(smoothstep(0.2, 0.5, Wm.x + 0.135), 1.4);
+                fillUp = Esun * max(dot(up, L), 0.0) * mix(ground, 0.6, layer > 0 ? clamp(Wm.x * 1.2, 0.0, 1.0) : 0.0) * (1.0 - 0.75 * cFrac);
             }
             float hn = layer == 0 ? (h - LOW_BASE) / (lowTop(W.y) - LOW_BASE) : layer == 1 ? (h - MID_BASE) / (MID_TOP - MID_BASE) : 0.5;
             // sunlight: optical depth to the sun, Wrenninge's octaves
             // (the march towards the sun changes little from one sample to the next: every other
             // sample reuses it)
-            float odL;
-            if (layer == 2) odL = d * 600.0;
+            vec2 odNF;
+            if (layer == 2) odNF = vec2(d * 600.0, 0.0);
             // (coarse rays: one in four; faint fringe samples, which add little light, reuse it too)
             // (and once most of the view is covered: what is left adds under a third)
-            else if (((lit & 1) == 1 || (q < 0.3 && (lit & 3) != 0) || d < 0.05 || T < 0.3) && odPrev >= 0.0) odL = odPrev;
-            else odL = lightDepthCloud(x, L, layer, W, layer == 0 ? lowCover(e, W) : 0.0, q > 0.5);
-            odPrev = odL;
+            else if (((lit & 1) == 1 || (q < 0.3 && (lit & 3) != 0) || d < 0.05 || T < 0.3) && odPrev.x >= 0.0) odNF = odPrev;
+            else odNF = lightDepthCloud(x, L, layer, W, layer == 0 ? lowCover(e, W) : 0.0, q > 0.5);
+            odPrev = odNF;
             ++lit;
+            float odL = odNF.x + odNF.y;
             float sunS = 0.0, a = 1.0, b = 1.0;
             for (int o = 0; o < 4; ++o) {
                 sunS += b * ph[o] * exp(-sigma * a * odL);
@@ -636,14 +662,28 @@ vec4 cloudScatter(vec3 ro, vec3 rd, float tmax, int steps, float jitter, out flo
             // towards the sun, plus what lies above its reach; tau_col from the density here: a
             // cumulus is denser and deeper than a sheet of stratus, a front more than both.)
             float top = layer == 0 ? lowTop(W.y) : layer == 1 ? MID_TOP : HIGH_TOP;
-            float reach = layer == 0 ? 1860.0 : 3720.0;
+            // (the march's reach: 3175 m in the fine steps of the view's rays, 1860 m in the coarse
+            // ones; what lies above it is estimated, and not counted a second time)
+            float reach = layer == 0 ? (q > 0.5 ? 3175.0 : 1860.0) : 3720.0;
             float tauUp = sigma * (odL + max(top - h - reach, 0.0) * (layer == 0 ? W.x : W.z) * 0.4);
             float diff = 1.0 / (1.0 + 0.75 * 0.15 * tauUp);
             float din = layer == 0 ? max(cInner, d) : d;
             float xcol = 0.75 * 0.15 * sigma * din * 0.5 * (layer == 0 ? top - LOW_BASE : layer == 1 ? MID_TOP - MID_BASE : 4000.0);
-            vec3 ms = Esun * max(dot(up, L), 0.0) * (0.75 / PI) * diff * xcol / (1.0 + xcol);
-            // the sky's light and the sunlit surface's bounce from below, diffused likewise
-            vec3 amb = (sky * diff + bounce * (1.0 - hn) * 0.6) / (4.0 * PI) + ms;
+            float R = xcol / (1.0 + xcol);
+            vec3 ms = Esun * max(dot(up, L), 0.0) * (0.75 / PI) * diff * R;
+            // The sky's light and the sunlit surface's bounce from below. The sky's comes from
+            // the whole dome, not from the sun's side: a cloud between the sample and the sun
+            // takes the sun away and leaves the sky. It is dimmed by the sample's own cloud alone
+            // (diffN: the first 900 m towards the sun, how deep in its cloud the sample lies).
+            float diffN = 1.0 / (1.0 + 0.75 * 0.15 * sigma * odNF.x);
+            vec3 amb = (sky * diffN + bounce * (1.0 - hn) * 0.6) / (4.0 * PI) + ms;
+            // And where the sun is gone, that light is all there is, and the cloud turns it back
+            // as it does the sun's: scattered many times, by its albedo R, not once (a cloud in
+            // another's shadow is grey, a thick cumulus's base mid grey; lit once only they were
+            // a quarter as bright, darker than the sky behind them: smoke). In another cloud's
+            // shadow (diffN - diff: shaded, and not by its own cloud) the sky's; in any shade
+            // (1 - diff) the light of the surface below, on the base that faces it.
+            amb += (0.75 / PI) * R * (sky * (diffN - diff) + fillUp * (1.0 - diff) * (1.0 - hn));
             vec3 Li = Esun * sunS + amb;
             float Ts = exp(-sigma * d * ds);
             S += T * Li * (1.0 - Ts);                  // single-scattering albedo ~1
