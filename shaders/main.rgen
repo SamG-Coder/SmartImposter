@@ -13,8 +13,8 @@ layout(set = 0, binding = 3) uniform GlobalsUBO { Globals g; };
 #include "clouds.glsl"
 #define SNOW_CLIMATE_ONLY
 #include "snow.glsl"
-#include "nuke.glsl"
 #include "nukeblast.glsl"
+#include "nuke.glsl"
 #include "aircraft.glsl"
 
 // ---- the sea's waves (globe/ocean.rs): CASCADES FFT patches, texture A = (Dx, h, Dz, foam),
@@ -349,7 +349,8 @@ void main() {
             float dB = length(toB);
             vec3 Lb = toB / dB, Eb = nukeLightAt(dB);
             float nb = dot(n, Lb);
-            if (Eb != vec3(0.0) && (nb > 0.0 || leaf)) {
+            // (while it gives more than a fiftieth of the sun's light there)
+            if (max(Eb.r, Eb.g) > 0.25 && (nb > 0.0 || leaf)) {
                 vec3 sob = imp ? p + Lb * (0.05 + pl.t * 2e-4) : p + ng * (dot(ng, Lb) >= 0.0 ? 1.0 : -1.0) * (0.003 + pl.t * 1.5e-4);
                 float sb = traceShadow(sob, Lb, max(dB - g.nuke2.z - 30.0, 1.0), pl.shadowMask);
                 direct += (alb / PI * max(nb, 0.0) + (leaf ? pl.trans * (0.15 / PI) : vec3(0.0))) * Eb * sb;

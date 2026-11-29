@@ -203,8 +203,15 @@ void main() {
     // on the ground, away from it, or whip in its wind: the plant turned about its foot.
     vec3 ro = gl_ObjectRayOriginEXT - po, rdir = gl_ObjectRayDirectionEXT;
     float nukeStrip = 0.0;
-    if (nukeArmed() && g.planet.w > 0.5 && info.bmin.w < 0.5 && info.bmax.y - info.bmin.y > 2.5) {
-        NukeTree nt = nukeTree(gl_ObjectToWorldEXT * vec4(po, 1.0), float(pcg(tree)) * (1.0 / 4294967296.0));
+    // (only within reach of its wind, 1800 m per cube root of a kiloton: one distance, and on)
+    vec3 footW = gl_ObjectToWorldEXT * vec4(po, 1.0);
+    if (nukeArmed() && g.planet.w > 0.5 && g.nuke0.w > 0.0 && info.bmin.w < 0.5 && info.bmax.y - info.bmin.y > 2.5 && distance(footW, g.nuke0.xyz) < 1800.0 * g.nuke3.y) {
+        NukeTree nt = nukeTree(footW, float(pcg(pr.data ^ (floatBitsToUint(pr.r0.w) * 2654435761u))) * (1.0 / 4294967296.0));
+        // (thrown down only where the box holds a fallen tree: forest.rs, 1400 m per cube root)
+        if (distance(footW, g.nuke0.xyz) > 1400.0 * g.nuke3.y) { nt.fall = 0.0; nt.sway = 0.0; }
+        // (a tree on the ground is a streak of wood among thousands: from more than a mile off
+        // the ground itself is drawn as the wreck of the forest, globe.rchit, not each trunk)
+        if (nt.fall > 0.97 && distance(footW, g.camPos.xyz) > 1600.0) return;
         float ang = nt.fall * 1.5 + nt.sway;
         if (ang > 1e-4) {
             mat3 Rt = transpose(nukeTurn(normalize(M[1]), normalize(mat3(gl_WorldToObjectEXT) * nt.away), ang));

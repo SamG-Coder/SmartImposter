@@ -119,9 +119,9 @@ extern "C" __global__ void thermo(float* th, float* qv, float* qc, const float* 
     float T = th[c] * pi;
     if (T > 900.0f) {
         float t2 = T * 1e-3f;
-        // (set by how long a fireball stays luminous: ~2600 K at ten times the flash's peak (3 s
-        // at 100 kt), a dull red by ten seconds: nuke.glsl nukeGlow)
-        T = fmaxf(T - dt * 6.0f * t2 * t2 * t2 * t2, 900.0f);
+        // (set by how long a fireball stays luminous: ~2900 K at ten times the flash's peak (3 s
+        // at 100 kt, as its light then says), orange at ten seconds, a dull red at twenty: nuke.glsl)
+        T = fmaxf(T - dt * 2.5f * t2 * t2 * t2 * t2, 900.0f);
         th[c] = T / pi;
     }
     float q = qv[c], l = qc[c];
@@ -366,7 +366,7 @@ extern "C" __global__ void seed_dust(float* du, int NX, int NY, int NZ, float h,
 // ---- the cloud's own shadow, for the renderer: how much cloud lies between each cell and the
 // sun, and straight above and below it. Worked out here once per frame of the cloud, not by
 // every pixel of the picture.
-#define KS 0.25f
+#define KS 0.10f
 #define KD 30.0f
 #define KW 150.0f
 
@@ -376,7 +376,7 @@ extern "C" __global__ void extinction(float* ext, const float* sm, const float* 
     if (i >= NX || j >= NY || k >= NZ) return;
     size_t c = ((size_t)k * NY + j) * NX + i;
     // (smoke only where the gas has cooled below ~2000 K: nuke.glsl nukeExt)
-    float x = fminf(fmaxf((th[c] * pi0[k] - 1500.0f) / 900.0f, 0.0f), 1.0f);
+    float x = fminf(fmaxf((th[c] * pi0[k] - 1300.0f) / 900.0f, 0.0f), 1.0f);
     ext[c] = KS * sm[c] * (1.0f - x * x * (3.0f - 2.0f * x)) + KD * du[c] + KW * qc[c] * rho0[k];
 }
 
@@ -467,4 +467,65 @@ extern "C" __global__ void blast_dust(float* du, int NX, int NY, int NZ, float h
     float depth = 12.0f + 70.0f * n * (0.3f + 0.7f * strong);
     size_t c = ((size_t)k * NY + j) * NX + i;
     du[c] = fmaxf(du[c], dens * expf(-z / depth));
+}
+
+// Where there is cloud, widened by `rad` cells along one axis (three passes, one per axis, make
+// a box): the renderer steps through the air round the cloud without looking any closer.
+extern "C" __global__ void dilate(float* dst, const float* src, int NX, int NY, int NZ, int axis, int rad) {
+    IDX;
+    if (i >= NX || j >= NY || k >= NZ) return;
+    int n[3] = {NX, NY, NZ}, p[3] = {i, j, k};
+    float m = 0.0f;
+    for (int d = -rad; d <= rad; ++d) {
+        int q[3] = {p[0], p[1], p[2]};
+        q[axis] = min(max(p[axis] + d, 0), n[axis] - 1);
+        m = fmaxf(m, src[((size_t)q[2] * NY + q[1]) * NX + q[0]]);
+    }
+    dst[((size_t)k * NY + j) * NX + i] = m;
+}
+
+// As pack_light, with the widened cloud in the fourth byte (255: cloud within two cells).
+extern "C" __global__ void pack_light_occ(unsigned int* out, const float* sun, const float* up, const float* down, const float* occ, int NX, int NY, int NZ) {
+    IDX;
+    if (i >= NX || j >= NY || k >= NZ) return;
+    size_t c = ((size_t)k * NY + j) * NX + i;
+    unsigned int r = (unsigned int)(expf(-0.25f * sun[c]) * 255.0f + 0.5f);
+    unsigned int g = (unsigned int)(expf(-0.25f * up[c]) * 255.0f + 0.5f);
+    unsigned int b = (unsigned int)(expf(-0.25f * down[c]) * 255.0f + 0.5f);
+    out[c] = r | g << 8 | b << 16 | (occ[c] > 1e-5f ? 255u : 0u) << 24;
+}
+
+// What the renderer has to look at: anything that dims light, and gas hot enough to glow.
+extern "C" __global__ void occ_source(float* dst, const float* ext, const float* sm, const float* th, const float* pi0, int NX, int NY, int NZ) {
+    IDX;
+    if (i >= NX || j >= NY || k >= NZ) return;
+    size_t c = ((size_t)k * NY + j) * NX + i;
+    dst[c] = ext[c] + (th[c] * pi0[k] > 1200.0f ? sm[c] : 0.0f);
+}
+
+// `eddy`, from the staggered speeds themselves (30 reads a cell instead of 18 interpolations).
+#define UU(i, j, k) u[((size_t)(k) * NY + (j)) * (NX + 1) + (i)]
+#define VV(i, j, k) v[((size_t)(k) * (NY + 1) + (j)) * NX + (i)]
+#define WW(i, j, k) w[((size_t)(k) * NY + (j)) * NX + (i)]
+#define UC(i, j, k) (0.5f * (UU(i, j, k) + UU((i) + 1, j, k)))
+#define VC(i, j, k) (0.5f * (VV(i, j, k) + VV(i, (j) + 1, k)))
+#define WC(i, j, k) (0.5f * (WW(i, j, k) + WW(i, j, (k) + 1)))
+extern "C" __global__ void eddy2(float* K, const float* u, const float* v, const float* w, const float* th, int NX, int NY, int NZ, float h, float cs, float kmax) {
+    IDX;
+    if (i >= NX || j >= NY || k >= NZ) return;
+    size_t c = ((size_t)k * NY + j) * NX + i;
+    int im = max(i - 1, 0), ip = min(i + 1, NX - 1), jm = max(j - 1, 0), jp = min(j + 1, NY - 1), km = max(k - 1, 0), kp = min(k + 1, NZ - 1);
+    float ih = 1.0f / h;
+    float ix = ih / (float)max(ip - im, 1), iy = ih / (float)max(jp - jm, 1), iz = ih / (float)max(kp - km, 1);
+    float dudx = (UU(i + 1, j, k) - UU(i, j, k)) * ih, dvdy = (VV(i, j + 1, k) - VV(i, j, k)) * ih, dwdz = (WW(i, j, k + 1) - WW(i, j, k)) * ih;
+    float dudy = (UC(i, jp, k) - UC(i, jm, k)) * iy, dudz = (UC(i, j, kp) - UC(i, j, km)) * iz;
+    float dvdx = (VC(ip, j, k) - VC(im, j, k)) * ix, dvdz = (VC(i, j, kp) - VC(i, j, km)) * iz;
+    float dwdx = (WC(ip, j, k) - WC(im, j, k)) * ix, dwdy = (WC(i, jp, k) - WC(i, jm, k)) * iy;
+    float a = dudy + dvdx, b = dudz + dwdx, d = dvdz + dwdy;
+    float S2 = 2.0f * (dudx * dudx + dvdy * dvdy + dwdz * dwdz) + a * a + b * b + d * d;
+    size_t sz = (size_t)NX * NY;
+    float N2 = G * (th[c + (size_t)(kp - k) * sz] - th[c - (size_t)(k - km) * sz]) / ((float)max(kp - km, 1) * h * th[c]);
+    float stab = sqrtf(fminf(fmaxf(1.0f - 4.0f * N2 / fmaxf(S2, 1e-8f), 0.0f), 9.0f));
+    float l = cs * h;
+    K[c] = fminf(l * l * sqrtf(S2) * stab, kmax);
 }

@@ -101,7 +101,9 @@ struct Kernels {
     extinction: CudaFunction,
     sun_slice: CudaFunction,
     column_depth: CudaFunction,
-    pack_light: CudaFunction,
+    pack_light_occ: CudaFunction,
+    dilate: CudaFunction,
+    occ_source: CudaFunction,
 }
 
 macro_rules! launch {
@@ -194,6 +196,8 @@ pub struct Sim {
     pub regrids: u32,
     /// the direction to the sun in the grid's axes (east, north, up)
     pub sun: [f32; 3],
+    /// the longest step allowed (s): playback lands its frames on their times
+    pub dt_cap: f32,
 }
 
 fn cfg3(n: [usize; 3]) -> LaunchConfig {
@@ -219,7 +223,7 @@ impl Sim {
             drag: f("drag")?,
             thermo: f("thermo")?,
             surface: f("surface")?,
-            eddy: f("eddy")?,
+            eddy: f("eddy2")?,
             diffuse: f("diffuse")?,
             divergence: f("divergence")?,
             smooth: f("smooth")?,
@@ -235,7 +239,9 @@ impl Sim {
             extinction: f("extinction")?,
             sun_slice: f("sun_slice")?,
             column_depth: f("column_depth")?,
-            pack_light: f("pack_light")?,
+            pack_light_occ: f("pack_light_occ")?,
+            dilate: f("dilate")?,
+            occ_source: f("occ_source")?,
         };
         let [nx, ny, nz] = n;
         // (the bubble a fifth of the grid's width, with the ground and room above it in its height)
@@ -272,8 +278,8 @@ impl Sim {
                     // (a low layer, deepest under the burst, ragged at its rim)
                     // (under the burst the flash has already loosened and lifted the surface: a
                     // thin layer; the rest is raised by the blast as it passes, blast_dust)
-                    let rim = 1.4 * start.radius;
-                    du[c] = 1.5e-3 * (-p[2] / 20.0).exp() * (1.0 - (r / rim).powi(2)).max(0.0) * patch;
+                    let rim = 1.9 * start.radius;
+                    du[c] = 3.5e-3 * (-p[2] / 45.0).exp() * (1.0 - (r / rim).powi(2)).max(0.0) * patch;
                 }
             }
         }
@@ -321,6 +327,7 @@ impl Sim {
             reach: start.radius,
             regrids: 0,
             sun: [0.3, 0.3, 0.9],
+            dt_cap: f32::INFINITY,
         };
         sim.set_base()?;
         Ok(sim)
@@ -370,7 +377,8 @@ impl Sim {
     pub fn step(&mut self) -> Result<f32> {
         let [nxu, nyu, nzu] = self.n;
         let (nx, ny, nz, h) = (nxu as i32, nyu as i32, nzu as i32, self.h);
-        let dt = (0.9 * h / self.vmax.max(1.0)).min((0.03 * h).min(1.0));
+        // (the semi-Lagrangian scheme is stable beyond a cell a step: two cells, half the steps)
+        let dt = (1.8 * h / self.vmax.max(1.0)).min((0.03 * h).min(1.0)).min(self.dt_cap);
         let s = self.stream.clone();
         let (dth, back) = (dt / h, -dt / h);
         // ---- carry everything with the flow (MacCormack: forward, back, correct)
@@ -395,10 +403,19 @@ impl Sim {
             }};
         }
         scalar!(th, 0.0);
-        scalar!(qv, 0.0);
-        scalar!(qc, 0.0);
+        // (vapour, cloud water and dust: the plain step, a third of the work; their fields are
+        // smooth or re-made every step by condensation)
+        macro_rules! plain {
+            ($f:ident, $fall:expr) => {{
+                let fall: f32 = $fall;
+                launch!(s, &self.k.advect, cfg3(self.n), &mut self.sc, &self.$f, &self.u, &self.v, &self.w, &nx, &ny, &nz, &dc_[0], &dc_[1], &dc_[2], &oc[0], &oc[1], &oc[2], &dth, &fall)?;
+                std::mem::swap(&mut self.$f, &mut self.sc);
+            }};
+        }
+        plain!(qv, 0.0);
+        plain!(qc, 0.0);
         scalar!(sm, 0.0);
-        scalar!(du, 0.6); // (the fine dust that stays up sinks at well under a metre a second)
+        plain!(du, 0.6); // (the fine dust that stays up sinks at well under a metre a second)
         std::mem::swap(&mut self.u, &mut self.u2);
         std::mem::swap(&mut self.v, &mut self.v2);
         std::mem::swap(&mut self.w, &mut self.w2);
@@ -418,10 +435,7 @@ impl Sim {
             mix!(v, v2, dv_, ov);
             mix!(w, w2, dw_, ow);
             mix!(th, sc, dc_, oc);
-            mix!(qv, sc, dc_, oc);
-            mix!(qc, sc, dc_, oc);
             mix!(sm, sc, dc_, oc);
-            mix!(du, sc, dc_, oc);
         }
         // ---- heat, water, dust, weight
         launch!(s, &self.k.thermo, cells, &mut self.th, &mut self.qv, &mut self.qc, &self.pi0, &self.p0, &nx, &ny, &nz, &dt)?;
@@ -431,7 +445,7 @@ impl Sim {
         if let Some(front) = &self.front {
             let r1 = front(self.time as f32 + dt);
             if r1 > self.front_at {
-                let (r0, dense, far, amount) = (self.front_at, self.dust_dense, self.dust_max, 2.5e-3f32);
+                let (r0, dense, far, amount) = (self.front_at, self.dust_dense, self.dust_max, 3.5e-3f32);
                 launch!(s, &self.k.blast_dust, cells, &mut self.du, &nx, &ny, &nz, &h, &r0, &r1, &dense, &far, &amount)?;
                 self.front_at = r1;
             }
@@ -440,7 +454,7 @@ impl Sim {
         launch!(s, &self.k.forces, cfg3([nxu, nyu, nzu + 1]), &mut self.w, &self.th, &self.qv, &self.qc, &self.du, &self.th0, &self.qv0, &self.levels[0].rho0, &nx, &ny, &nz, &dt, &ks)?;
         launch!(s, &self.k.drag, cfg2(nxu + 1, nyu + 1), &mut self.u, &mut self.v, &nx, &ny, &dt, &h)?;
         // ---- pressure: the flow made divergence free again
-        self.pressure(3)?;
+        self.pressure(2)?;
         // ---- what the next step needs to know
         {
             let l = &mut self.levels[0];
@@ -536,7 +550,7 @@ impl Sim {
         re!(du, sc, &self.zeros, [nx, ny, nz], [0.5, 0.5, 0.5]);
         {
             // (the dust the blast has raised beyond the old grid's edge)
-            let (h, r0, r1, dense, far, amount) = (self.h, 0.245 * nxu as f32 * self.h, self.front_at, self.dust_dense, self.dust_max, 2.5e-3f32);
+            let (h, r0, r1, dense, far, amount) = (self.h, 0.245 * nxu as f32 * self.h, self.front_at, self.dust_dense, self.dust_max, 3.5e-3f32);
             launch!(s, &self.k.blast_dust, cfg3(self.n), &mut self.du, &nx, &ny, &nz, &h, &r0, &r1, &dense, &far, &amount)?;
         }
         self.regrids += 1;
@@ -577,7 +591,17 @@ impl Sim {
         let (up, down) = (1i32, -1i32);
         launch!(s, &self.k.column_depth, cfg2(n[0], n[1]), &mut self.bck, &self.kt, &nx, &ny, &nz, &h, &up)?;
         launch!(s, &self.k.column_depth, cfg2(n[0], n[1]), &mut self.sc, &self.kt, &nx, &ny, &nz, &h, &down)?;
-        launch!(s, &self.k.pack_light, cfg3(n), &mut self.out, &self.fwd, &self.bck, &self.sc, &nx, &ny, &nz)?;
+        // (and where the cloud is, widened by three cells: the renderer skips the air beyond)
+        launch!(s, &self.k.occ_source, cfg3(n), &mut self.u2, &self.kt, &self.sm, &self.th, &self.pi0, &nx, &ny, &nz)?;
+        let rad = 3i32;
+        for axis in 0..3i32 {
+            if axis % 2 == 0 {
+                launch!(s, &self.k.dilate, cfg3(n), &mut self.w2, &self.u2, &nx, &ny, &nz, &axis, &rad)?;
+            } else {
+                launch!(s, &self.k.dilate, cfg3(n), &mut self.u2, &self.w2, &nx, &ny, &nz, &axis, &rad)?;
+            }
+        }
+        launch!(s, &self.k.pack_light_occ, cfg3(n), &mut self.out, &self.fwd, &self.bck, &self.sc, &self.w2, &nx, &ny, &nz)?;
         let words = cuda(s.clone_dtoh(&self.out))?;
         Ok(bytemuck::cast_slice(&words).to_vec())
     }

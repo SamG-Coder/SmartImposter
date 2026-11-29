@@ -70,6 +70,7 @@ float fbmN(vec2 p, int octaves) {
     return s / norm;
 }
 #include "snow.glsl"
+#include "nukeblast.glsl"
 
 // ---- shoreline field (tiles.rs water_field) and water level grid (water_levels), stored after
 // each tile's vertices: cell size, LG x LG levels, FIELD x FIELD bytes
@@ -653,7 +654,36 @@ void main() {
         float canopy = A.x * 0.85 * (1.0 - kept);
         // (a snowed-in forest from afar: dark crowns loaded with white, bare ones with the white
         // ground showing through)
-        alb = mix(alb, mix(vec3(0.040, 0.062, 0.024), vec3(0.25, 0.27, 0.29), snowClim), canopy);
+        vec3 crowns = mix(vec3(0.040, 0.062, 0.024), vec3(0.25, 0.27, 0.29), snowClim);
+        // A nuclear burst (nukeblast.glsl): the land takes what the trees on it take. The flash
+        // scorches the ground and the canopy black-brown; where the blast throws the forest down
+        // the canopy is gone and the ground is its wreck: trunks, limbs and torn earth, lying in
+        // streaks that point away from the burst (as impostor.rint lays the near trees).
+        if (nukeArmed() && g.nuke0.w > 0.0) {
+            vec3 relN = p - g.nuke0.xyz;
+            vec3 flatN = relN - up * dot(relN, up);
+            float groundN = length(flatN);
+            float distN = length(vec2(groundN, g.nuke1.z));
+            if (distN < 2600.0 * g.nuke3.y) {
+                float scorch = smoothstep(3.0, 14.0, nukeHeat(distN) * smoothstep(0.0, 10.0 * g.nuke3.x, g.nuke0.w));
+                float since = g.nuke0.w - nukeArrival(distN);
+                float wind = nukeWind(nukePsi(distN));
+                float down = since > 0.0 ? smoothstep(30.0, 64.0, wind) * smoothstep(0.0, 1.5, since) : 0.0;
+                float strip = since > 0.0 ? smoothstep(22.0, 62.0, wind) : 0.0;
+                // (Earth-fixed bearing from ground zero: the streaks run along it)
+                vec3 relE = mat3(gl_WorldToObjectEXT) * flatN;
+                vec3 eastE = normalize(cross(vec3(0.0, 0.0, 1.0), upE) + vec3(1e-5, 0.0, 0.0));
+                float bearing = atan(dot(relE, cross(upE, eastE)), dot(relE, eastE));
+                float fS = 1.0 - smoothstep(3.0, 12.0, footprint);
+                float streak = mix(0.5, fbmN(vec2(bearing * groundN / 5.0, groundN / 45.0), 3), fS);
+                vec3 wreck = mix(vec3(0.060, 0.048, 0.036), vec3(0.20, 0.165, 0.125), streak) * mix(1.0, 0.45, scorch);
+                crowns = mix(crowns, mix(vec3(0.050, 0.035, 0.020), vec3(0.012), smoothstep(0.4, 1.0, scorch)), max(scorch * 0.9, strip * 0.5));
+                alb = mix(alb, alb * vec3(0.30, 0.26, 0.23), scorch * 0.85);
+                alb = mix(alb, wreck, A.x * 0.9 * down);
+                canopy *= 1.0 - down;
+            }
+        }
+        alb = mix(alb, crowns, canopy);
         ao = mix(ao, 0.55, canopy);
         snowS *= 1.0 - canopy;
     }

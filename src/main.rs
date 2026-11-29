@@ -58,7 +58,11 @@ struct Args {
     /// `--nuke lat,lon[,height of burst m[,kilotons]]`: a nuclear air burst on the globe
     /// (globe/nuke.rs); `--nuke-t s`: seen that many seconds after it
     nuke: Option<[f64; 4]>,
-    nuke_t: f32,
+    nuke_t: Option<f32>,
+    /// `--nuke-at s`: it goes off that many seconds into the run (without `--nuke-t`: it plays);
+    /// `--nuke-rate k`: played k times as fast
+    nuke_at: f32,
+    nuke_rate: f32,
     /// `--nuke-cells n`: the cloud solver's grid is n x n x n cells (a multiple of 16)
     nuke_cells: usize,
     time_rate: Option<f64>,
@@ -141,7 +145,9 @@ fn parse_args() -> Args {
         sun: [35.0, 38.0],
         time: None,
         nuke: None,
-        nuke_t: 60.0,
+        nuke_t: None,
+        nuke_at: 8.0,
+        nuke_rate: 1.0,
         nuke_cells: 192,
         time_rate: None,
         imp: ImpostorSettings { grid: 12, texel: 0.055, max_res: 448, ss: 3, ao_rays: 6, ao_range: 1.5, vis_rays: 12, lawn: false },
@@ -237,7 +243,9 @@ fn parse_args() -> Args {
                     a.nuke = Some([v[0], v[1], v.get(2).copied().unwrap_or(500.0), v.get(3).copied().unwrap_or(100.0)]);
                 }
             }
-            "--nuke-t" => a.nuke_t = next.parse().unwrap_or(60.0),
+            "--nuke-t" => a.nuke_t = next.parse().ok(),
+            "--nuke-at" => a.nuke_at = next.parse().unwrap_or(8.0),
+            "--nuke-rate" => a.nuke_rate = next.parse().unwrap_or(1.0),
             "--nuke-cells" => a.nuke_cells = next.parse::<usize>().unwrap_or(192) / 16 * 16,
             "--time-rate" => a.time_rate = next.parse().ok(),
             "--sun" => {
@@ -1110,7 +1118,7 @@ impl App {
         let mut sun = sun;
         let mut planet = [0.0f32; 4];
         let mut earth = [[0.0f32; 4]; 3];
-        let mut nuke = [[0.0f32; 4]; 4];
+        let mut nuke = [[0.0f32; 4]; 5];
         let mut nuke_arr = [[0.0f32; 4]; 8];
         let (mut sun_w, mut moon, mut sun_true) = (4.6f32, [0.0f32; 4], [0.0f32, 0.0, 0.0, 1.0]);
         if let Some(geo) = s.geo.as_mut() {
@@ -1132,6 +1140,10 @@ impl App {
             // by night (once the sun is 8 degrees down and the sky has gone dark)
             geo.time += dt as f64 * geo.rate;
             let sun_e = globe::sky::sun(geo.time);
+            // (a nuclear burst that plays: its clock)
+            if globe::nuke::scenario().is_some() && self.args.nuke_t.is_none() {
+                globe::nuke::set_now(((s.clock - self.args.nuke_at as f64) * self.args.nuke_rate as f64) as f32);
+            }
             let moon_v = globe::sky::moon(geo.time) - geo.ecef / 1000.0; // km, from the camera
             let (moon_e, moon_km) = (moon_v.normalize(), moon_v.length());
             let up_e = geo.ecef.normalize();
@@ -1150,7 +1162,7 @@ impl App {
             let flash = globe::nuke::scenario()
                 .map(|n| {
                     let d = (n.ecef + n.ecef.normalize() * n.model.hob as f64 - geo.ecef).length().max(n.model.r_fire as f64);
-                    4.6 * n.model.power(n.t) as f64 * n.model.peak_watts() as f64 * (-d / 35_000.0).exp() / (12.566 * d * d) / 1361.0
+                    4.6 * n.model.power(globe::nuke::now()) as f64 * n.model.peak_watts() as f64 * (-d / 35_000.0).exp() / (12.566 * d * d) / 1361.0
                 })
                 .unwrap_or(0.0);
             let moon_up = moon_i * smoothstep(-0.05, 0.1, moon_e.dot(up_e));
@@ -1168,9 +1180,11 @@ impl App {
             planet = [pc.x, pc.y, pc.z, 1.0];
             if let Some(n) = globe::nuke::scenario() {
                 let gz = v(n.ecef - geo.ecef);
-                let (fr, ft) = if n.t < 10.0 * n.model.t_max { n.model.fireball(n.t) } else { (0.0, 0.0) };
-                let f = &n.frame;
-                nuke = [[gz.x, gz.y, gz.z, n.t], [0.5 * f.n[0] as f32 * f.h, f.n[2] as f32 * f.h, n.model.hob, 1.0], [f.top, f.reach.max(n.model.start(n.ground).dust_radius * 1.2), fr, ft], [n.model.t_max, n.model.kt.cbrt(), n.model.reach(), n.model.kt]];
+                let t = globe::nuke::now();
+                let (fr, ft) = if t < 10.0 * n.model.t_max { n.model.fireball(t) } else { (0.0, 0.0) };
+                let f = globe::nuke::meta();
+                let cells = n.n;
+                nuke = [[gz.x, gz.y, gz.z, t], [0.5 * cells[0] as f32 * f.h, cells[2] as f32 * f.h, n.model.hob, if t > 0.0 { 1.0 } else { 0.0 }], [f.top, f.reach.max(n.model.dust_reach(t)), fr, ft], [n.model.t_max, n.model.kt.cbrt(), n.model.reach(), n.model.kt], [if f.blend { ((t - n.model.handover() - f.t_old) / (f.t_new - f.t_old).max(1e-3)).clamp(0.0, 1.0) } else { 1.0 }, f.slot as f32, if f.blend { 1.0 } else { 0.0 }, 0.0]];
                 for k in 0..32 {
                     nuke_arr[k / 4][k % 4] = n.model.arrival(n.model.reach() * (k as f32 / 31.0).powi(2));
                 }

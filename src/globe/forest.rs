@@ -703,11 +703,23 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
             // tree's box holds it lying in any direction as well (impostor.rint turns it about
             // its foot).
             if let Some(n) = super::nuke::scenario() {
-                if (center + t - n.ecef).length() < 0.3 * n.model.reach() as f64 {
-                    let reach = 1.12 * (bmax[1] - bmin[1]).max(bmax[0] - bmin[0]) * sc as f32;
-                    for (k, foot) in [t.x, t.y, t.z].into_iter().enumerate() {
-                        lo[k] = lo[k].min(foot as f32 - reach);
-                        hi[k] = hi[k].max(foot as f32 + reach);
+                // (only where the wind is strong enough to throw trees down, and only towards
+                // where they fall, away from the burst: a box no larger than it must be, since
+                // every ray that passes through it has to look at the tree)
+                let rel = center + t - n.ecef;
+                if rel.length() < (n.model.fall_radius() + 50.0) as f64 {
+                    let flat = rel - d * rel.dot(d);
+                    let away = if flat.length() > 1.0 { flat.normalize() } else { east };
+                    let tall = 1.06 * (bmax[1] - bmin[1]) as f64 * sc;
+                    let wide = (0.55 * (bmax[0] - bmin[0]).max(bmax[2] - bmin[2]) as f64 * sc).max(1.0);
+                    // (a tree that will stand only whips in the gust: a third of its height)
+                    let falls = super::nuke::will_fall(&n.model, flat.length() as f32, super::nuke::plant_rand(rec[12], rec[3]));
+                    let lean = if falls { 1.0 } else { 0.35 };
+                    for p in [t, t + d * tall, t + away * (tall * lean), t + (d + away * lean) * tall] {
+                        for (k, v) in [p.x, p.y, p.z].into_iter().enumerate() {
+                            lo[k] = lo[k].min((v - wide) as f32);
+                            hi[k] = hi[k].max((v + wide) as f32);
+                        }
                     }
                 }
             }

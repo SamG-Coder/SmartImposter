@@ -99,7 +99,9 @@ impl Model {
         let second = 2.0 * x * x / (1.0 + x.powi(4));
         let t1 = 0.1 * self.t_min;
         let first = 0.8 * (t / t1) * (1.0 - t / t1).exp();
-        first.max(second)
+        // (it stops being a light once it has cooled out of the visible, ~ten peaks on)
+        let k = ((x - 8.0) / 6.0).clamp(0.0, 1.0);
+        first.max(second) * (1.0 - k * k * (3.0 - 2.0 * k))
     }
 
     /// The second peak's power (W): 3.18 W^0.56 kilotons of TNT a second.
@@ -125,6 +127,11 @@ impl Model {
         (r, temp)
     }
 
+    /// How far from the burst its wind can throw trees down (m): to about 2 psi (nukeblast.glsl).
+    pub fn fall_radius(&self) -> f32 {
+        1400.0 * self.kt.cbrt()
+    }
+
     /// How far out the arrival table goes (m): beyond 1/4 psi.
     pub fn reach(&self) -> f32 {
         9000.0 * self.kt.cbrt()
@@ -134,6 +141,12 @@ impl Model {
     pub fn gust(&self, dist: f32) -> f32 {
         let c = self.kt.cbrt();
         0.45 * c * (dist / 1000.0 / c).max(0.02).sqrt()
+    }
+
+    /// How far from ground zero the blast has raised dust by t seconds after the burst (m).
+    pub fn dust_reach(&self, t: f32) -> f32 {
+        let f = self.front(t);
+        (f * f - self.hob * self.hob).max(0.0).sqrt().min(1300.0 * self.kt.cbrt()) + 100.0
     }
 
     /// When the solver takes the fireball over (s after the burst): once most of the flash is out.
@@ -173,65 +186,6 @@ mod tests {
         assert!((m.power(m.t_max) - 1.0).abs() < 1e-3 && m.power(m.t_min) < 0.05);
         assert!((m.fireball(10.0).0 - 870.0).abs() < 60.0);
     }
-}
-
-/// The burst of this run (`--nuke lat,lon,hob,kt`): where, the model, and the cloud's state.
-pub struct Scenario {
-    pub model: Model,
-    /// ground zero (ECEF, m) and its altitude (m above sea level)
-    pub ecef: glam::DVec3,
-    pub ground: f32,
-    /// seconds since the burst (`--nuke-t`)
-    pub t: f32,
-    /// the cloud as the solver left it (nuke_sim.rs)
-    pub frame: super::nuke_sim::Frame,
-}
-
-static SCENARIO: std::sync::OnceLock<Scenario> = std::sync::OnceLock::new();
-
-pub fn scenario() -> Option<&'static Scenario> {
-    SCENARIO.get()
-}
-
-/// Set the run's burst up: the cloud's air is solved (CUDA) up to `t` seconds after it, on a
-/// grid `cells` wide.
-pub fn arm(terrain: &super::dem::Terrain, lat: f64, lon: f64, hob: f32, kt: f32, t: f32, cells: usize, time: f64) -> anyhow::Result<()> {
-    let d = super::tiles::dir_from_lat_lon(lat, lon);
-    let r = super::tiles::ground_radius(terrain, d);
-    let ground = (r - super::tiles::R_EARTH) as f32;
-    let model = Model::new(kt, hob);
-    let t0 = std::time::Instant::now();
-    let mut sim = super::nuke_sim::Sim::new(model.start(ground), [cells, cells, cells])?;
-    // the sun as the cloud sees it (east, north, up at ground zero), for its own shadow
-    {
-        let east = glam::DVec3::Z.cross(d).normalize();
-        let north = d.cross(east);
-        let sv = super::sky::sun(time);
-        let l = glam::Vec3::new(sv.dot(east) as f32, sv.dot(north) as f32, (sv.dot(d) as f32).max(0.06)).normalize();
-        sim.sun = [l.x, l.y, l.z];
-        // the blast front over the ground, in the solver's time (it starts at the hand-over)
-        let (m2, off) = (model.clone(), model.handover());
-        sim.front = Some(Box::new(move |t: f32| {
-            let f = m2.front(t + off);
-            (f * f - m2.hob * m2.hob).max(0.0).sqrt()
-        }));
-    }
-    while (sim.time as f32) < t - model.handover() {
-        sim.step()?;
-    }
-    let frame = sim.frame()?;
-    println!(
-        "Nuke: {kt} kt, {hob} m over {lat:.4}, {lon:.4} (ground {ground:.0} m); the cloud {t:.1} s after the burst: {} steps on CUDA in {:.1}s, grid {}x{}x{} of {:.0} m cells, top {:.1} km",
-        sim.steps,
-        t0.elapsed().as_secs_f32(),
-        frame.n[0],
-        frame.n[1],
-        frame.n[2],
-        frame.h,
-        sim.top / 1e3
-    );
-    let _ = SCENARIO.set(Scenario { model, ecef: d * r, ground, t, frame });
-    Ok(())
 }
 
 /// What the burst has done to a tree by now (nukeblast.glsl `nukeTree`, the same numbers: the
@@ -281,4 +235,166 @@ pub fn tree_state(m: &Model, gz: glam::Vec3, up: glam::Vec3, base: glam::Vec3, r
         strip: ss(22.0, 62.0, wind) * ss(0.0, 0.6 * gust, since),
         sway: (1.0 - goes) * (wind / 60.0).clamp(0.0, 1.0) * (1.0 - x) * (-x).exp() * 0.35,
     }
+}
+
+/// The burst of this run (`--nuke lat,lon,hob,kt`): where it is, and the model of its effects.
+pub struct Scenario {
+    pub model: Model,
+    /// ground zero (ECEF, m) and its altitude (m above sea level)
+    pub ecef: glam::DVec3,
+    pub ground: f32,
+    /// the cloud solver's grid (cells)
+    pub n: [usize; 3],
+}
+
+/// The cloud as the renderer has it now: its grid's cell (m), its top and its reach (m). The
+/// renderer holds the solver's two newest frames and shows the cloud between them, by the
+/// clock: `slot` the volume the newest is in (the other holds the one before), their times (s
+/// after the burst), and whether the two are on the same grid (else the newest alone is shown).
+#[derive(Clone, Copy)]
+pub struct Meta {
+    pub h: f32,
+    pub top: f32,
+    pub reach: f32,
+    pub slot: u32,
+    pub t_new: f32,
+    pub t_old: f32,
+    pub blend: bool,
+}
+
+static SCENARIO: std::sync::OnceLock<Scenario> = std::sync::OnceLock::new();
+/// seconds since the burst (negative: it has not gone off yet), as f32 bits
+static NOW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0xC974_2400); // -1e6
+/// the solver's newest frame, until the renderer takes it
+static LATEST: std::sync::Mutex<Option<super::nuke_sim::Frame>> = std::sync::Mutex::new(None);
+static META: std::sync::Mutex<Meta> = std::sync::Mutex::new(Meta { h: 1.0, top: 1.0, reach: 1.0, slot: 1, t_new: 0.0, t_old: 0.0, blend: false });
+
+pub fn scenario() -> Option<&'static Scenario> {
+    SCENARIO.get()
+}
+
+/// Seconds since the burst (the frame's clock: main.rs sets it).
+pub fn now() -> f32 {
+    f32::from_bits(NOW.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+pub fn set_now(t: f32) {
+    NOW.store(t.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The solver's newest frame, once: the renderer copies it into its volumes (renderer.rs).
+pub fn take_frame() -> Option<super::nuke_sim::Frame> {
+    let f = LATEST.lock().unwrap().take();
+    if let Some(f) = &f {
+        let mut m = META.lock().unwrap();
+        let first = m.h == 1.0 && m.top == 1.0;
+        *m = Meta { h: f.h, top: f.top, reach: f.reach, slot: m.slot ^ 1, t_new: f.time, t_old: m.t_new, blend: !first && m.h == f.h };
+    }
+    f
+}
+
+pub fn meta() -> Meta {
+    *META.lock().unwrap()
+}
+
+/// Set the run's burst up. The cloud's air is solved on CUDA by a thread of its own, which
+/// keeps a little ahead of the clock (`now()`) and hands the renderer the cloud as it is then:
+/// with `still` the clock stands that many seconds after the burst and the cloud is solved up
+/// to it before the first frame; otherwise it plays.
+pub fn arm(terrain: &super::dem::Terrain, lat: f64, lon: f64, hob: f32, kt: f32, still: Option<f32>, cells: usize, time: f64) -> anyhow::Result<()> {
+    let d = super::tiles::dir_from_lat_lon(lat, lon);
+    let r = super::tiles::ground_radius(terrain, d);
+    let ground = (r - super::tiles::R_EARTH) as f32;
+    let model = Model::new(kt, hob);
+    let n = [cells, cells, cells];
+    // the sun as the cloud sees it (east, north, up at ground zero), for its own shadow
+    let east = glam::DVec3::Z.cross(d).normalize();
+    let north = d.cross(east);
+    let sv = super::sky::sun(time);
+    let sun = glam::Vec3::new(sv.dot(east) as f32, sv.dot(north) as f32, (sv.dot(d) as f32).max(0.06)).normalize();
+    let _ = SCENARIO.set(Scenario { model: model.clone(), ecef: d * r, ground, n });
+    if let Some(t) = still {
+        set_now(t);
+    }
+    println!("Nuke: {kt} kt, {hob} m over {lat:.4}, {lon:.4} (ground {ground:.0} m), cloud solver {cells}^3 cells on CUDA");
+    let (tx, rx) = std::sync::mpsc::channel::<anyhow::Result<()>>();
+    std::thread::Builder::new().name("nuke solver".into()).spawn(move || {
+        let run = || -> anyhow::Result<()> {
+            let t0 = std::time::Instant::now();
+            let mut sim = super::nuke_sim::Sim::new(model.start(ground), n)?;
+            sim.sun = [sun.x, sun.y, sun.z];
+            // the blast front over the ground, in the solver's time (it starts at the hand-over)
+            let (m2, off) = (model.clone(), model.handover());
+            sim.front = Some(Box::new(move |t: f32| {
+                let f = m2.front(t + off);
+                (f * f - m2.hob * m2.hob).max(0.0).sqrt()
+            }));
+            if let Some(t) = still {
+                while (sim.time as f32) < t - off {
+                    sim.step()?;
+                }
+                println!("Nuke: the cloud {t:.1} s after the burst: {} steps in {:.1}s, cells of {:.0} m, top {:.1} km", sim.steps, t0.elapsed().as_secs_f32(), sim.h, sim.top / 1e3);
+            }
+            *LATEST.lock().unwrap() = Some(sim.frame()?);
+            let _ = tx.send(Ok(()));
+            if still.is_some() {
+                return Ok(());
+            }
+            // Play. The renderer shows the cloud between the solver's two newest frames, by the
+            // clock: once the clock is past the newest, the next is due, a tenth of a second of
+            // the cloud's time on (more as the cloud slows: half a second from the second minute).
+            let mut newest = sim.time as f32;
+            let (mut step_ms, mut frame_ms, mut steps, mut frames) = (0.0f64, 0.0f64, 0u32, 0u32);
+            let mut told = std::time::Instant::now();
+            let log = std::env::var("SI_NUKE_LOG").is_ok();
+            loop {
+                let clock = now() - off;
+                if clock >= newest - 0.02 && LATEST.lock().unwrap().is_none() {
+                    let target = newest.max(clock) + (0.1 + 0.004 * clock.max(0.0)).min(0.5);
+                    let t1 = std::time::Instant::now();
+                    while (sim.time as f32) < target - 1e-3 {
+                        sim.dt_cap = target - sim.time as f32;
+                        sim.step()?;
+                        steps += 1;
+                    }
+                    step_ms += t1.elapsed().as_secs_f64() * 1e3;
+                    let t2 = std::time::Instant::now();
+                    let f = sim.frame()?;
+                    frame_ms += t2.elapsed().as_secs_f64() * 1e3;
+                    frames += 1;
+                    newest = f.time;
+                    *LATEST.lock().unwrap() = Some(f);
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                if log && told.elapsed().as_secs_f32() > 2.0 && frames > 0 {
+                    println!("Nuke solver: clock {:.1} s, cloud at {:.1} s ({:+.2} s), {} steps at {:.1} ms, {} frames at {:.1} ms, cells {:.0} m", clock + off, newest + off, newest - clock, steps, step_ms / steps.max(1) as f64, frames, frame_ms / frames as f64, sim.h);
+                    (step_ms, frame_ms, steps, frames) = (0.0, 0.0, 0, 0);
+                    told = std::time::Instant::now();
+                }
+            }
+        };
+        if let Err(e) = run() {
+            eprintln!("Nuke solver stopped: {e:#}");
+            let _ = tx.send(Err(e));
+        }
+    })?;
+    // (the first frame is there before the renderer starts)
+    rx.recv().unwrap_or(Ok(()))
+}
+
+/// Whether the blast throws a tree down (nukeblast.glsl `nukeTree`: its wind against the tree's
+/// own strength). `ground`: its distance from ground zero over the ground (m); `r`: its random
+/// number.
+pub fn will_fall(m: &Model, ground: f32, r: f32) -> bool {
+    let dist = (ground * ground + m.hob * m.hob).sqrt();
+    let k = ((ground / m.hob.max(1.0) - 0.25) / 0.85).clamp(0.0, 1.0);
+    let side = k * k * (3.0 - 2.0 * k);
+    m.wind(m.overpressure(dist)) * (0.55 + 0.45 * side) >= 33.0 + 30.0 * r
+}
+
+/// A plant's random number for the blast, from its record (rt.glsl PlantRec: its data word and
+/// the bits of its place): the same where it is grown, drawn as a mesh and as an impostor.
+pub fn plant_rand(data: u32, x_bits: u32) -> f32 {
+    pcg01(data ^ x_bits.wrapping_mul(2_654_435_761))
 }

@@ -19,8 +19,10 @@ void main() {
     vec3 nP = plantMatrix(pr) * octDecode(unpackSnorm2x16(hit.normal));
     // (a nuclear burst, nukeblast.glsl: the plant as impostor.rint has turned it)
     NukeTree nt = NukeTree(0.0, vec3(1.0, 0.0, 0.0), 0.0, 0.0, 0.0);
-    if (nukeArmed() && g.planet.w > 0.5 && imps[vid].bmin.w < 0.5 && imps[vid].bmax.y - imps[vid].bmin.y > 2.5) {
-        nt = nukeTree(gl_ObjectToWorldEXT * vec4(plantOrigin(pr), 1.0), float(pcg(gl_InstanceCustomIndexEXT + gl_PrimitiveID)) * (1.0 / 4294967296.0));
+    vec3 footW = gl_ObjectToWorldEXT * vec4(plantOrigin(pr), 1.0);
+    if (nukeArmed() && g.planet.w > 0.5 && g.nuke0.w > 0.0 && imps[vid].bmin.w < 0.5 && imps[vid].bmax.y - imps[vid].bmin.y > 2.5 && distance(footW, g.nuke0.xyz) < 2600.0 * g.nuke3.y) {
+        nt = nukeTree(footW, float(pcg(pr.data ^ (floatBitsToUint(pr.r0.w) * 2654435761u))) * (1.0 / 4294967296.0));
+        if (distance(footW, g.nuke0.xyz) > 1400.0 * g.nuke3.y) { nt.fall = 0.0; nt.sway = 0.0; }
         float ang = nt.fall * 1.5 + nt.sway;
         if (ang > 1e-4) nP = nukeTurn(normalize(plantMatrix(pr)[1]), normalize(mat3(gl_WorldToObjectEXT) * nt.away), ang) * nP;
     }

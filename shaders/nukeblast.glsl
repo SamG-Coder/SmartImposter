@@ -104,7 +104,8 @@ float nukePower(float t) {
     float second = 2.0 * x * x / (1.0 + x * x * x * x);
     float t1 = 0.1 * 0.0025 * sqrt(g.nuke3.w);
     float first = 0.8 * (t / t1) * exp(1.0 - t / t1);
-    return max(first, second);
+    // (the fireball stops being a light once it has cooled out of the visible, ~ten peaks on)
+    return max(first, second) * (1.0 - smoothstep(8.0, 14.0, x));
 }
 
 // The fireball's light on a point at a distance (m), as the sun's is 4.6: its radiant power
