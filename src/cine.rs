@@ -633,6 +633,25 @@ mod tests {
     }
 
     #[test]
+    fn the_sequence_reads_and_hangs_together() {
+        let c = Cine::load("cines/fly_to_planet.txt").unwrap();
+        assert_eq!(c.stages.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["fly", "swallow", "hobby", "space"]);
+        assert!(c.stages.windows(2).all(|w| w[0].1 < w[1].1) && c.stages[3].1 < c.end);
+        assert_eq!(c.actors.len(), 3);
+        // every catch is of an actor that exists, at a second both hunter and prey have keys round
+        for a in &c.actors {
+            if let Some((prey, t)) = a.catch {
+                assert!(prey < c.actors.len());
+                assert!(a.keys[0].t < t && t < a.keys[a.keys.len() - 1].t, "{}", a.name);
+                assert!(c.actors[prey].keys[0].t < t, "{}", a.name);
+            }
+        }
+        // the camera's keys are in order and start at the start
+        assert!(c.cams[0].t == 0.0 && c.cams.windows(2).all(|w| w[0].t < w[1].t));
+        assert!(c.stage_at(0.0) == 0 && c.stage_at(100.0) == 2 && c.stage_at(173.0) == 3);
+    }
+
+    #[test]
     fn attitudes_face_where_asked() {
         let pos = globe::tiles::dir_from_lat_lon(-37.0, 145.9) * R_EARTH;
         let up = pos.normalize();

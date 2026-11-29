@@ -170,8 +170,36 @@ struct MeshInfoGpu {
     flags: u32, // MESH_ALPHA_TESTED; >> 8: a grid mesh's vertices per side
 }
 
-/// The debug overlay's panel (pixels across).
-const HUD_W: u32 = 760;
+/// The debug overlay's panel at its largest (pixels).
+const HUD_W: u32 = 860;
+const HUD_H: u32 = 400;
+
+/// The debug overlay's panel for these lines, to go 16 pixels in from the corner of a picture
+/// w x h: its pixels (red or blue first), its width and height. A 5 x 7 dot letter at twice
+/// its size, yellow on near black.
+pub fn hud_panel(lines: &[String], bgra: bool, w: u32, h: u32) -> (Vec<u8>, u32, u32) {
+    let (pw, ph) = (HUD_W.min(w.saturating_sub(16)), (14 + 18 * lines.len() as u32).min(HUD_H).min(h.saturating_sub(16)));
+    let mut px = vec![0u8; (pw * ph * 4) as usize];
+    px.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&[12, 12, 12, 255]));
+    for (row, line) in lines.iter().enumerate() {
+        for (col, ch) in line.chars().take((pw.saturating_sub(12) / 12) as usize).enumerate() {
+            for (y, bits) in hud_glyph(ch).iter().enumerate() {
+                for x in 0..5u32 {
+                    if bits >> (4 - x) & 1 == 1 {
+                        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                            let (ox, oy) = (8 + col as u32 * 12 + x * 2 + dx, 8 + row as u32 * 18 + y as u32 * 2 + dy);
+                            if ox < pw && oy < ph {
+                                let o = ((oy * pw + ox) * 4) as usize;
+                                px[o..o + 4].copy_from_slice(if bgra { &[90, 230, 255, 255] } else { &[255, 230, 90, 255] });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (px, pw, ph)
+}
 
 /// A letter of the debug overlay: seven rows of five dots (capitals, digits, some marks).
 fn hud_glyph(c: char) -> [u8; 7] {
@@ -3486,31 +3514,11 @@ impl Renderer {
             if let Some(lines) = self.hud.take() {
                 // The debug overlay: its panel drawn here (a 5 x 7 dot letter at twice its size)
                 // and copied onto the window's picture.
-                let (pw, ph) = (HUD_W.min(w), (14 + 18 * lines.len() as u32).min(h));
+                let (panel, pw, ph) = hud_panel(&lines, self.swap.bgra, w, h);
                 if self.hud_buf.raw == vk::Buffer::null() {
-                    self.hud_buf = self.gpu.create_buffer((HUD_W * 400 * 4) as u64, vk::BufferUsageFlags::TRANSFER_SRC, gpu_allocator::MemoryLocation::CpuToGpu, "hud")?;
+                    self.hud_buf = self.gpu.create_buffer((HUD_W * HUD_H * 4) as u64, vk::BufferUsageFlags::TRANSFER_SRC, gpu_allocator::MemoryLocation::CpuToGpu, "hud")?;
                 }
-                let bgra = self.swap.bgra;
-                let px = &mut self.hud_buf.mapped()[..(pw * ph.min(400) * 4) as usize];
-                px.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&[12, 12, 12, 255]));
-                for (row, line) in lines.iter().enumerate() {
-                    for (col, ch) in line.chars().take(((pw - 12) / 12) as usize).enumerate() {
-                        let g = hud_glyph(ch);
-                        for (y, bits) in g.iter().enumerate() {
-                            for x in 0..5u32 {
-                                if bits >> (4 - x) & 1 == 1 {
-                                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                                        let (ox, oy) = (8 + col as u32 * 12 + x * 2 + dx, 8 + row as u32 * 18 + y as u32 * 2 + dy);
-                                        if ox < pw && oy < ph.min(400) {
-                                            let o = ((oy * pw + ox) * 4) as usize;
-                                            px[o..o + 4].copy_from_slice(if bgra { &[90, 230, 255, 255] } else { &[255, 230, 90, 255] });
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                self.hud_buf.mapped()[..panel.len()].copy_from_slice(&panel);
                 d.cmd_copy_buffer_to_image(
                     cb,
                     self.hud_buf.raw,
@@ -3522,7 +3530,7 @@ impl Renderer {
                         buffer_image_height: 0,
                         image_subresource: layers,
                         image_offset: vk::Offset3D { x: 16, y: 16, z: 0 },
-                        image_extent: vk::Extent3D { width: pw.min(w - 16), height: ph.min(400).min(h - 16), depth: 1 },
+                        image_extent: vk::Extent3D { width: pw, height: ph, depth: 1 },
                     }],
                 );
             }

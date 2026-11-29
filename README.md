@@ -1164,6 +1164,7 @@ cargo run --release
 | H | sharpening strength |
 | Arrow keys | sun azimuth / elevation |
 | `-` `=` | exposure |
+| Z / X | close / open the lens (`--lens`): deeper or shallower focus; closed all the way is a pinhole |
 | O | AO rays per pixel |
 | P | print the camera as `--cam` (globe: as `--at`) |
 | M (site mode) | back to the globe above the same place |

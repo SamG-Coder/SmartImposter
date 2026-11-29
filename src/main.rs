@@ -1585,9 +1585,19 @@ impl App {
             let mut lines = std::mem::take(&mut cr.hud);
             lines.push(format!("RAY TRACING: {} INSTANCES, {} NEAR TREES, {} MICRO SQUARES, {} ANIMAL PARTS", cr.rt[1], cr.rt[0], s.r.micro_tiles, s.r.animal_draws.len()));
             lines.push(format!("LOD: MESHES TO {:.0} M, DLSS {}", s.lod, if view_is_compound(&g) { "OFF (FACET RESOLVE)" } else { "RAY RECONSTRUCTION" }));
+            cr.hud = lines.clone();
             s.r.hud = Some(lines);
         }
-        let (stats, img) = s.r.render(&g, s.cam.pos, s.lod, capture)?;
+        let (stats, mut img) = s.r.render(&g, s.cam.pos, s.lod, capture)?;
+        // (a captured frame is the picture before the window's overlay: put the overlay on it too)
+        if let (Some(px), Some(cr)) = (img.as_mut(), s.cine.as_ref().filter(|_| self.args.cine_hud)) {
+            let (w, h) = s.r.extent();
+            let (panel, pw, ph) = renderer::hud_panel(&cr.hud, false, w, h);
+            for y in 0..ph {
+                let (a, b) = ((((y + 16) * w + 16) * 4) as usize, (y * pw * 4) as usize);
+                px[a..a + (pw * 4) as usize].copy_from_slice(&panel[b..b + (pw * 4) as usize]);
+            }
+        }
         if let Some(cr) = s.cine.as_mut() {
             cr.rt = [stats.near_trees, stats.instances];
         }
@@ -1835,6 +1845,15 @@ impl App {
             KeyCode::ArrowRight => s.sun_az += 10.0,
             KeyCode::ArrowUp => s.sun_el = (s.sun_el + 5.0).min(89.0),
             KeyCode::ArrowDown => s.sun_el = (s.sun_el - 5.0).max(3.0),
+            // the lens (--lens): Z closes it down, X opens it up (shallower focus); shut is a pinhole
+            KeyCode::KeyZ => {
+                self.args.lens[0] = if self.args.lens[0] < 0.15 { 0.0 } else { self.args.lens[0] / 1.3 };
+                println!("lens: {:.2} mm", self.args.lens[0]);
+            }
+            KeyCode::KeyX => {
+                self.args.lens[0] = (self.args.lens[0] * 1.3).clamp(0.15, 20.0);
+                println!("lens: {:.2} mm", self.args.lens[0]);
+            }
             KeyCode::Minus => s.exposure /= 1.15,
             KeyCode::Equal => s.exposure *= 1.15,
             KeyCode::F12 => s.capture_next = true,
