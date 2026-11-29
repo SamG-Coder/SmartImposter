@@ -347,11 +347,6 @@ impl Cine {
         globe::sky::parse_utc(&self.date).unwrap_or(0.0) + (self.hour - self.site.1 / 15.0).rem_euclid(24.0) * 3600.0 + t
     }
 
-    /// Where a stage starts (seconds); None: no such stage.
-    pub fn stage_start(&self, name: &str) -> Option<f64> {
-        self.stages.iter().find(|s| s.0 == name).map(|s| s.1)
-    }
-
     /// Is `actor` carried by `by` at second `t`?
     pub fn carried(&self, actor: usize, by: usize, t: f64) -> bool {
         self.actors[by].catch.is_some_and(|(prey, tc)| prey == actor && t >= tc)

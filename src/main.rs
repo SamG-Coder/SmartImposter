@@ -1226,7 +1226,7 @@ impl App {
                 let height = if alt < 1.0 { format!("{:.1} MM", alt * 1000.0) } else if alt < 10_000.0 { format!("{alt:.1} M") } else { format!("{:.0} KM", alt / 1000.0) };
                 let o = view.optic;
                 let optic = if o.compound {
-                    "COMPOUND EYE (2 X 3500 OMMATIDIA, 2.5-4.5 DEG APART, 1.7 DEG CONES)".to_string()
+                    "COMPOUND EYE (2 X 3600 OMMATIDIA, 2.5-4.8 DEG APART, 1.7 DEG CONES)".to_string()
                 } else if o.bird > 0.0 {
                     format!("BIRD RETINA {:.0}% (SIDE EDGE {:.0} DEG, GAZE {:.1}X FINER)", o.bird * 100.0, o.field, o.ratio)
                 } else {

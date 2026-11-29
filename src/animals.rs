@@ -22,7 +22,7 @@
 
 use crate::asset::MeshData;
 use crate::globe::micro::{sphere, tube, Build, Rng};
-use glam::{Affine3A, DMat3, DQuat, DVec3, Mat3, Vec3};
+use glam::{Affine3A, DQuat, DVec3, Mat3, Vec3};
 use std::f32::consts::{PI, TAU};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -989,17 +989,10 @@ fn pose_fly(m: &Motion, heading: f64, head_heading: f64, climb: f64, roll: f64, 
     Pose { pos: m.pos, body, head, eye, grip: m.pos, parts }
 }
 
-/// The frame of a pose's part in Earth axes: (its origin, its axes as columns).
-pub fn part_frame(p: &Pose, part: &Affine3A) -> (DVec3, DMat3) {
-    let b = DMat3::from_quat(p.body);
-    let m = Mat3::from(part.matrix3);
-    let cols = DMat3::from_cols(m.x_axis.as_dvec3(), m.y_axis.as_dvec3(), m.z_axis.as_dvec3());
-    (p.pos + b * Vec3::from(part.translation).as_dvec3(), b * cols)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::DMat3;
 
     #[test]
     fn the_meshes_are_whole_and_to_scale() {
