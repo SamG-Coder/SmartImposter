@@ -34,10 +34,10 @@ void main() {
     vec2 inSize = vec2(imageSize(curImg));
     vec2 ndc = (vec2(p) + 0.5) / vec2(outSize) * 2.0 - 1.0;
     vec2 s = vec2(ndc.x * pc.aspect, -ndc.y);
-    vec3 axis;
+    vec3 axis, look = flyDir(s, pc.aspect);
     vec2 cell, at;
     float side, dphi;
-    if (!flyFacet(flyDir(s, pc.aspect), axis, cell, at, side, dphi)) {
+    if (!flyFacet(look, axis, cell, at, side, dphi)) {
         imageStore(outImg, p, vec4(0.0, 0.0, 0.0, 1.0));
         return;
     }
@@ -60,7 +60,8 @@ void main() {
     // the cell's rim (the largest of the hexagon's three distances from its middle: 0.5 at an edge)
     vec2 o = at - cell;
     float edge = max(abs(o.x), max(abs(0.5 * o.x + 0.8660254 * o.y), abs(0.5 * o.x - 0.8660254 * o.y)));
-    hdr *= mix(1.0, 0.55, smoothstep(0.36, 0.5, edge));
+    // (not where the two eyes' fields meet straight ahead: a cell cut by that line has no rim there)
+    hdr *= mix(1.0, 0.55, smoothstep(0.36, 0.5, edge) * smoothstep(0.3, 0.8, abs(look.x) / dphi));
     vec3 c = pc.tonemap != 0u ? pow(aces(hdr * pc.exposure), vec3(1.0 / 2.2)) : clamp(hdr, 0.0, 1.0);
     imageStore(outImg, p, vec4(c, 1.0));
 }

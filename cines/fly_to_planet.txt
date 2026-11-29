@@ -109,8 +109,9 @@ cam 134  free    0    0  1800     heading=230 pitch=-55 fov=52
 cam 141  free    0    0  15000    heading=280 pitch=-75 fov=50
 cam 147  free    0    0  150000   heading=330 pitch=-86 fov=48
 cam 154  free    0    0  1.5e6    heading=355 pitch=-90 fov=44
-cam 162  free    0    0  8.0e6    heading=360 pitch=-90 fov=38
-cam 172  free    0    0  2.6e7    heading=360 pitch=-90 fov=32
+cam 162  free -300000 300000  8.0e6  heading=360 pitch=-90 fov=44
+# (the last of it from a little north-west of the site: Australia in the middle of the disc)
+cam 172  free -900000 900000  1.6e7  heading=360 pitch=-90 fov=44
 
 # where an eye looks from straight ahead: yaw to the right, pitch up (degrees)
 gaze 0    0    0
@@ -125,4 +126,5 @@ ev 20   0.8
 ev 26   0.2
 ev 38   0.0
 ev 130  0.0
-ev 150 -0.3
+ev 150  0.0
+ev 172  0.3

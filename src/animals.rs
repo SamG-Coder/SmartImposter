@@ -950,8 +950,8 @@ fn pose_fly(m: &Motion, heading: f64, head_heading: f64, climb: f64, roll: f64, 
         let stand_f = [Vec3::new(0.72, 0.18, -0.67), Vec3::new(0.98, 0.22, 0.05), Vec3::new(0.7, 0.16, 0.7)][pair];
         let stand_t = [Vec3::new(0.38, -0.9, -0.2), Vec3::new(0.42, -0.9, 0.02), Vec3::new(0.36, -0.9, 0.24)][pair];
         // (in the air the front pair is folded under the head, clear of the eyes)
-        let air_f = [Vec3::new(0.3, -0.8, -0.5), Vec3::new(0.75, -0.6, 0.3), Vec3::new(0.4, -0.35, 0.85)][pair];
-        let air_t = [Vec3::new(0.05, -0.25, 0.97), Vec3::new(0.2, -0.3, 0.93), Vec3::new(0.15, -0.35, 0.92)][pair];
+        let air_f = [Vec3::new(0.35, -0.85, 0.4), Vec3::new(0.75, -0.6, 0.3), Vec3::new(0.4, -0.35, 0.85)][pair];
+        let air_t = [Vec3::new(0.05, 0.1, 0.99), Vec3::new(0.2, -0.3, 0.93), Vec3::new(0.15, -0.35, 0.92)][pair];
         let (mut f, mut t) = (stand_f.lerp(air_f, fly.max(held)).normalize(), stand_t.lerp(air_t, fly.max(held)).normalize());
         if pair == 0 && groom > 0.0 {
             f = f.lerp(Vec3::new(0.28, -0.25, -0.93), groom).normalize();

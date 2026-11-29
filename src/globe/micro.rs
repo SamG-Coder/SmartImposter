@@ -654,8 +654,8 @@ fn tuft(b: &mut Build, rng: &mut Rng, pile: &mut Pile, kind: usize, height: f32,
             let face = ac.cross(along).normalize();
             let half = 0.5 * width * (1.0 - t.powf(2.2)).max(0.02) * (0.55 + 0.45 * (t * 6.0).min(1.0));
             // (dew: drops beaded along the blade, on the side that faces the sky)
-            if !dead && t > 0.15 && rng.f() < 0.13 {
-                let r = rng.r(0.0004, 0.0013).min(half * 1.5 + 0.0003);
+            if !dead && t > 0.15 && rng.f() < 0.26 {
+                let r = rng.r(0.0005, 0.0017).min(half * 1.8 + 0.0004);
                 pile.dew.push((c + if face.y < 0.0 { -face } else { face } * (r * 0.7), r));
             }
             // (the fold: the midrib sits back of the two edges)

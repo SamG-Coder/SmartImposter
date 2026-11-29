@@ -846,6 +846,18 @@ so far:
     macro photograph. `--ev stops` exposes for the shade of a forest floor.
   - **Cost:** none measured: the forest view above at 1080p on an RTX 5080 traces in 6.8 ms
     with the micro ground and 7.2 ms without (`--micro off`).
+- **From a Fly to a Planet (`--cine cines/fly_to_planet.txt`).** One continuous take through
+  all of the above: from a grain of soil by Lake Eildon, Victoria, seen through a bush fly's
+  compound eyes (every ommatidium a traced cone), into the eye of the welcome swallow that
+  takes it, into the eye of the Australian hobby that takes the swallow, and up until the whole
+  Earth is in the picture. A reusable sequencer (`src/cine.rs`), procedural animals
+  (`src/animals.rs`), the eyes' optics (`shaders/optics.glsl`), dew that refracts; 60 fps at
+  1440p in DLSS Performance on an RTX 5080. How it works, what is measured and what is
+  approximated, the references, the timings and how to record it: [docs/cinematic.md](docs/cinematic.md).
+
+  | | |
+  |---|---|
+  | ![fly](docs/images/cine/fly_open.jpg) Through the fly's eyes | ![earth](docs/images/cine/earth.jpg) Where it ends |
 - **`--site lat,lon`: a real place in the forest renderer.** The local tangent plane at that point
   (with the Earth's curvature), heights from GLO-30 / ETOPO, lakes and rivers from WorldCover,
   streams from a priority-flood drainage of the real 30 m heights, and the forest grown only where
@@ -1075,6 +1087,9 @@ cargo run --release
 | `--spacing 7 --radius 8000` | forest scene: canopy tree spacing and forest radius (m, the defaults) |
 | `--sharpen 0.5`, `--no-taa` | post-processing |
 | `--clouds on\|off`, `--cloud-cover 0.45` | volumetric clouds, in every scene, and how much of the sky they cover (0-1; on the globe before the weather systems and latitude belts); key U toggles them (off in the forest scenes: the painted sky) |
+| `--cine file [--cine-stage name] [--cine-hud]` | globe: play a cinematic sequence (see [docs/cinematic.md](docs/cinematic.md) for all its options) |
+| `--dew on\|off` | globe: dew on the micro ground (drops of water that refract and reflect) |
+| `--cover-map lat,lon,span m[,cells]` | print the land cover and heights round a place, and exit |
 | `--micro on\|off` | globe: the ground at an ant's scale round the camera (on by default; see [The Earth](#the-earth-a-11-globe-and-real-places)) |
 | `--lens 1.2[,0.05]` | a lens with an opening of that many mm (shallow focus), focused at that many metres (default: the ground the camera looks at) |
 | `--ev 1.5` | exposure, in stops over the scene's own |
@@ -1214,6 +1229,8 @@ src/
   cloudnoise.rs the clouds' tiling 3D Perlin-Worley / Worley noise, built once and cached
   world.rs      the forest scene: terrain (eroded or a real site), succession (cached), scatter,
                 ground masks; the park (--park)
+  cine.rs       --cine: deterministic cinematic sequences (actors' paths, cameras, optics, stages)
+  animals.rs    the fly, the swallow and the hobby: part meshes, poses from how they fly
   lawn.rs       --lawn: the tile of grass blades and the layout of its baked views
   biome.rs      --biome presets for the eroded terrain: species roles, understory, ground scans, climate
   erosion.rs    uplift + stream-power erosion, priority flood, drainage, river polylines
@@ -1228,7 +1245,7 @@ src/
     scene.rs      streaming, pooled GPU storage, BLAS builds in the frame, TLAS instances
     tiles.rs      cube-sphere quadtree, tile meshes, shoreline fields
     forest.rs     tree and understory tiles, species by biome
-    micro.rs      the ground at an ant's scale: soil, litter, moss, blades, pebbles round the camera
+    micro.rs      the ground at an ant's scale: soil, litter, moss, blades, pebbles, dew round the camera
     ocean.rs      the FFT sea (spectrum, cascades, whitecaps) on its own thread
     sky.rs        UTC clock, sun and moon positions, moonlight
     etopo.rs / dem.rs / landcover.rs / biomes.rs   the data readers
@@ -1238,7 +1255,7 @@ shaders/
   main.rgen (+ SER variant)  bake.rgen  tri.rchit  tri.rahit  impostor.rint  impostor.rchit
   miss.rmiss  shadow.rmiss  taa.comp  resolve.comp  sharpen.comp  mip.comp  bcenc.comp
   globe.rchit  aircraft.rchit  aircraft.rahit  (+ rt.glsl, globals.glsl, shared.glsl, lawn.glsl,
-  lawnh.glsl, globe.glsl, atmosphere.glsl, clouds.glsl, aircraft.glsl, micro.glsl)
+  lawnh.glsl, globe.glsl, atmosphere.glsl, clouds.glsl, aircraft.glsl, micro.glsl, animals.glsl, optics.glsl)  facet.comp
 tools/   asset converters, the Earth data downloader, comparisons, tour recording (see Tools)
 tours/   tour files for --tour
 ```
