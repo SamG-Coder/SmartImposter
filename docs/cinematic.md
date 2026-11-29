@@ -51,8 +51,10 @@ A sequence is a text script: a site on the Earth, a clock, stages, actors with t
 (seconds, metres east and north of the site, height over the ground), camera keys, and tracks for
 gaze, exposure and lens. `Cine::at(t)` gives the frame for any second: where every actor is, how
 it is posed, where the camera is and through what optics. It depends on `t` and the script alone
-(and the terrain), so a sequence is the same every time, any stage starts on its own, and it
-steps a fixed 1/60 s per frame.
+(and the terrain), so the paths, poses and cameras are the same every time, any stage starts on
+its own, and it steps a fixed 1/60 s per frame. The clouds, the sea and anything else the engine
+animates from its own running clock are not yet tied to the sequence's second: they differ from
+run to run with how long the first frame took to stream in.
 
 - **Paths** are cubic curves through the keys at their seconds, in the site's tangent frame,
   put on the ground along the line to the Earth's centre. Heights are over the globe's ground as
@@ -104,6 +106,13 @@ The engine traces exactly that:
   mapped. No history: a fly's photoreceptors answer within a frame.
 - **The picture** is an even fan about straight ahead: the side edges look 140 degrees from it.
 
+What the lattice really is: the 2.5 to 4.8 degrees holds between neighbours along the line out
+from the zone. Round the zone the spacing shrinks instead (1.7 degrees at the eye's limit), so the
+lattice is not "finest ahead" in both directions as a fly's is. The 1.7 degree cone applies only
+within 12 degrees of the zone (about 70 ommatidia of 3,600); the rest use 0.62 of the outward
+spacing, a chosen factor. Each eye's picture is cut where the two fields meet straight ahead:
+ommatidia that look across that line are not drawn, and there is no binocular overlap.
+
 What is measured and what is chosen: the facet size, the diffraction term and the form of the
 acceptance function are from the literature below. The housefly's interommatidial angles are
 reported as 2-4 degrees, finest ahead (Land 1997; 3.9 degrees horizontally and 2.4 vertically as
@@ -130,11 +139,18 @@ gaze is than that edge.
 | welcome swallow | 125 degrees | 2.5 | a wide field with a narrow blind sector behind: a hunter that is also prey (Tyrrell & Fernández-Juricic 2017, the tree swallow) |
 | Australian hobby | 100 degrees | 4 | a raptor's narrower field and steeper retina |
 
-Motion vectors for the denoiser use the same map (`birdPlace`), so DLSS Ray Reconstruction
-works through it.
+Motion vectors for the denoiser use the same map (`birdPlace`) for the land. The rest of what
+DLSS Ray Reconstruction is given does not: its depth is along the head's axis (zero or negative
+past 90 degrees to the side) and its camera matrices are a 60 degree pinhole's, and the animals
+themselves have no motion vectors of their own (a bird's own wings, the prey it chases). The
+picture's side bands and the animals are where it will smear.
 
 These are approximations, and the ratios are chosen, not measured: no ganglion cell map of
-either species was found. A bird has two eyes, and a swallow or a falcon two foveae in each (one
+either species was found. The map is also finer at the gaze only along the line out from it:
+round the gaze (tangentially) the hobby's edge is 1.13 times coarser and the swallow's edge is
+finer than its gaze (0.59), and shapes at the side edge are squashed to about a quarter along
+that line. With the side edge 125 degrees out, 110 degrees behind the swallow is not in the
+picture: more than a real swallow's blind sector. A bird has two eyes, and a swallow or a falcon two foveae in each (one
 looking sideways, one ahead; Tucker 2000 puts a falcon's deep fovea about 40 degrees off the
 head's axis); the picture has one gaze, the head's. A falcon resolves two or more times what a
 person does (Reymond 1985, 1987): a 1440p picture cannot show that, only where on the retina
@@ -182,12 +198,21 @@ times are the engine's own (wall clock between frames; a frame is late if it too
 | Performance (1280x720) | 16.67 ms | 16.67 ms | 16.67 ms | 16.79 ms (worst 20.8) | 82 of 10,440 (0.8%), all in the climb to orbit |
 | Quality (1708x960) | 18.97 ms | 20.82 ms | 21.04 ms | 21.39 ms (worst 30.6) | 73% |
 
-So the take holds 60 fps at 1440p in DLSS Performance (GPU: 10.6 ms a frame through the fly's
-eyes, 13.4 the swallow's, 13.9 the hobby's, 11.8 in the climb), and runs at 47-53 fps in
-Quality. While OBS records, the first three stages still hold 60 fps and the climb has more late
+So in DLSS Performance (rays traced at 1280x720, shown at 1440p) the take holds 60 fps but for
+0.8% of its frames (GPU: 10.6 ms a frame through the fly's eyes, 13.4 the swallow's, 13.9 the
+hobby's, 11.8 in the climb), and it runs at 47-53 fps in Quality. A late frame stretches the
+take, since the sequence steps a fixed 1/60 s a frame. While OBS records, the first three stages still hold 60 fps and the climb has more late
 frames (199 of 3,719 in the recording run). The sequencer itself costs 0.07 ms a frame.
 
 ## Limitations
+
+An independent review of this branch (a second agent, reading the code) found faults that are
+not fixed yet. The ones that show in the picture: the resting fly drifts by up to 8 mm and sinks
+towards the soil over its first nine seconds (the path's curve does not hold still between two
+equal keys); a caught animal's pose snaps in the frames before the dark at each catch; a
+hunter's head swings after a phantom of its prey just as its view fades in; the fly's blurred
+wings show 1.6 times the light they should; normals on sloped micro squares are not transformed
+correctly; the leaf litter is of European trees in autumn, in a Victorian spring.
 
 - The paths are choreographed splines; nothing here is an animal deciding where to fly. The
   hobby climbs at 4.5 m/s, which is the best of a real one's ringing up, held for a minute.
