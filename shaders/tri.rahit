@@ -43,6 +43,18 @@ void main() {
         if (float(h) * (1.0 / 4294967296.0) < gone) ignoreIntersectionEXT;
         return;
     }
+    if ((m.flags & 4u) != 0u) {
+        // What lies on the ground at an ant's scale (globe/micro.rs), in the band where it
+        // ends: whole leaves, twigs and tufts go, one by one, by how far from the camera.
+        uvec3 tri = UVec3Ref(m.idx).v[gl_PrimitiveID];
+        float rid = floor(Vec2Ref(m.uv).v[tri.x].x * 0.5);
+        vec3 up = normalize(g.camPos.xyz - g.planet.xyz);
+        vec3 rel = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT - g.camPos.xyz;
+        float gone = smoothstep(0.5, 0.98, length(rel - up * dot(rel, up)) / g.micro.z);
+        uint h = pcg(uint(rid) * 2654435761u ^ pcg(gl_InstanceCustomIndexEXT >> 11));
+        if (float(h) * (1.0 / 4294967296.0) < gone) ignoreIntersectionEXT;
+        return;
+    }
     if ((m.flags & 1u) != 0u && g.params.y > 0.5) {
         uvec3 tri = UVec3Ref(m.idx).v[gl_PrimitiveID];
         Vec2Ref UV = Vec2Ref(m.uv);

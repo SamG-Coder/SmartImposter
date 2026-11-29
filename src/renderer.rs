@@ -96,6 +96,8 @@ pub struct Globals {
     pub wake: [[f32; 4]; WAKE_POINTS],
     /// x condensation trail left there 0..1, y how much the air was stirred there 0..1
     pub wake_b: [[f32; 4]; WAKE_POINTS],
+    /// The lens (`--lens`): x its radius (m; 0 = a pinhole), y the distance in focus (m)
+    pub micro: [f32; 4],
 }
 
 /// Points of the aircraft's wake kept for the shaders (globals.glsl).
@@ -167,6 +169,9 @@ struct MeshInfoGpu {
 const MESH_ALPHA_TESTED: u32 = 1;
 /// Mesh flag: the lawn tile's blades (tri.rchit colours them itself).
 const MESH_LAWN_BLADE: u32 = 2;
+/// Mesh flag: the ground at an ant's scale (globe/micro.rs; tri.rchit colours it itself, the
+/// mesh's texture set is its kind of ground).
+const MESH_MICRO: u32 = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -619,6 +624,11 @@ pub struct Renderer {
     ac_mats: Buffer,
     ac_parts: Vec<crate::aircraft::Part>,
     ac_first: usize,
+    /// the ground at an ant's scale (globe/micro.rs): its meshes (micro_first..), how many
+    micro_first: usize,
+    micro_count: usize,
+    /// squares of it laid this frame
+    pub micro_tiles: usize,
     pub ac_pose: Option<crate::aircraft::Pose>,
     /// Globe mode: plant records currently drawn as meshes (1 both / 2 mesh only).
     globe_states: std::collections::HashMap<u32, u32>,
@@ -875,7 +885,11 @@ impl Renderer {
         let no_meshes: Vec<MeshData> = Vec::new();
         let ac_meshes = aircraft.as_ref().map(|a| &a.meshes).unwrap_or(&no_meshes);
         let ac_first = pack.meshes.len() + 1 + lawn_tile.iter().count();
-        let all_meshes: Vec<&MeshData> = pack.meshes.iter().chain(std::iter::once(&world.terrain)).chain(lawn_tile.iter()).chain(ac_meshes.iter()).collect();
+        // (and the ground at an ant's scale after them: globe/micro.rs)
+        let micro_meshes = if on_globe && crate::globe::micro::enabled() { crate::globe::micro::meshes() } else { Vec::new() };
+        let micro_first = ac_first + ac_meshes.len();
+        let micro_count = micro_meshes.len();
+        let all_meshes: Vec<&MeshData> = pack.meshes.iter().chain(std::iter::once(&world.terrain)).chain(lawn_tile.iter()).chain(ac_meshes.iter()).chain(micro_meshes.iter()).collect();
         assert!(all_meshes.len() < 2048, "mesh ids are 11 bits in the instance custom index");
         let lawn_mesh = lawn_tile.as_ref().map(|_| pack.meshes.len() + 1);
         for (i, m) in all_meshes.iter().enumerate() {
@@ -890,8 +904,8 @@ impl Renderer {
                 let alpha = if catalog.mesh_alpha.get(i).copied().unwrap_or(false) { MESH_ALPHA_TESTED } else { 0 };
                 MeshInfoGpu {
                     addr: [m.pos.addr, m.nrm.addr, if grid == 0 { m.idx.addr } else { 0 }, m.mat.addr, m.uv.addr],
-                    tex_set: catalog.mesh_species.get(i).copied().unwrap_or(0),
-                    flags: alpha | if Some(i) == lawn_mesh { MESH_LAWN_BLADE } else { 0 } | grid << 8,
+                    tex_set: if i >= micro_first { ((i - micro_first) / crate::globe::micro::PER_KIND) as u32 } else { catalog.mesh_species.get(i).copied().unwrap_or(0) },
+                    flags: alpha | if Some(i) == lawn_mesh { MESH_LAWN_BLADE } else { 0 } | if i >= micro_first { MESH_MICRO } else { 0 } | grid << 8,
                 }
             })
             .collect();
@@ -1498,6 +1512,9 @@ impl Renderer {
             ac_mats,
             ac_parts,
             ac_first,
+            micro_first,
+            micro_count,
+            micro_tiles: 0,
             ac_pose: None,
             globe_states: std::collections::HashMap::new(),
             globe_trees: 0,
@@ -2993,6 +3010,54 @@ impl Renderer {
                     // (mask 4, its own bit: the rays its shock waves bend look past it, main.rgen)
                     self.insts.push(accel::make_instance(&m, mesh as u32, 4, 4, if part.glass { seen_through } else { opaque }, self.blas[mesh].addr));
                     self.inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0 });
+                }
+            }
+            // The ground at an ant's scale (globe/micro.rs): its squares round the point under the
+            // camera, standing on the globe's ground. Each is its soil (fine close by, and with
+            // its loose crumbs there) and one laying of what lies and grows on it.
+            self.micro_tiles = 0;
+            if self.micro_count > 0 {
+                use crate::globe::micro;
+                let terrain = scene.terrain.clone();
+                let alt = ecef.length() - micro::footing(&terrain, ecef);
+                if alt < micro::CEILING {
+                    let opaque = vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE | vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE;
+                    let roads = scene.road_now.clone();
+                    let (insts, inst_data, blas, first) = (&mut self.insts, &mut self.inst_data, &self.blas, self.micro_first);
+                    let mut laid = 0;
+                    micro::with(|m| {
+                        m.near(&terrain, ecef, micro::REACH, |t, d| {
+                            if roads.as_ref().is_some_and(|b| {
+                                let p = t.origin - b.anchor;
+                                b.on_road(glam::DVec2::new(p.dot(b.east), p.dot(b.north)), 0.3)
+                            }) {
+                                return;
+                            }
+                            let col = |v: glam::DVec3| (rot * v).as_vec3();
+                            let at = glam::Affine3A::from_mat3_translation(glam::Mat3::from_cols(col(t.x), col(t.up), col(t.z)), (rot * (t.origin - ecef)).as_vec3());
+                            let k = first + t.kind as usize * micro::PER_KIND;
+                            let fine = d < micro::FINE_REACH && alt < 1.0;
+                            let mut put = |mesh: usize| {
+                                insts.push(accel::make_instance(&at, mesh as u32 | (t.hash & 0x1FFF) << 11, 1, 0, opaque, blas[mesh].addr));
+                                inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0 });
+                            };
+                            put(k + if fine { 0 } else { 1 });
+                            if fine {
+                                put(k + 2);
+                            }
+                            // (towards the edge what lies on it goes thing by thing: tri.rahit)
+                            let mesh = k + 3 + (t.hash >> 13) as usize % micro::LAYINGS;
+                            if d + micro::TILE > 0.5 * micro::REACH {
+                                let thin = vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE | vk::GeometryInstanceFlagsKHR::FORCE_NO_OPAQUE;
+                                insts.push(accel::make_instance(&at, mesh as u32 | (t.hash & 0x1FFF) << 11, 1, 2, thin, blas[mesh].addr));
+                                inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0 });
+                            } else {
+                                put(mesh);
+                            }
+                            laid += 1;
+                        })
+                    });
+                    self.micro_tiles = laid;
                 }
             }
             globe_cpu = [p[0], p[1], t2.elapsed().as_secs_f64() * 1e3];

@@ -13,6 +13,8 @@
 #define FLAG_GLOSSY 1024u // waxy leaf top: gets a specular sun highlight
 #define FLAG_SEA 4096u    // globe: the water is sea (deep blue, salt), not a lake or river
 #define FLAG_LAWN 8192u   // a blade of the lawn (lawn.glsl): an impostor hit on the ground
+#define FLAG_LITTER 131072u // what lies on the ground at an ant's scale (globe/micro.rs): the canopy shades it as it does the ground
+#define FLAG_MICRO 65536u // the soil at an ant's scale (globe/micro.rs): its colour is the ground's under it x trans (main.rgen)
 #define FLAG_SNOW 32768u  // snow lying on a plant (tools/snow_trees.py: triangles of material 3): main.rgen's snow light
 #define FLAG_AIRCRAFT 16384u // the aircraft (aircraft.rchit): roughness, metal in the payload's trans, emission in wtan
 #define MAX_VARIANTS 256 // atlas slots (one per plant variant)

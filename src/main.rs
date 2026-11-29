@@ -105,6 +105,11 @@ struct Args {
     no_taa: bool,
     /// globe: volumetric clouds (`--clouds on|off`, key U) and their cover (`--cloud-cover 0..1`)
     clouds: bool,
+    /// `--lens mm[,m]`: the lens's opening (its diameter, mm; 0 = a pinhole) and the distance in
+    /// focus (m; none: the ground the camera looks at)
+    lens: [f32; 2],
+    /// `--ev stops`: the exposure, in stops over the scene's own
+    ev: f32,
     cloud_cover: f32,
     /// globe: thin distant trees smoothly with distance (no density step at tree tile edges,
     /// ~0.3-0.5 ms) instead of one density per tile (`--tree-thinning smooth|stepped`, key N)
@@ -164,6 +169,8 @@ fn parse_args() -> Args {
         no_taa: false,
         smooth_thin: true,
         clouds: true,
+        lens: [0.0; 2],
+        ev: 0.0,
         cloud_cover: 0.45,
         dlss: Some(1),
         sharpen: 0.5,
@@ -304,6 +311,12 @@ fn parse_args() -> Args {
             }
             "--tree-thinning" => a.smooth_thin = next != "stepped",
             "--clouds" => a.clouds = next != "off",
+            "--micro" => globe::micro::set_enabled(next != "off"),
+            "--ev" => a.ev = next.parse().unwrap_or(0.0),
+            "--lens" => {
+                let v: Vec<f32> = next.split(',').filter_map(|x| x.parse().ok()).collect();
+                a.lens = [v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(0.0)];
+            }
             "--cloud-cover" => a.cloud_cover = next.parse().unwrap_or(0.45),
             "--fullscreen" => {
                 a.fullscreen = true;
@@ -479,7 +492,11 @@ fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
 
 fn geo_place(terrain: &globe::dem::Terrain, lat: f64, lon: f64, height: f64) -> DVec3 {
     let d = globe::tiles::dir_from_lat_lon(lat, lon);
-    d * (globe::tiles::ground_radius(terrain, d) + height.max(1.7))
+    // (down to an ant's eye, a few millimetres over the soil: globe/micro.rs)
+    if height < globe::micro::CEILING {
+        return d * (globe::micro::footing(terrain, d * globe::tiles::R_EARTH) + height.max(0.002));
+    }
+    d * (globe::tiles::ground_radius(terrain, d) + height)
 }
 
 struct App {
@@ -652,7 +669,7 @@ impl App {
             ao_rays: a.ao_rays,
             sun_az: sun0[0],
             sun_el: sun0[1],
-            exposure: 2.2 * bp.exposure,
+            exposure: 2.2 * bp.exposure * 2f32.powf(a.ev),
             smooth_thin: a.smooth_thin,
             clouds: a.clouds,
             fps_time: Instant::now(),
@@ -929,6 +946,11 @@ impl App {
             // globe: fly speed follows the height above the ground
             let alt = geo.ecef.length() - globe::tiles::ground_radius(&scene.terrain, geo.ecef);
             speed *= (alt as f32 / 20.0).max(1.0);
+            // (and near the ground it is an ant's pace: globe/micro.rs)
+            if alt < 2.0 && globe::micro::enabled() {
+                let low = geo.ecef.length() - globe::micro::footing(&scene.terrain, geo.ecef);
+                speed *= (low as f32 / 1.7).clamp(0.004, 1.0);
+            }
         }
         if k(KeyCode::ShiftLeft) { speed *= 4.0; }
         if k(KeyCode::ControlLeft) { speed *= 0.25; }
@@ -1013,7 +1035,11 @@ impl App {
                 // globe: the move goes onto the Earth position; the frame follows the camera
                 geo.ecef += geo.frame.transpose() * s.cam.pos.as_dvec3();
                 s.cam.pos = Vec3::ZERO;
-                let ground = globe::tiles::ground_radius(&scene.terrain, geo.ecef) + 0.6;
+                // (down to a few millimetres over the micro soil, where there is any: globe/micro.rs)
+                let ground = match globe::micro::with(|m| m.surface(&scene.terrain, geo.ecef)) {
+                    Some(soil) => soil + 0.003,
+                    None => globe::tiles::ground_radius(&scene.terrain, geo.ecef) + 0.6,
+                };
                 if geo.ecef.length() < ground {
                     geo.ecef = geo.ecef.normalize() * ground;
                     s.vel.y = s.vel.y.max(0.0);
@@ -1175,6 +1201,19 @@ impl App {
             biome: biome::current().ground_packed(),
             lawn: [[0.0; 4]; 4], // (set by the renderer)
             road: [[0.0; 4]; 3], // (set by the renderer)
+            micro: {
+                // the lens: in focus is what was asked for, or the ground the camera looks at
+                // (no further than a dozen eye heights: an ant looks at what is before it)
+                let focus = match (self.args.lens[1] > 0.0, s.geo.as_ref(), s.r.globe.as_ref()) {
+                    (true, ..) => self.args.lens[1],
+                    (false, Some(geo), Some(scene)) => {
+                        let h = (geo.ecef.length() - globe::micro::footing(&scene.terrain, geo.ecef)) as f32;
+                        (h / (-cam_now[3][1]).max(1e-3)).min(12.0 * h + 0.02)
+                    }
+                    _ => 10.0,
+                };
+                [0.0005 * self.args.lens[0], focus, globe::micro::REACH, 0.0]
+            },
             snow: match s.geo.as_ref() {
                 // (the globe: the time of year; snow lies where the climate has it, snow.glsl)
                 Some(geo) if globe::snow::enabled() => [0.0, 0.85, globe::snow::winter_north(geo.time), 1.0],

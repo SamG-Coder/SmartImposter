@@ -237,6 +237,14 @@ void main() {
     vec2 ndc = (vec2(px) + jitter) / vec2(size) * 2.0 - 1.0;
     vec3 dir = normalize(g.camFwd.xyz + g.camRight.xyz * (ndc.x * g.camRight.w) - g.camUp.xyz * (ndc.y * g.camUp.w));
     vec3 org = g.camPos.xyz;
+    if (g.micro.x > 0.0) {
+        // A lens with an opening (--lens): the ray leaves from a point of it and passes
+        // through where the pinhole's ray meets the plane in focus.
+        vec3 focus = org + dir * (g.micro.y / max(dot(dir, g.camFwd.xyz), 1e-3));
+        float lr = sqrt(rnd(rng)), la = 6.2831853 * rnd(rng);
+        org += (g.camRight.xyz * cos(la) + g.camUp.xyz * sin(la)) * (lr * g.micro.x);
+        dir = normalize(focus - org);
+    }
 
     pl.t = -1.0;
     pl.sunVis = 1.0;
@@ -250,13 +258,36 @@ void main() {
     // hit (ground, textured leaves, impostors, sky) before running the closest-hit / miss shader,
     // so neighbouring threads shade the same material. Same result as traceRayEXT.
     hitObjectNV hitObj;
-    hitObjectTraceRayNV(hitObj, tlas, gl_RayFlagsNoneEXT, 0xFF, 0, 0, 0, org, 0.02, dir, farRay(), 0);
+    hitObjectTraceRayNV(hitObj, tlas, gl_RayFlagsNoneEXT, 0xFF, 0, 0, 0, org, 0.00002, dir, farRay(), 0);
     reorderThreadNV(hitObj);
     hitObjectExecuteShaderNV(hitObj, 0);
 #else
-    traceRayEXT(tlas, gl_RayFlagsNoneEXT, 0xFF, 0, 0, 0, org, 0.02, dir, farRay(), 0);
+    traceRayEXT(tlas, gl_RayFlagsNoneEXT, 0xFF, 0, 0, 0, org, 0.00002, dir, farRay(), 0);
 #endif
 
+    if (pl.t >= 0.0 && (pl.flags & FLAG_MICRO) != 0u) {
+        // The soil at an ant's scale (globe/micro.rs, tri.rchit): its colour is that of the
+        // globe's ground under it, the scan the land shows from further off, on real relief.
+        float t0 = pl.t, ao0 = pl.ao;
+        vec3 n0 = pl.n, ng0 = pl.ng, a0 = pl.albedo, k0 = pl.trans;
+        vec3 q = org + dir * t0;
+        vec3 upq = normalize(q - g.planet.xyz);
+        pl.t = -1.0;
+        traceRayEXT(tlas, gl_RayFlagsNoneEXT, 8u, 0, 0, 0, q + upq * 0.03, 0.0, -upq, 0.25, 0);
+        bool dry = pl.t >= 0.0 && (pl.flags & (FLAG_WATER | FLAG_SNOW)) == 0u;
+        pl.albedo = dry ? pl.albedo * k0 : a0;
+        pl.t = t0;
+        pl.ao = ao0;
+        pl.n = n0;
+        pl.ng = ng0;
+        pl.flags = MAT_TERRAIN;
+        pl.sunVis = 1.0;
+        pl.shadowMask = 0xFFu;
+        pl.trans = vec3(0.0);
+        pl.wdepth = 0.0;
+        pl.wlevel = 0.0;
+        pl.wfloor = 0.0;
+    }
     if (craftOn() && dbg == 0u) {
         // The aircraft's shock waves and its exhaust bend the light that passes through them
         // (aircraft.glsl craftBend): whatever lies behind them is looked for again along the
@@ -319,7 +350,8 @@ void main() {
         // not hit themselves). Impostor hits exclude their own tree from the shadow ray via the
         // instance mask; their self-shadowing comes from the baked directional visibility.
         float side = dot(ng, L) >= 0.0 ? 1.0 : -1.0;
-        vec3 so = imp ? p + L * (0.05 + pl.t * 2e-4) : p + ng * side * (0.003 + pl.t * 1.5e-4);
+        // (as far off the surface as its distance allows: an ant's eye sees a millimetre)
+        vec3 so = imp ? p + L * (0.05 + pl.t * 2e-4) : p + ng * side * (min(0.003, pl.t * 2e-3) + pl.t * 1.5e-4 + 1.5e-5);
         uint profSkip = uint(g.params.x); // profiling only (SI_PROF_SKIP): 1 = no sun shadow rays, 2 = no AO rays
         float sh = (ndl > 0.0 || leaf) ? ((profSkip & 1u) != 0u ? 1.0 : traceShadow(so, L, 1.0e4, pl.shadowMask)) * pl.sunVis : 0.0;
 
@@ -414,13 +446,13 @@ void main() {
         // trunks. Range scaled with distance keeps far terrain cheap.
         // (a lawn blade is an impostor hit, but it is the ground: the canopy overhead shades it)
         bool lawn = (pl.flags & FLAG_LAWN) != 0u;
-        bool terrain = mat == MAT_TERRAIN || lawn;
+        bool terrain = mat == MAT_TERRAIN || lawn || (pl.flags & FLAG_LITTER) != 0u;
         float aoRange = terrain ? 30.0 : g.params.w;
         if ((!imp || lawn) && g.iparams.w > 0u && (profSkip & 2u) == 0u && pl.t < (terrain ? 600.0 : 150.0)) {
             float occ = 0.0;
             for (uint i = 0u; i < g.iparams.w; ++i) {
                 vec3 d2 = cosineSample(n, rng);
-                occ += 1.0 - traceShadow(p + ng * 0.01, d2, aoRange, 0xFFu);
+                occ += 1.0 - traceShadow(p + ng * (min(0.01, pl.t * 4e-3) + 1.5e-5), d2, aoRange, 0xFFu);
             }
             ao *= 1.0 - occ / float(g.iparams.w);
         }

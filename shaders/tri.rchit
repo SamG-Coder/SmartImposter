@@ -55,6 +55,7 @@ float fbmN(vec2 p, int octaves) {
     return s / norm;
 }
 #include "snow.glsl"
+#include "micro.glsl"
 
 // Hex-tile stochastic texturing (Mikkelsen 2022, "Practical Real-Time Hex-Tiling"): the plane is
 // split into hexagons; each texture lookup blends 3 samples, one per surrounding hex vertex, each
@@ -376,7 +377,21 @@ void main() {
     uint instId = bake ? uint(gl_InstanceID) : (inst.flags >> 9) + (inst.data & 0xFFFFFFu) * 2053u;
     float instDry = bake ? 0.0 : float((inst.flags >> 1) & 15u) / 15.0;
     uint instLook = bake ? 0u : (inst.flags >> 5) & 15u;
-    if (mat == MAT_TERRAIN) {
+    // The ground at an ant's scale (globe/micro.rs, micro.glsl): coloured from what it is.
+    bool micro = (m.flags & 4u) != 0u;
+    vec3 microK = vec3(1.0);
+    if (micro) {
+        Vec2Ref UVm = Vec2Ref(m.uv);
+        vec2 uvm = UVm.v[tri.x] * b.x + UVm.v[tri.y] * b.y + UVm.v[tri.z] * b.z;
+        vec3 bump;
+        // (how the place changes with the uv: the directions across and along a leaf)
+        vec2 d1 = UVm.v[tri.y] - UVm.v[tri.x], d2 = UVm.v[tri.z] - UVm.v[tri.x];
+        float det = d1.x * d2.y - d2.x * d1.y;
+        det = abs(det) < 1e-12 ? 1e-12 : det;
+        vec3 dpdu = ((p1 - p0) * d2.y - (p2 - p0) * d1.y) / det, dpdv = ((p2 - p0) * d1.x - (p1 - p0) * d2.x) / det;
+        microShade(m.texSet, (m.flags >> 8) != 0u, p0 * b.x + p1 * b.y + p2 * b.z, uvm, dpdu, dpdv, mbyte, seed, gl_HitTEXT * abs(g.camFwd.w), albedo, trans, mat, extraFlags, microK, bump);
+        n = normalize(n - o2w * bump);
+    } else if (mat == MAT_TERRAIN) {
         vec3 wp = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT;
         float spread = g.camFwd.w;
         uint layerMask = floatBitsToUint(g.lodParams.w); // scanned ground layers present (bit per layer)
@@ -625,5 +640,6 @@ void main() {
     pl.ao = ao;
     pl.sunVis = sunVis;
     pl.shadowMask = 0xFFu;
-    pl.trans = mat == MAT_TERRAIN ? vec3(gSnow, 0.0, 0.0) : trans;
+    // (micro soil: what the ground's colour under it is multiplied by, main.rgen)
+    pl.trans = micro ? ((extraFlags & FLAG_MICRO) != 0u ? microK : trans) : mat == MAT_TERRAIN ? vec3(gSnow, 0.0, 0.0) : trans;
 }
