@@ -807,6 +807,45 @@ so far:
   - **It costs nothing**: ground that lies wholly under snow skips the scanned-ground texturing
     it would hide, so a snowed-in view traces faster than the same view without snow (the Alps
     valley above at 1080p on an RTX 5080: 6.6 ms with snow, 7.1 ms with `SI_SNOW=off`).
+- **A nuclear air burst (`--nuke`): a test of the engine, work in progress.** A burst of a given
+  yield at a given height over a place on the globe, played in real time from the instant of
+  detonation, or shown as a still any number of seconds after it.
+
+  | | |
+  |---|---|
+  | ![2 s](docs/images/nuke/flash_2s.jpg) 2 s: the flash; the camera has stopped down for it | ![7 s](docs/images/nuke/fireball_7s.jpg) 7 s: the fireball, and the dust the blast front has raised |
+  | ![18 s](docs/images/nuke/column_18s.jpg) 18 s: the glowing head, the dust column rising to it | ![45 s](docs/images/nuke/head_45s.jpg) 45 s: the head, a patch of condensation on the stem |
+  | ![120 s](docs/images/nuke/cloud_120s.jpg) 2 minutes, from 11 km | ![14 s, in the forest](docs/images/nuke/ground_14s.jpg) 14 s, in the forest 4.5 km out, after the blast has passed |
+
+  100 kt at 500 m over Białowieża. What is there, and where it comes from:
+
+  - **The cloud is a fluid simulation on the GPU, in Rust driving CUDA** (`src/globe/nuke_sim.rs`
+    with `cudarc`, the kernels in `nuke_sim.cu` compiled by NVRTC at start-up): a
+    three-dimensional large-eddy simulation of the fireball's hot bubble in a layered atmosphere
+    (anelastic flow, MacCormack advection, multigrid pressure, Smagorinsky mixing, condensation
+    of the moist air it lifts, radiative cooling), with dust raised by the blast front and by the
+    inflowing afterwinds, on a grid that is made coarser and larger as the cloud grows. Nothing
+    of its shape is scripted. It runs on a thread of its own, a frame ahead of the clock; the
+    renderer shows the cloud between its two newest frames. It also works out, per cell, how much
+    cloud lies towards the sun, above and below (the cloud's own shadow) and where the cloud is
+    at all, so the renderer need not march for them.
+  - **The renderer draws it as a lit volume** (`shaders/nuke.glsl`): the solver's fields, the
+    engine's cloud noise for what is smaller than the solver's cells, scattering as the weather's
+    clouds have it, and the glow of hot gas by Wien's law (white-hot, yellow, orange, and below
+    ~1700 K no brighter than a sunlit cloud). The cloud casts its shadow on the land.
+  - **The flash** (`shaders/nukeblast.glsl`, `src/globe/nuke.rs`): the two pulses of light with
+    Glasstone & Dolan's timings and power for the yield, the fireball as a second sun with its own
+    ray-traced shadows, the glare of the air it lights, and the exposure closing down for it.
+  - **The blast on the forest**, from the published scaling of overpressure, wind and arrival
+    time with distance (a unit test holds the model to the published numbers): what faces the
+    flash is scorched; as the front arrives trees are stripped by how hard the wind is and, where
+    it exceeds their strength, thrown down away from the burst (about 30% at a 90-100 mph wind,
+    90% at 130-140 mph, as the forest damage tables have it). Close trees are turned as meshes,
+    farther ones as impostors, and from a mile off the ground itself is drawn as the forest's
+    wreck: scorched earth with streaks of trunks pointing away from ground zero.
+  - **Cost** (1080p, RTX 5080, the burst 9 km ahead): 68 fps while it plays, the solver keeping
+    0.1-0.2 s ahead of the clock on the same GPU; about 8 ms a frame without the burst, 12-16 ms
+    with it.
 - **`--site lat,lon`: a real place in the forest renderer.** The local tangent plane at that point
   (with the Earth's curvature), heights from GLO-30 / ETOPO, lakes and rivers from WorldCover,
   streams from a priority-flood drainage of the real 30 m heights, and the forest grown only where
@@ -1066,6 +1105,7 @@ cargo run --release
 | `SI_VALIDATION` | same as `--validation` |
 | `SI_PROF_SKIP` | profiling, a sum of: 1 no sun-shadow rays, 2 no AO rays, 4 no traced sky light, 8 no clouds in the view, 16 none in reflections, 32 no cloud shadows |
 | `SI_PROF_FRAMES=n` | with `--shot`: once the view has streamed in, hold it n more frames and time those alone (the profile line otherwise averages every frame since the start, loading included) |
+| `--nuke lat,lon[,height m[,kt]]` `[--nuke-t s]` `[--nuke-at s]` `[--nuke-rate k]` `[--nuke-cells n]` | globe: a nuclear air burst there (default 500 m, 100 kt). It plays from `--nuke-at` seconds into the run (default 8), `--nuke-rate` times as fast; with `--nuke-t` the run is a still that many seconds after the burst. `--nuke-cells`: the cloud solver's grid, n³ cells (default 192; a multiple of 16). Needs CUDA (see Limitations). `--nuke-dump dir[,kt[,height[,seconds[,cells]]]]` as the first argument runs the solver alone and writes sections of the cloud |
 | `SI_SNOW=off` | globe: no snow but the land cover's own ice (by default snow lies where the climate has it at the clock's time of year: `--time 2026-01-20T11:00` is midwinter in the north; the conifers' snow-laden forks are loaded if `assets/species_snow` has them) |
 | `SI_ROADS=off\|offline` | globe: the main roads (motorway to tertiary) are fetched live from OpenStreetMap through the Overpass API as one flies, one request per ~40 km map tile, cached in `assets/earth/osm`, and painted on the ground (`src/globe/roads.rs`, `shaders/roads.glsl`); `off`: no roads, `offline`: only what is cached. Map data © OpenStreetMap contributors, ODbL |
 | `SI_TEX_MAX`, `SI_GROUND_TEX_MAX` | maximum plant / ground texture size (default 2048) |
@@ -1225,6 +1265,15 @@ tours/   tour files for --tour
 - **Globe:** the ground colour where there is no land cover data is a latitude stand-in; no stars;
   site mode (`--site`) grows the temperate preset unless `--biome` picks another. Terrain pools take ~1–2 GB of
   VRAM in a typical view.
+- **Nuclear burst (`--nuke`):** a test, not finished. The cloud is soft close up (the solver's
+  cells are 11-90 m; the detail below them is noise), its head and stem are thinner than
+  photographs and the documented dimensions say, and late in the run its top has ended ~3 km
+  too high; the flash's frames are crude (the dust under the fireball burns out to a white
+  disc). The blast is the published scaling laws, not a simulation of the shock: no Mach stem,
+  no reflection off hills, no condensation shell, and it does not push the weather's clouds
+  (run it with `--clouds off`). Fallen trees near the camera do not read as trunks on the
+  ground. It needs an NVIDIA GPU and the CUDA 13.3 toolkit (the driver API and NVRTC, loaded
+  when `--nuke` is given; nothing else in the renderer uses CUDA).
 - **Snow:** the climate is a formula (latitude, height, season and a handful of regional
   corrections), not weather data: it is right about where winter is white and how high the
   summer snowline lies, not about a given year or a rain shadow. The sea does not freeze. Plants

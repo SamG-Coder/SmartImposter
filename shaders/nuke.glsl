@@ -170,6 +170,7 @@ vec4 nukeMarch(vec3 org, vec3 dir, float tmax, float jitter) {
     // (as the weather's clouds are lit, clouds.glsl: forward-peaked droplets, and the light
     // scattered again and again, each time less directed and less dimmed)
     float mu = dot(rd, L);
+    vec3 flash = nukeLightAt(1.0); // (the fireball's light at one metre: per distance squared)
     float ph[4] = float[4](mix(hgPhase(mu, 0.8), hgPhase(mu, -0.3), 0.3), mix(hgPhase(mu, 0.5), hgPhase(mu, -0.2), 0.4), mix(hgPhase(mu, 0.25), hgPhase(mu, -0.1), 0.5), 1.0 / (4.0 * PI));
     // steps of about a cell (never fewer than the pixel needs, never more than the frame can pay)
     // (nor finer than the pixels are where the cloud is)
@@ -211,7 +212,15 @@ vec4 nukeMarch(vec3 org, vec3 dir, float tmax, float jitter) {
             // the sky from above and the land from below, each through the cloud between
             float up = depths.y, down = depths.z;
             vec3 amb = sky * (0.25 / PI) * (0.6 * exp(-0.5 * up) + 0.4 * exp(-0.07 * up)) + bounce * (0.25 / PI) * (0.6 * exp(-0.5 * down) + 0.4 * exp(-0.07 * down));
-            lit = alb * (sun * sunS * 2.4 + amb * 2.2) * (ext / extE);
+            // (and by the fireball while it shines: the dust under it and the cloud round it
+            // are lit from it, many times brighter than by the sun)
+            vec3 fb = vec3(0.0);
+            if (flash != vec3(0.0)) {
+                vec3 toB = vec3(0.0, 0.0, g.nuke1.z) - q;
+                float d2 = max(dot(toB, toB), g.nuke2.z * g.nuke2.z);
+                fb = flash / d2 * (0.7 / (4.0 * PI)) * exp(-0.35 * depths.y);
+            }
+            lit = alb * (sun * sunS * 2.4 + amb * 2.2 + fb * 2.4) * (ext / extE);
         }
         add += T * a * (lit + nukeGlow(s.a) * mix(0.04, 1.0, hot));
         T *= 1.0 - a;
