@@ -6,6 +6,8 @@ pub mod dem;
 pub mod etopo;
 pub mod forest;
 pub mod landcover;
+pub mod nuke;
+pub mod nuke_sim;
 pub mod ocean;
 pub mod roads;
 pub mod scene;

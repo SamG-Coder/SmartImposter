@@ -12,6 +12,7 @@
 
 layout(set = 0, binding = 3) uniform GlobalsUBO { Globals g; };
 #include "roads.glsl"
+#include "nukeblast.glsl"
 layout(set = 0, binding = 5, scalar) readonly buffer Imps { ImpostorInfo imps[]; };
 // BC-compressed atlases: albedo+AO (BC3), depth+coverage (BC5), normal (BC5), visibility (BC3, half res)
 layout(set = 0, binding = 7) uniform sampler2D depthAtlas[MAX_VARIANTS];
@@ -198,9 +199,23 @@ void main() {
     }
     uint tier = 0u; // single atlas per variant (mips serve the far field)
 
+    // A nuclear burst (nukeblast.glsl): the trees its blast has reached are going over or lie
+    // on the ground, away from it, or whip in its wind: the plant turned about its foot.
+    vec3 ro = gl_ObjectRayOriginEXT - po, rdir = gl_ObjectRayDirectionEXT;
+    float nukeStrip = 0.0;
+    if (nukeArmed() && g.planet.w > 0.5 && info.bmin.w < 0.5 && info.bmax.y - info.bmin.y > 2.5) {
+        NukeTree nt = nukeTree(gl_ObjectToWorldEXT * vec4(po, 1.0), float(pcg(tree)) * (1.0 / 4294967296.0));
+        float ang = nt.fall * 1.5 + nt.sway;
+        if (ang > 1e-4) {
+            mat3 Rt = transpose(nukeTurn(normalize(M[1]), normalize(mat3(gl_WorldToObjectEXT) * nt.away), ang));
+            ro = Rt * ro;
+            rdir = Rt * rdir;
+        }
+        nukeStrip = nt.strip;
+    }
     // Plant (object) space ray; not normalised, so t stays identical to world-space t.
-    vec3 o = Minv * (gl_ObjectRayOriginEXT - po);
-    vec3 d = Minv * gl_ObjectRayDirectionEXT;
+    vec3 o = Minv * ro;
+    vec3 d = Minv * rdir;
 
     vec3 inv = 1.0 / d;
     vec3 ta = (info.bmin.xyz - o) * inv, tb = (info.bmax.xyz - o) * inv;
@@ -250,6 +265,8 @@ void main() {
         // volume smeared into long streaks on the ground).
         // (a bare crown, plantLook 8: twigs shade the ground a third as much as leaves)
         if (plantLook(pr) == 8u && info.bmin.w < 0.5 && lodRand(g, tree, 6u) < 0.65) return;
+        // (a crown the blast has stripped shades as little)
+        if (nukeStrip > 0.0 && lodRand(g, tree, 6u) < 0.6 * nukeStrip) return;
         vec2 cellS = pickFrame(m, dn, lodRand(g, tree, 4u));
         // Crisper, dappled shadows: one mip finer than the receiver footprint.
         m.lod = clamp(lodExact - 1.0, 0.0, float(info.mips - 1u));
@@ -276,7 +293,7 @@ void main() {
     if (!marchFrame(m, cell, o, d, t0, t1, 40, 0.0, true, false, th, uvh)) return;
     vec2 auv = atlasUV(m, cell, uvh);
     vec4 a = textureLod(albedoAtlas[nonuniformEXT(vid)], auv, m.lod);
-    if (plantLook(pr) == 8u && info.bmin.w < 0.5) {
+    if ((plantLook(pr) == 8u || nukeStrip > 0.0) && info.bmin.w < 0.5) {
         // A broadleaf in winter (forest.rs look): its leaves are down. Of each leafy texel only a
         // share stands for the twigs that carried the leaves: streaks that run out from the
         // crown's middle as twigs do, the rest is sky. Trunk and boughs (bark texels) stay.
@@ -284,7 +301,12 @@ void main() {
         if (al.g > 0.85 * al.r) {
             vec2 c = uvh - vec2(0.5, 0.42);
             float tw = vnoise(vec2(atan(c.y, c.x) * 22.0 + float(vid) * 7.0, length(c) * 14.0)) * 0.6 + vnoise(uvh * m.res * 0.35) * 0.4;
-            if (rnd(seed) >= smoothstep(0.5, 0.66, tw) * 0.5) return;
+            // (a broadleaf in winter keeps a share of its twigs; a crown the blast has torn at loses its leaves by how hard the wind was)
+            float keep = smoothstep(0.5, 0.66, tw) * 0.5;
+            // (torn crowns: what is left is there in every frame, crisp, not a veil)
+            if (plantLook(pr) != 8u) { if (tw < 0.68 * nukeStrip) return; keep = 1.0; }
+
+            if (rnd(seed) >= keep) return;
         }
     }
     vec2 nxy = textureLod(normalAtlas[nonuniformEXT(vid)], auv, m.lod).rg * 2.0 - 1.0;

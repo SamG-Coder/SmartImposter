@@ -81,6 +81,12 @@ pub struct Globals {
     /// The snow scene (`--biome snow`): x 1 = everything lies under snow (tri.rchit, impostor.rchit,
     /// main.rgen), y how much of it the trees carry (0..1)
     pub snow: [f32; 4],
+    /// `--nuke` (nuke.glsl): ground zero in the camera frame and the seconds since the burst;
+    /// the cloud solver's grid (radius, height, m), the height of burst, 1 = on; the yield, -,
+    /// the fireball's radius and temperature
+    pub nuke: [[f32; 4]; 4],
+    /// when the blast front reaches a distance from the burst (nukeblast.glsl nukeArrival)
+    pub nuke_arr: [[f32; 4]; 8],
     /// `--test-flight` (the aircraft; main.rgen, aircraft.glsl, clouds.glsl): the renderer's frame
     /// -> the aircraft's model frame (rows, w the translation)
     pub ac_inv: [[f32; 4]; 3],
@@ -494,6 +500,10 @@ pub struct Renderer {
     ground_tex: Vec<Image>,
     /// volumetric cloud noise (cloudnoise.rs): 3D shape and detail textures, bindings 34 / 35
     cloud_noise: [Image; 2],
+    /// the nuclear cloud's state (globe/nuke.rs: the solver's frame; a blank without `--nuke`)
+    nuke_tex: Image,
+    /// its own shadow (nuke_sim.rs Frame::light)
+    nuke_light: Image,
     ground_layers: u32,
     mat_sampler: vk::Sampler,
     has_tex: bool,
@@ -826,6 +836,15 @@ impl Renderer {
             );
         }
         let (mat_tex, leaf_scale, has_tex) = crate::textures::load_species(&gpu, &catalog, &used.species)?;
+        // the nuclear cloud's state (globe/nuke.rs): the solver's frame, or a blank
+        let nuke_tex = match crate::globe::nuke::scenario() {
+            Some(s) => gpu.upload_box([s.frame.n[0] as u32, s.frame.n[1] as u32, s.frame.n[2] as u32], &s.frame.data, "nuke cloud")?,
+            None => gpu.upload_box([1, 1, 1], &[0u8; 4], "nuke cloud")?,
+        };
+        let nuke_light = match crate::globe::nuke::scenario() {
+            Some(s) => gpu.upload_box([s.frame.n[0] as u32, s.frame.n[1] as u32, s.frame.n[2] as u32], &s.frame.light, "nuke light")?,
+            None => gpu.upload_box([1, 1, 1], &[255u8; 4], "nuke light")?,
+        };
         let cloud_noise = {
             let (shape, detail) = crate::cloudnoise::load_or_build();
             [
@@ -1202,6 +1221,9 @@ impl Renderer {
             b(39, vk::DescriptorType::STORAGE_BUFFER, 1, rt_all),
             // the globe's weather map (clouds.glsl weatherAt)
             b(38, vk::DescriptorType::COMBINED_IMAGE_SAMPLER, 1, rt_all),
+            // the nuclear cloud's state (nuke.glsl)
+            b(40, vk::DescriptorType::COMBINED_IMAGE_SAMPLER, 1, rt_all),
+            b(41, vk::DescriptorType::COMBINED_IMAGE_SAMPLER, 1, rt_all),
         ];
         let set_layout = unsafe {
             gpu.device.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)?
@@ -1267,7 +1289,7 @@ impl Renderer {
             vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_BUFFER, descriptor_count: 24 },
             vk::DescriptorPoolSize {
                 ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
-                descriptor_count: 2 * (4 * nvar + (crate::textures::SPECIES_SLOTS * MAX_SPECIES) as u32 + MAX_GROUND_TEX as u32 + 1 + OCEAN_TEX as u32 + 2 + 3),
+                descriptor_count: 2 * (4 * nvar + (crate::textures::SPECIES_SLOTS * MAX_SPECIES) as u32 + MAX_GROUND_TEX as u32 + 1 + OCEAN_TEX as u32 + 2 + 3 + 2),
             },
         ];
         let desc_pool = unsafe {
@@ -1405,6 +1427,8 @@ impl Renderer {
             mat_tex,
             ground_tex,
             cloud_noise,
+            nuke_tex,
+            nuke_light,
             ground_layers,
             mat_sampler,
             has_tex,
@@ -1824,6 +1848,8 @@ impl Renderer {
         let globe_elev = [vk::DescriptorImageInfo::default().sampler(self.mat_sampler).image_view(globe_elev).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
         let cloud_info = |v: vk::ImageView| [vk::DescriptorImageInfo::default().sampler(self.mat_sampler).image_view(v).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
         let (cloud_shape, cloud_detail) = (cloud_info(self.cloud_noise[0].view), cloud_info(self.cloud_noise[1].view));
+        let nuke_info = cloud_info(self.nuke_tex.view);
+        let nuke_light_info = cloud_info(self.nuke_light.view);
         let ocean_tex: Vec<vk::DescriptorImageInfo> = (0..OCEAN_TEX)
             .map(|k| {
                 let view = match (&self.globe, &self.globe_dummy) {
@@ -1893,6 +1919,8 @@ impl Renderer {
             w(37, vk::DescriptorType::STORAGE_BUFFER).buffer_info(&ac_mats),
             w(38, vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&globe_weather),
             w(39, vk::DescriptorType::STORAGE_BUFFER).buffer_info(&globe_roads),
+            w(40, vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&nuke_info),
+            w(41, vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&nuke_light_info),
         ];
         let gbuf = [img(self.tg.viewz.view), img(self.tg.motion.view), img(self.tg.nrm.view), img(self.tg.diff.view), img(self.tg.spec.view)];
         for (k, info) in gbuf.iter().enumerate() {
@@ -2963,7 +2991,29 @@ impl Renderer {
                     let m = glam::Mat3::from_cols(glam::Vec3::new(f(0), f(4), f(8)), glam::Vec3::new(f(1), f(5), f(9)), glam::Vec3::new(f(2), f(6), f(10)));
                     // plant -> camera frame
                     let tile = glam::Affine3A::from_mat3_translation(rotf, (rot * (tile_c - ecef)).as_vec3());
-                    let plant = tile * glam::Affine3A::from_mat3_translation(m, glam::Vec3::new(f(3), f(7), f(11)));
+                    let mut plant = tile * glam::Affine3A::from_mat3_translation(m, glam::Vec3::new(f(3), f(7), f(11)));
+                    // A nuclear burst (globe/nuke.rs): the trees its blast has reached go over,
+                    // away from it, or whip in its wind, as impostor.rint turns their impostors;
+                    // what it has stripped stands bare (tri.rahit takes the leaves off).
+                    let mut look = (r[12] >> 28) & 15;
+                    if let Some(n) = crate::globe::nuke::scenario() {
+                        let var = &catalog.variants[v];
+                        if var.kind == crate::catalog::Kind::Tree && infos[v].bmax[1] - infos[v].bmin[1] > 2.5 {
+                            let foot: glam::Vec3 = plant.translation.into();
+                            let (gz, up) = ((rot * (n.ecef - ecef)).as_vec3(), (rot * n.ecef.normalize()).as_vec3());
+                            let st = crate::globe::nuke::tree_state(&n.model, gz, up, foot, crate::globe::nuke::pcg01(rec), n.t);
+                            let ang = st.fall * 1.5 + st.sway;
+                            if ang > 1e-4 {
+                                let own_up: glam::Vec3 = plant.matrix3.y_axis.normalize().into();
+                                let axis = own_up.cross(st.away).normalize_or_zero();
+                                let turn = glam::Affine3A::from_quat(glam::Quat::from_axis_angle(axis, ang));
+                                plant = glam::Affine3A::from_translation(foot) * turn * glam::Affine3A::from_translation(-foot) * plant;
+                            }
+                            if st.strip > 0.5 {
+                                look = crate::globe::forest::LOOK_BARE;
+                            }
+                        }
+                    }
                     let c = infos[v].center_radius;
                     let center = plant.transform_point3(glam::Vec3::new(c[0], c[1], c[2]));
                     let d = center.length();
@@ -2972,9 +3022,9 @@ impl Renderer {
                     states.insert(rec, state);
                     let seed = ((r[12] >> 8) & 0x1FFF) << 11;
                     let data = (rec & 0xFF_FFFF) | ((v as u32) << INST_VARIANT_SHIFT);
-                    let iflags = if state == 1 { INST_HAS_MESH } else { 0 } | ((r[12] >> 21) & 15) << 1 | ((r[12] >> 28) & 15) << 5;
+                    let iflags = if state == 1 { INST_HAS_MESH } else { 0 } | ((r[12] >> 21) & 15) << 1 | look << 5;
                     // (a broadleaf in winter: tri.rahit takes its leaves off)
-                    let bare = (r[12] >> 28) & 15 == crate::globe::forest::LOOK_BARE;
+                    let bare = look == crate::globe::forest::LOOK_BARE;
                     for (pi, p) in pack.trees[v].parts.iter().enumerate() {
                         let alpha = catalog.mesh_alpha[p.mesh as usize];
                         let (flags, sbt) = if state == 2 && !alpha && !bare { (mesh_flags, 0) } else { (band_flags, 2) };

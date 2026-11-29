@@ -13,6 +13,8 @@ layout(set = 0, binding = 3) uniform GlobalsUBO { Globals g; };
 #include "clouds.glsl"
 #define SNOW_CLIMATE_ONLY
 #include "snow.glsl"
+#include "nuke.glsl"
+#include "nukeblast.glsl"
 #include "aircraft.glsl"
 
 // ---- the sea's waves (globe/ocean.rs): CASCADES FFT patches, texture A = (Dx, h, Dz, foam),
@@ -330,6 +332,8 @@ void main() {
         if (globe()) {
             Eclear = vec3(g.sunDir.w) * extinction(lightDepth(gq, L));
             E = Eclear * ((uint(g.params.x) & 32u) != 0u ? 1.0 : cloudShadow(gq, L, vec3(rnd(rng), rnd(rng), rnd(rng))));
+            // (the nuclear cloud's shadow, nuke.glsl)
+            if (nukeOn()) E *= nukeShadow(p, L);
         }
         // (the forest scenes: the clouds' shadows drift over the land)
         float cloudSun = 1.0;
@@ -338,6 +342,19 @@ void main() {
             E *= cloudSun;
         }
         vec3 direct = alb / PI * E * max(ndl, 0.0) * sh;
+        // The fireball's light (nukeblast.glsl): for a few seconds a second sun, many times the
+        // first, with its own shadows.
+        if (nukeArmed() && globe()) {
+            vec3 toB = nukeBurst() - p;
+            float dB = length(toB);
+            vec3 Lb = toB / dB, Eb = nukeLightAt(dB);
+            float nb = dot(n, Lb);
+            if (Eb != vec3(0.0) && (nb > 0.0 || leaf)) {
+                vec3 sob = imp ? p + Lb * (0.05 + pl.t * 2e-4) : p + ng * (dot(ng, Lb) >= 0.0 ? 1.0 : -1.0) * (0.003 + pl.t * 1.5e-4);
+                float sb = traceShadow(sob, Lb, max(dB - g.nuke2.z - 30.0, 1.0), pl.shadowMask);
+                direct += (alb / PI * max(nb, 0.0) + (leaf ? pl.trans * (0.15 / PI) : vec3(0.0))) * Eb * sb;
+            }
+        }
         // Snow (FLAG_SNOW: on a plant all of the hit; on the ground tri.rchit / globe.rchit put
         // how much of it is snow in trans.x)
         float snowG = (pl.flags & FLAG_SNOW) == 0u ? 0.0 : (mat == MAT_TERRAIN && !imp) ? ((pl.flags & (FLAG_WATER | FLAG_LAWN)) == 0u ? pl.trans.x : 0.0) : 1.0;
@@ -903,6 +920,13 @@ void main() {
             col = col * T + hazeColor(dir) * (1.0 - T);
         }
         if (cloudsOn()) col = forestClouds(col, org - g.planet.xyz, dir, pl.t, 40, rnd(rng));
+    }
+    // The air lit by the fireball: its glare (nukeblast.glsl).
+    if (nukeOn() && dbg == 0u) col += nukeGlare(org, dir, pl.t < 0.0 ? 1e30 : pl.t);
+    // The nuclear cloud (nuke.glsl), in front of the land and of the weather's clouds.
+    if (nukeOn() && dbg == 0u) {
+        vec4 nv = nukeMarch(org, dir, pl.t < 0.0 ? 1e30 : pl.t, rnd(rng));
+        col = col * nv.a + nv.rgb;
     }
     // The afterburner's flame and the vapour round the aircraft, in front of it all.
     if (craftOn() && dbg == 0u) {

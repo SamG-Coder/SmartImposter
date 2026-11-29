@@ -8,6 +8,7 @@ hitAttributeEXT ImpHit hit;
 layout(set = 0, binding = 3) uniform GlobalsUBO { Globals g; };
 layout(set = 0, binding = 5, scalar) readonly buffer Imps { ImpostorInfo imps[]; };
 layout(set = 0, binding = 23, scalar) readonly buffer Plants { PlantRec plants[]; };
+#include "nukeblast.glsl"
 
 void main() {
     PlantRec pr = plants[gl_InstanceCustomIndexEXT + gl_PrimitiveID];
@@ -15,7 +16,15 @@ void main() {
     vec4 a = unpackUnorm4x8(hit.albedoAo);
     vec3 alb = a.rgb * a.rgb; // atlas stores sqrt(albedo) for precision
     // plant -> instance space -> world (globe tiles rotate into the camera frame; identity in the forest scene)
-    vec3 n = normalize(mat3(gl_ObjectToWorldEXT) * (plantMatrix(pr) * octDecode(unpackSnorm2x16(hit.normal))));
+    vec3 nP = plantMatrix(pr) * octDecode(unpackSnorm2x16(hit.normal));
+    // (a nuclear burst, nukeblast.glsl: the plant as impostor.rint has turned it)
+    NukeTree nt = NukeTree(0.0, vec3(1.0, 0.0, 0.0), 0.0, 0.0, 0.0);
+    if (nukeArmed() && g.planet.w > 0.5 && imps[vid].bmin.w < 0.5 && imps[vid].bmax.y - imps[vid].bmin.y > 2.5) {
+        nt = nukeTree(gl_ObjectToWorldEXT * vec4(plantOrigin(pr), 1.0), float(pcg(gl_InstanceCustomIndexEXT + gl_PrimitiveID)) * (1.0 / 4294967296.0));
+        float ang = nt.fall * 1.5 + nt.sway;
+        if (ang > 1e-4) nP = nukeTurn(normalize(plantMatrix(pr)[1]), normalize(mat3(gl_WorldToObjectEXT) * nt.away), ang) * nP;
+    }
+    vec3 n = normalize(mat3(gl_ObjectToWorldEXT) * nP);
     // Grass and ferns have no bark (bmin.w = 1): pale / dry blades must not be classified as bark.
     // Otherwise: bark is grey-brown (g/r ~ 0.78); every leaf variant has g/r > 1.
     // Rocks, logs and cacti (bmin.w = 2) are solid: never foliage, however green.
@@ -60,6 +69,19 @@ void main() {
         snowLoad = cap;
     }
     pl.albedo = mix(pl.albedo, alb, snowLoad);
+    if (nt.scorch > 0.0) {
+        // The flash scorches what faces it: leaves brown, then everything black (char); what
+        // faces away is shielded and only singed.
+        float ch = nt.scorch * mix(0.3, 1.0, smoothstep(-0.2, 0.6, dot(n, -nt.away)));
+        vec3 burnt = mix(vec3(0.075, 0.046, 0.022), vec3(0.014, 0.013, 0.012), smoothstep(0.35, 0.95, ch));
+        pl.albedo = mix(pl.albedo, burnt, min(ch * 1.3, 1.0));
+        leafiness *= 1.0 - min(ch * 1.3, 1.0);
+    }
+    if (nt.strip > 0.0) {
+        // what the wind has left of a crown is wood: twigs and torn branches
+        pl.albedo = mix(pl.albedo, vec3(0.13, 0.10, 0.075) * (0.6 + 2.5 * dot(alb, vec3(0.33))), leafiness * nt.strip);
+        leafiness *= 1.0 - nt.strip;
+    }
     pl.t = gl_HitTEXT;
     // Normal spread (length of the averaged baked normal, bake.rgen). Trees: the normal is
     // shortened to it, so main.rgen's Lambert term gives the mean diffuse over the leaves while

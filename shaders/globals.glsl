@@ -35,6 +35,11 @@ struct Globals {
     vec4 road1;     //   and north
     vec4 road2;     //   x which half of the road buffer is current, y 1 once roads are loaded, zw the grids' cell sizes
     vec4 snow;      // x 1 = the snow scene (--biome snow): all the land lies under snow, y the trees' load 0..1; the globe: z the time of year (1 midwinter in the north, -1 its midsummer), w 1 = snow lies where the climate has it (snow.glsl)
+    vec4 nuke0;     // --nuke (nuke.glsl): xyz ground zero (camera frame), w seconds since the burst
+    vec4 nuke1;     //   x half the width and y the height of the cloud solver's box (m), z height of burst (m), w 1 = on
+    vec4 nuke2;     //   x the cloud's top and y its reach from the axis (m), z the fireball's radius (m; 0 once the solver has it), w its temperature (K)
+    vec4 nuke3;     //   x the flash's second peak (s), y the cube root of the yield (kt), z the distance of the last arrival sample (m), w the yield (kt)
+    vec4 nukeArr[8]; //  when the blast front reaches a distance from the burst (s): 32 samples at distances that grow as the square (nukeblast.glsl)
     vec4 acInv0;    // --test-flight, the aircraft: the renderer's frame -> its model frame (rows, w the translation)
     vec4 acInv1;
     vec4 acInv2;

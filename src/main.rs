@@ -55,6 +55,12 @@ struct Args {
     /// solstice at the start) and speed (simulated seconds per second; default real time, or
     /// stopped when capturing).
     time: Option<String>,
+    /// `--nuke lat,lon[,height of burst m[,kilotons]]`: a nuclear air burst on the globe
+    /// (globe/nuke.rs); `--nuke-t s`: seen that many seconds after it
+    nuke: Option<[f64; 4]>,
+    nuke_t: f32,
+    /// `--nuke-cells n`: the cloud solver's grid is n x n x n cells (a multiple of 16)
+    nuke_cells: usize,
     time_rate: Option<f64>,
     /// Several cameras in one run (`--views`): x, height above ground, z, yaw, pitch.
     views: Vec<[f32; 7]>, // + optional mesh LOD distance and debug mode (-1 = unchanged)
@@ -134,6 +140,9 @@ fn parse_args() -> Args {
         ao_rays: 1,
         sun: [35.0, 38.0],
         time: None,
+        nuke: None,
+        nuke_t: 60.0,
+        nuke_cells: 192,
         time_rate: None,
         imp: ImpostorSettings { grid: 12, texel: 0.055, max_res: 448, ss: 3, ao_rays: 6, ao_range: 1.5, vis_rays: 12, lawn: false },
         species: None,
@@ -222,6 +231,14 @@ fn parse_args() -> Args {
             "--debug" => a.debug = next.parse().unwrap_or(0),
             "--ao" => a.ao_rays = next.parse().unwrap_or(1),
             "--time" => a.time = Some(next),
+            "--nuke" => {
+                let v: Vec<f64> = next.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+                if v.len() >= 2 {
+                    a.nuke = Some([v[0], v[1], v.get(2).copied().unwrap_or(500.0), v.get(3).copied().unwrap_or(100.0)]);
+                }
+            }
+            "--nuke-t" => a.nuke_t = next.parse().unwrap_or(60.0),
+            "--nuke-cells" => a.nuke_cells = next.parse::<usize>().unwrap_or(192) / 16 * 16,
             "--time-rate" => a.time_rate = next.parse().ok(),
             "--sun" => {
                 a.sun_given = true;
@@ -549,6 +566,9 @@ impl App {
         if a.globe {
             // (the time of year the plants grow in: where snow lies now, snow.rs)
             globe::snow::set_season(globe_time);
+            if let (Some(n), Some(t)) = (a.nuke, &globe_terrain) {
+                globe::nuke::arm(t, n[0], n[1], n[2] as f32, n[3] as f32, a.nuke_t, a.nuke_cells, globe_time)?;
+            }
         }
         if let Some([lat, lon]) = a.site {
             let terrain = std::sync::Arc::new(globe::dem::Terrain::load(std::path::Path::new("assets/earth"))?);
@@ -1090,6 +1110,8 @@ impl App {
         let mut sun = sun;
         let mut planet = [0.0f32; 4];
         let mut earth = [[0.0f32; 4]; 3];
+        let mut nuke = [[0.0f32; 4]; 4];
+        let mut nuke_arr = [[0.0f32; 4]; 8];
         let (mut sun_w, mut moon, mut sun_true) = (4.6f32, [0.0f32; 4], [0.0f32, 0.0, 0.0, 1.0]);
         if let Some(geo) = s.geo.as_mut() {
             // globe: previous camera and the sun in this frame's coordinates, planet centre
@@ -1124,10 +1146,17 @@ impl App {
             let ss = v(sun_e).normalize();
             // eye adaptation from the light on the ground (daylight fading through twilight)
             let day = 4.6 * smoothstep(-0.14, 0.2, sun_e.dot(up_e));
+            // (a nuclear flash: the eye, or the camera, closes down for it)
+            let flash = globe::nuke::scenario()
+                .map(|n| {
+                    let d = (n.ecef + n.ecef.normalize() * n.model.hob as f64 - geo.ecef).length().max(n.model.r_fire as f64);
+                    4.6 * n.model.power(n.t) as f64 * n.model.peak_watts() as f64 * (-d / 35_000.0).exp() / (12.566 * d * d) / 1361.0
+                })
+                .unwrap_or(0.0);
             let moon_up = moon_i * smoothstep(-0.05, 0.1, moon_e.dot(up_e));
             // (a half moon gives ~2.4e-6 of daylight; ^0.85 leaves a moonlit night ~3 stops darker
             // than day, as a dark-adapted eye sees it; airglow and starlight keep a floor)
-            let target = ((4.6 / (day + moon_up + 2e-8)).powf(0.85)).clamp(1.0, 1e6) as f32;
+            let target = ((4.6 / (day + moon_up + 0.5 * flash + 2e-8)).powf(0.85)).clamp(0.02, 1e6) as f32;
             // high up the whole view is sunlit ground and cloud tops: expose down as a camera in
             // orbit does (about a stop and a half from ~200 km)
             let alt = geo.ecef.length() - globe::tiles::R_EARTH;
@@ -1137,6 +1166,15 @@ impl App {
             sun_true = [ss.x, ss.y, ss.z, geo.adapt];
             let pc = v(-geo.ecef);
             planet = [pc.x, pc.y, pc.z, 1.0];
+            if let Some(n) = globe::nuke::scenario() {
+                let gz = v(n.ecef - geo.ecef);
+                let (fr, ft) = if n.t < 10.0 * n.model.t_max { n.model.fireball(n.t) } else { (0.0, 0.0) };
+                let f = &n.frame;
+                nuke = [[gz.x, gz.y, gz.z, n.t], [0.5 * f.n[0] as f32 * f.h, f.n[2] as f32 * f.h, n.model.hob, 1.0], [f.top, f.reach.max(n.model.start(n.ground).dust_radius * 1.2), fr, ft], [n.model.t_max, n.model.kt.cbrt(), n.model.reach(), n.model.kt]];
+                for k in 0..32 {
+                    nuke_arr[k / 4][k % 4] = n.model.arrival(n.model.reach() * (k as f32 / 31.0).powi(2));
+                }
+            }
             let gg = globe::scene::GlobeGlobals { planet: [pc.x, pc.y, pc.z, globe::scene::RADIUS], ..Default::default() };
             s.r.set_globe_view(geo.ecef, rot, gg);
         }
@@ -1175,6 +1213,8 @@ impl App {
             biome: biome::current().ground_packed(),
             lawn: [[0.0; 4]; 4], // (set by the renderer)
             road: [[0.0; 4]; 3], // (set by the renderer)
+            nuke,
+            nuke_arr,
             snow: match s.geo.as_ref() {
                 // (the globe: the time of year; snow lies where the climate has it, snow.glsl)
                 Some(geo) if globe::snow::enabled() => [0.0, 0.85, globe::snow::winter_north(geo.time), 1.0],
@@ -1632,6 +1672,10 @@ fn main() -> Result<()> {
     let raw: Vec<String> = std::env::args().collect();
     if raw.get(1).map(String::as_str) == Some("--convert-dem") {
         return globe::dem::convert_cli(&raw[2..]);
+    }
+    // `--nuke-dump dir[,kt[,hob[,seconds]]]`: the mushroom cloud's solver alone, as pictures
+    if raw.get(1).map(String::as_str) == Some("--nuke-dump") {
+        return globe::nuke_sim::dump(raw.get(2).map(String::as_str).unwrap_or("shots/nuke"));
     }
     let args = parse_args();
     let event_loop = EventLoop::new()?;

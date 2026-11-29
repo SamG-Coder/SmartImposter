@@ -699,6 +699,18 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
                     hi[k] = hi[k].max(v);
                 }
             }
+            // A nuclear burst (nuke.rs): where its blast can throw a tree down or bend it, the
+            // tree's box holds it lying in any direction as well (impostor.rint turns it about
+            // its foot).
+            if let Some(n) = super::nuke::scenario() {
+                if (center + t - n.ecef).length() < 0.3 * n.model.reach() as f64 {
+                    let reach = 1.12 * (bmax[1] - bmin[1]).max(bmax[0] - bmin[0]) * sc as f32;
+                    for (k, foot) in [t.x, t.y, t.z].into_iter().enumerate() {
+                        lo[k] = lo[k].min(foot as f32 - reach);
+                        hi[k] = hi[k].max(foot as f32 + reach);
+                    }
+                }
+            }
             if tile.recs.len() >= MAX_PER_TILE {
                 break;
             }
