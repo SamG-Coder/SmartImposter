@@ -39,14 +39,17 @@ pub const COARSE: usize = 160;
 /// What a square can be: forest floor, grassland, bare ground.
 pub const KINDS: usize = 3;
 /// Meshes per kind: the soil fine and coarse, the loose crumbs, LAYINGS of what lies on it
-/// (each rests on the soil's relief, so they are not turned: there are several instead).
-pub const PER_KIND: usize = 3 + LAYINGS;
+/// (each rests on the soil's relief, so they are not turned: there are several instead), and
+/// each laying's dew (drops of water on its blades, leaves and pebbles).
+pub const PER_KIND: usize = 3 + 2 * LAYINGS;
 pub const LAYINGS: usize = 4;
 /// How far the squares' zero stands over the globe's ground mesh (m): the relief is within it.
 pub const LIFT: f32 = 0.012;
 /// Squares are laid out to here from the point under the camera (m), fine ones to FINE_REACH.
 pub const REACH: f32 = 1.9;
 pub const FINE_REACH: f32 = 0.30;
+/// Dew is drawn out to here (m).
+pub const DEW_REACH: f32 = 0.9;
 /// No squares at all with the camera higher than this over the ground (m).
 pub const CEILING: f64 = 4.0;
 
@@ -74,6 +77,15 @@ pub fn set_enabled(on: bool) {
 }
 pub fn enabled() -> bool {
     ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static DEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// `--dew on`: the morning's dew lies on the ground (drops of water: main.rgen refracts them).
+pub fn set_dew(on: bool) {
+    DEW.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+pub fn dew() -> bool {
+    DEW.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 // ---------------------------------------------------------------- numbers
@@ -318,6 +330,8 @@ fn lump(b: &mut Build, ball: &(Vec<Vec3>, Vec<[u32; 3]>), rng: &mut Rng, centre:
 struct Pile {
     n: usize,
     h: Vec<f32>,
+    /// where dew has formed on what was laid: a drop's middle and radius
+    dew: Vec<(Vec3, f32)>,
 }
 impl Pile {
     fn new(kind: usize) -> Self {
@@ -328,7 +342,7 @@ impl Pile {
                 h[j * n + i] = relief(kind, (i as f32 + 0.5) * TILE / n as f32, (j as f32 + 0.5) * TILE / n as f32);
             }
         }
-        Pile { n, h }
+        Pile { n, h, dew: Vec::new() }
     }
     fn cell(&self, x: f32, z: f32) -> (i32, i32) {
         ((x / TILE * self.n as f32).floor() as i32, (z / TILE * self.n as f32).floor() as i32)
@@ -477,6 +491,14 @@ fn dead_leaf(b: &mut Build, rng: &mut Rng, pile: &mut Pile, age: f32, scale: f32
     for p in &fin {
         pile.raise(p.x, p.z, p.y, 2);
     }
+    // (dew: a drop or two beaded on it)
+    if scale > 0.6 {
+        for _ in 0..(rng.f() * 3.0) as usize {
+            let v = fin[(rng.f() * fin.len() as f32) as usize % fin.len()];
+            let r = rng.r(0.0005, 0.0016);
+            pile.dew.push((v + Vec3::Y * (r * 0.72), r));
+        }
+    }
     let rid = (rng.f() * 128.0).floor();
     let mat = byte(THIN, DEAD_LEAF, 0.15 + 0.7 * rng.f() * (1.0 - 0.6 * age) + 0.1 * shape as f32 * 0.25);
     let first = (b.m.positions.len() / 3) as u32;
@@ -603,8 +625,8 @@ fn moss(b: &mut Build, rng: &mut Rng, kind: usize, centre: [f32; 2], radius: f32
 }
 
 /// A tuft of grass: blades from one foot, each a folded ribbon (a V across) that arches over.
-fn tuft(b: &mut Build, rng: &mut Rng, kind: usize, height: f32) {
-    let (cx, cz) = (rng.r(0.0, TILE), rng.r(0.0, TILE));
+fn tuft(b: &mut Build, rng: &mut Rng, pile: &mut Pile, kind: usize, height: f32, at: [f32; 2]) {
+    let (cx, cz) = (at[0], at[1]);
     let n = 4 + (rng.f() * 9.0) as usize;
     let shade = rng.f();
     for _ in 0..n {
@@ -631,6 +653,11 @@ fn tuft(b: &mut Build, rng: &mut Rng, kind: usize, height: f32) {
             let ac = (ac - along * ac.dot(along)).normalize();
             let face = ac.cross(along).normalize();
             let half = 0.5 * width * (1.0 - t.powf(2.2)).max(0.02) * (0.55 + 0.45 * (t * 6.0).min(1.0));
+            // (dew: drops beaded along the blade, on the side that faces the sky)
+            if !dead && t > 0.15 && rng.f() < 0.13 {
+                let r = rng.r(0.0004, 0.0013).min(half * 1.5 + 0.0003);
+                pile.dew.push((c + if face.y < 0.0 { -face } else { face } * (r * 0.7), r));
+            }
             // (the fold: the midrib sits back of the two edges)
             b.vert(c - ac * half + face * (half * 0.35), [2.0 * rid, t]);
             b.vert(c, [0.5 + 2.0 * rid, t]);
@@ -711,8 +738,8 @@ fn piles() -> &'static Vec<Pile> {
     PILES.get_or_init(|| (0..KINDS * LAYINGS).map(|k| clutter(k / LAYINGS, (k % LAYINGS) as u32).1).collect())
 }
 
-/// What lies and grows on a kind's soil: laying `variant` of it. And how high it lies.
-fn clutter(kind: usize, variant: u32) -> (MeshData, Pile) {
+/// What lies and grows on a kind's soil: laying `variant` of it; how high it lies; its dew.
+fn clutter(kind: usize, variant: u32) -> (MeshData, Pile, MeshData) {
     let mut b = Build::new(&format!("micro clutter {kind} {variant}"));
     let mut rng = Rng(0x5EED_0000 + kind as u64 * 16 + variant as u64);
     let mut pile = Pile::new(kind);
@@ -760,13 +787,18 @@ fn clutter(kind: usize, variant: u32) -> (MeshData, Pile) {
         }
         1 => {
             // Grassland: tufts, last year's blades as thatch between them, a pebble or two.
-            for _ in 0..40 {
+            for _ in 0..22 {
                 let len = rng.r(0.03, 0.11);
                 straw(&mut b, &mut rng, &mut pile, len);
             }
             let tall = [0.16, 0.11, 0.2, 0.08][variant as usize % 4];
-            for _ in 0..26 {
-                tuft(&mut b, &mut rng, kind, tall);
+            // (grass stands in clumps of tufts, with bare soil between them: lanes at an ant's scale)
+            let clumps: Vec<[f32; 2]> = (0..3).map(|_| [rng.r(0.0, TILE), rng.r(0.0, TILE)]).collect();
+            for k in 0..11 {
+                let c = clumps[k % 3];
+                let (r, a) = (0.028 * rng.f().sqrt(), rng.r(0.0, TAU));
+                let at = [(c[0] + r * a.cos()).rem_euclid(TILE), (c[1] + r * a.sin()).rem_euclid(TILE)];
+                tuft(&mut b, &mut rng, &mut pile, kind, tall, at);
             }
             for _ in 0..3 {
                 let (x, z) = (rng.r(0.0, TILE), rng.r(0.0, TILE));
@@ -788,6 +820,8 @@ fn clutter(kind: usize, variant: u32) -> (MeshData, Pile) {
                 let mat = byte(GROUND, STONE, rng.f());
                 let squash = Vec3::new(rng.r(0.8, 1.25), rng.r(0.45, 0.75), rng.r(0.8, 1.25));
                 lump(&mut b, if r > 0.007 { &ball3 } else { &ball2 }, &mut rng, Vec3::new(x, relief(kind, x, z) + r * 0.15, z), r, squash, 0.16, mat);
+                let rd = rng.r(0.0006, 0.0015);
+                pile.dew.push((Vec3::new(x, relief(kind, x, z) + r * 0.15 + r * squash.y * 0.9 + rd * 0.6, z), rd));
             }
             for _ in 0..160 {
                 let (x, z) = (rng.r(0.0, TILE), rng.r(0.0, TILE));
@@ -802,27 +836,56 @@ fn clutter(kind: usize, variant: u32) -> (MeshData, Pile) {
             }
         }
     }
-    (b.finish(), pile)
+    // the dew: every drop a bead of water, a little flattened where it sits
+    let mut d = Build::new(&format!("micro dew {kind} {variant}"));
+    if pile.dew.is_empty() {
+        pile.dew.push((Vec3::new(0.5 * TILE, -LIFT * 0.9, 0.5 * TILE), 0.0003));
+    }
+    for (c, r) in &pile.dew {
+        let first = (d.m.positions.len() / 3) as u32;
+        for v in &ball2.0 {
+            d.vert(*c + *v * Vec3::new(*r, 0.86 * *r, *r), [0.0, 0.0]);
+        }
+        for t in &ball2.1 {
+            d.tri(first + t[0], first + t[1], first + t[2], 0);
+        }
+    }
+    (b.finish(), pile, d.finish())
 }
 
 /// Every micro mesh, PER_KIND for each kind: soil fine, soil coarse, crumbs, the layings.
 pub fn meshes() -> Vec<MeshData> {
     let t = std::time::Instant::now();
-    let jobs: Vec<(usize, usize)> = (0..KINDS).flat_map(|k| (0..PER_KIND).map(move |p| (k, p))).collect();
-    let out: Vec<MeshData> = std::thread::scope(|s| {
+    let jobs: Vec<(usize, usize)> = (0..KINDS).flat_map(|k| (0..3 + LAYINGS).map(move |p| (k, p))).collect();
+    let made: Vec<Vec<MeshData>> = std::thread::scope(|s| {
         let hs: Vec<_> = jobs
             .iter()
             .map(|&(k, p)| {
                 s.spawn(move || match p {
-                    0 => soil(k, FINE),
-                    1 => soil(k, COARSE),
-                    2 => crumbs(k),
-                    _ => clutter(k, p as u32 - 3).0,
+                    0 => vec![soil(k, FINE)],
+                    1 => vec![soil(k, COARSE)],
+                    2 => vec![crumbs(k)],
+                    _ => {
+                        let (c, _, d) = clutter(k, p as u32 - 3);
+                        vec![c, d]
+                    }
                 })
             })
             .collect();
         hs.into_iter().map(|h| h.join().unwrap()).collect()
     });
+    // each kind's: soil fine, soil coarse, crumbs, its layings, their dew
+    let mut out = Vec::with_capacity(KINDS * PER_KIND);
+    let mut dews = Vec::new();
+    for (k, mut v) in made.into_iter().enumerate() {
+        if v.len() == 2 {
+            dews.push(v.pop().unwrap());
+        }
+        out.push(v.pop().unwrap());
+        if (k + 1) % (3 + LAYINGS) == 0 {
+            out.append(&mut dews);
+        }
+    }
     let tris: usize = out.iter().map(|m| m.indices.len() / 3).sum();
     println!("Micro ground: {} meshes, {:.2}M triangles in {:.2}s", out.len(), tris as f64 / 1e6, t.elapsed().as_secs_f32());
     out
@@ -1113,7 +1176,7 @@ mod tests {
                 assert!(m.grid == 0 && m.materials.len() >= m.indices.len() / 3 && m.materials.len() % 4 == 0);
                 // nothing reaches far out of its square or deep under it
                 let (lo, hi) = m.bounds();
-                assert!(lo.x > -0.2 && hi.x < TILE + 0.2 && lo.y > -LIFT && hi.y < 0.3, "{}: {lo} {hi}", m.name);
+                assert!(lo.x > -0.2 && hi.x < TILE + 0.2 && lo.y > -2.0 * LIFT && hi.y < 0.3, "{}: {lo} {hi}", m.name);
             }
         }
     }

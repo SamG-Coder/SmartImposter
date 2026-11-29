@@ -48,6 +48,8 @@ pub struct RtProps {
 }
 
 pub struct Swapchain {
+    /// blue first in memory (B8G8R8A8), not red
+    pub bgra: bool,
     pub raw: vk::SwapchainKHR,
     pub images: Vec<vk::Image>,
     pub extent: vk::Extent2D,
@@ -650,7 +652,7 @@ impl Gpu {
             for _ in &images {
                 done.push(self.device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?);
             }
-            Ok(Swapchain { raw, images, extent, done })
+            Ok(Swapchain { bgra: fmt.format == vk::Format::B8G8R8A8_UNORM, raw, images, extent, done })
         }
     }
 

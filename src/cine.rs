@@ -101,11 +101,16 @@ pub struct Actor {
     watch: Vec<(usize, f64, f64)>,
     /// wing cycles flown by each 1/240 s of its path, and how hard it is flapping (0 gliding)
     beats: Vec<(f64, f32)>,
+    /// its keys as the path's curves take them (`prepare`): seconds, east, north, heights (a
+    /// sitting key's as the ground has it there)
+    curve: [Vec<f64>; 4],
 }
 
 #[derive(Clone, Copy, Debug)]
 enum Mode {
     Eye(usize),
+    /// behind and above an actor, looking at it: (actor, metres back along its course, metres up)
+    Chase(usize, [f64; 2]),
     /// east, north, height over the ground, heading, pitch (degrees)
     Free([f64; 5]),
 }
@@ -134,6 +139,8 @@ pub struct View {
     pub light: f32,
     /// whose eye the camera is in (its head is not drawn for it)
     pub eye_of: Option<usize>,
+    /// the camera is leaving that eye: none of the animal is drawn for it until it is well away
+    pub leaving: bool,
 }
 
 /// An actor in a frame.
@@ -155,6 +162,8 @@ pub struct Cine {
     pub date: String,
     pub hour: f64,
     pub cover: Option<f32>,
+    /// the morning's dew lies on the ground (globe/micro.rs)
+    pub dew: bool,
     pub end: f64,
     pub stages: Vec<(String, f64)>,
     pub actors: Vec<Actor>,
@@ -226,6 +235,7 @@ impl Cine {
             date: "2026-06-21".into(),
             hour: 12.0,
             cover: None,
+            dew: false,
             end: 0.0,
             stages: Vec::new(),
             actors: Vec::new(),
@@ -260,10 +270,11 @@ impl Cine {
                     }
                 }
                 "end" => c.end = num(1)?,
+                "dew" => c.dew = w.get(1) != Some(&"off"),
                 "stage" => c.stages.push((w.get(1).with_context(err)?.to_string(), num(2)?)),
                 "actor" => {
                     let kind = Kind::named(w.get(2).with_context(err)?).with_context(err)?;
-                    c.actors.push(Actor { name: w.get(1).with_context(err)?.to_string(), kind, keys: Vec::new(), catch: None, watch: Vec::new(), beats: Vec::new() });
+                    c.actors.push(Actor { name: w.get(1).with_context(err)?.to_string(), kind, keys: Vec::new(), catch: None, watch: Vec::new(), beats: Vec::new(), curve: Default::default() });
                 }
                 "key" => {
                     let h = if w.get(4) == Some(&"ground") { None } else { Some(num(4)?) };
@@ -295,7 +306,8 @@ impl Cine {
                     let (mode, rest) = match *w.get(2).with_context(err)? {
                         "eye" => (Mode::Eye(actor(&c, w.get(3).with_context(err)?)?), 4),
                         "free" => (Mode::Free([num(3)?, num(4)?, num(5)?, 0.0, 0.0]), 6),
-                        _ => bail!("{}: cam <t> eye <actor> | free <east> <north> <height>", err()),
+                        "chase" => (Mode::Chase(actor(&c, w.get(3).with_context(err)?)?, [num(4)?, num(5)?]), 6),
+                        _ => bail!("{}: cam <t> eye <actor> | chase <actor> <back> <up> | free <east> <north> <height>", err()),
                     };
                     let mut key = CamKey { t, mode, optic: Optic::CAMERA, blend: 0.0, dark: 0.0 };
                     for (k, v) in opts(&w[rest..]) {
@@ -340,6 +352,11 @@ impl Cine {
         self.stages.iter().find(|s| s.0 == name).map(|s| s.1)
     }
 
+    /// Is `actor` carried by `by` at second `t`?
+    pub fn carried(&self, actor: usize, by: usize, t: f64) -> bool {
+        self.actors[by].catch.is_some_and(|(prey, tc)| prey == actor && t >= tc)
+    }
+
     /// Which stage second `t` is in.
     pub fn stage_at(&self, t: f64) -> usize {
         self.stages.iter().rposition(|s| s.1 <= t).unwrap_or(0)
@@ -363,6 +380,11 @@ impl Cine {
     /// Wing beats and the like need the paths: call once the terrain is there.
     pub fn prepare(&mut self, terrain: &Terrain) {
         for i in 0..self.actors.len() {
+            let a = &self.actors[i];
+            let hs = a.keys.iter().map(|k| k.h.unwrap_or_else(|| self.place(terrain, k.e, k.n, None).length() - base(terrain, self.dir(k.e, k.n)) + animals::stance(a.kind))).collect();
+            self.actors[i].curve = [a.keys.iter().map(|k| k.t).collect(), a.keys.iter().map(|k| k.e).collect(), a.keys.iter().map(|k| k.n).collect(), hs];
+        }
+        for i in 0..self.actors.len() {
             let (t0, t1) = (self.actors[i].keys[0].t, self.end);
             let mut beats = Vec::with_capacity(((t1 - t0) * 240.0) as usize + 2);
             let (mut cycles, mut state) = (0.0f64, animals::Flap::default());
@@ -381,9 +403,8 @@ impl Cine {
     /// Where an actor's path has it at `t` (on its own: not what catches or carries it).
     fn on_path(&self, terrain: &Terrain, i: usize, t: f64) -> (DVec3, f64) {
         let a = &self.actors[i];
-        let ts: Vec<f64> = a.keys.iter().map(|k| k.t).collect();
-        let col = |f: &dyn Fn(&Key) -> f64| a.keys.iter().map(f).collect::<Vec<f64>>();
-        let (e, n) = (spline(&ts, &col(&|k| k.e), t), spline(&ts, &col(&|k| k.n), t));
+        let ts = &a.curve[0];
+        let (e, n) = (spline(ts, &a.curve[1], t), spline(ts, &a.curve[2], t));
         // (how much of it is sitting: 1 between two sitting keys, easing off towards a flying one)
         let k = ts.partition_point(|&x| x <= t).clamp(1, ts.len().max(2) - 1) - 1;
         let (k0, k1) = (a.keys[k], a.keys[(k + 1).min(a.keys.len() - 1)]);
@@ -397,10 +418,7 @@ impl Cine {
         let d = self.dir(e, n);
         let ground = globe::micro::footing(terrain, d * R_EARTH);
         let b = base(terrain, d);
-        // heights: the keys' own, a sitting key's as the ground has it there
-        let hs = col(&|k| k.h.unwrap_or(f64::NAN));
-        let hs: Vec<f64> = a.keys.iter().zip(&hs).map(|(k, h)| if h.is_nan() { self.place(terrain, k.e, k.n, None).length() - base(terrain, self.dir(k.e, k.n)) + animals::stance(a.kind) } else { *h }).collect();
-        let h = spline(&ts, &hs, t).max(ground - b + animals::stance(a.kind) * 0.6);
+        let h = spline(ts, &a.curve[3], t).max(ground - b + animals::stance(a.kind) * 0.6);
         (d * (b + h), sit)
     }
 
@@ -430,7 +448,7 @@ impl Cine {
         let h = 1.0 / 120.0;
         let p = |t: f64| self.on_path(terrain, i, t).0;
         let (p0, p1, p2) = (p(t - h), p(t), p(t + h));
-        let m = animals::Motion { kind: self.actors[i].kind, t, pos: p1, vel: (p2 - p0) / (2.0 * h), acc: (p2 - 2.0 * p1 + p0) / (h * h), sit: 0.0, yaw: 0.0, cycles: 0.0, power: 0.0, strike: 1.0, held: 0.0, look: None };
+        let m = animals::Motion { kind: self.actors[i].kind, t, pos: p1, vel: (p2 - p0) / (2.0 * h), acc: (p2 - 2.0 * p1 + p0) / (h * h), sit: 0.0, yaw: 0.0, cycles: 0.0, power: 0.0, strike: 1.0, held: 0.0, look: None, turn: None };
         animals::pose(&m).grip
     }
 
@@ -440,8 +458,7 @@ impl Cine {
         let h = 1.0 / 120.0;
         let (p0, p1, p2) = (self.pos(terrain, i, t - h), self.pos(terrain, i, t), self.pos(terrain, i, t + h));
         let (_, sit) = self.on_path(terrain, i, t);
-        let ts: Vec<f64> = a.keys.iter().map(|k| k.t).collect();
-        let k = ts.partition_point(|&x| x <= t).max(1) - 1;
+        let k = a.curve[0].partition_point(|&x| x <= t).max(1) - 1;
         let yaw = a.keys[..=k].iter().rev().find_map(|k| k.yaw).unwrap_or(0.0);
         // (how near the strike: a bill opens, feet come forward, over the last half second)
         // (a falcon keeps its feet under it afterwards: it carries what it caught in them)
@@ -449,7 +466,16 @@ impl Cine {
         let strike = a.catch.map(|(_, tc)| if t < tc { smooth(1.0 - (tc - t) / 0.5) } else { after + (1.0 - after) * smooth(1.0 - (t - tc) / 0.4) }).unwrap_or(0.0);
         let held = self.actors.iter().any(|b| b.catch.is_some_and(|(prey, tc)| prey == i && t >= tc)) as u32 as f64;
         let look = a.watch.iter().find(|w| t >= w.1 - 0.4 && t <= w.2 + 0.4).map(|w| (self.on_path(terrain, w.0, t).0, smooth((t - w.1 + 0.4) / 0.4) * smooth((w.2 + 0.4 - t) / 0.4)));
-        animals::Motion { kind: a.kind, t, pos: p1, vel: (p2 - p0) / (2.0 * h), acc: (p2 - 2.0 * p1 + p0) / (h * h), sit, yaw, cycles, power, strike, held, look }
+        // a fly turns in saccades: the headings its course has at the turn's start and end
+        let turn = (a.kind == Kind::Fly && sit < 0.5 && held < 0.5).then(|| {
+            let (ta, tb, s) = animals::saccade(t);
+            let head = |t: f64| {
+                let p = self.pos(terrain, i, t);
+                animals::course(p, self.pos(terrain, i, t + h) - self.pos(terrain, i, t - h)).0
+            };
+            (head(ta), head(tb), s)
+        });
+        animals::Motion { kind: a.kind, t, pos: p1, vel: (p2 - p0) / (2.0 * h), acc: (p2 - 2.0 * p1 + p0) / (h * h), sit, yaw, cycles, power, strike, held, look, turn }
     }
 
     pub fn pose(&self, terrain: &Terrain, i: usize, t: f64) -> animals::Pose {
@@ -475,21 +501,45 @@ impl Cine {
                 let turn = DQuat::from_rotation_y(-g[0].to_radians()) * DQuat::from_rotation_x(g[1].to_radians());
                 (p.eye, p.head * turn, Some(i))
             }
-            Mode::Free(a) => {
-                // along the run of free keys it is part of
-                let b = match self.cams.get(k + 1) {
-                    Some(CamKey { mode: Mode::Free(b), t: tb, .. }) if t > self.cams[k].t => Some((*b, *tb)),
+            Mode::Chase(i, here) => {
+                // behind an actor on its course and above it, looking at it; the distances
+                // eased along a run of such keys
+                let next = match self.cams.get(k + 1).map(|c| (c.t, c.mode)) {
+                    Some((tb, Mode::Chase(j, there))) if j == i => Some((tb, there)),
                     _ => None,
                 };
-                let (p, s) = match b {
-                    Some((b, tb)) => (b, smooth((t - self.cams[k].t) / (tb - self.cams[k].t))),
-                    None => (a, 0.0),
+                let d = match next {
+                    Some((tb, there)) => {
+                        let s = smooth((t - self.cams[k].t) / (tb - self.cams[k].t));
+                        [here[0] + (there[0] - here[0]) * s, here[1] + (there[1] - here[1]) * s]
+                    }
+                    None => here,
                 };
-                let l = |j: usize| a[j] + (p[j] - a[j]) * s;
+                let p = self.pos(terrain, i, t);
+                let h = 0.25;
+                let (heading, _) = animals::course(p, self.pos(terrain, i, t + h) - self.pos(terrain, i, t - h));
+                let rot = DMat3::from_quat(attitude(p, heading, 0.0, 0.0));
+                let pos = p + rot.z_axis * d[0] + rot.y_axis * d[1];
+                let (hd, pt) = animals::course(pos, p - pos);
+                (pos, attitude(pos, hd, pt.clamp(-89.0, 89.0), 0.0), None)
+            }
+            Mode::Free(_) => {
+                // a smooth curve through the run of free keys it is part of
+                let free = |j: usize| matches!(self.cams.get(j).map(|c| c.mode), Some(Mode::Free(_)));
+                let (mut a, mut b) = (k, k);
+                while a > 0 && free(a - 1) {
+                    a -= 1;
+                }
+                while free(b + 1) {
+                    b += 1;
+                }
+                let run: Vec<(f64, [f64; 5])> = self.cams[a..=b].iter().map(|c| (c.t, if let Mode::Free(p) = c.mode { p } else { [0.0; 5] })).collect();
+                let ts: Vec<f64> = run.iter().map(|r| r.0).collect();
+                let l = |j: usize| spline(&ts, &run.iter().map(|r| r.1[j]).collect::<Vec<_>>(), t);
                 // (heights from the ground to orbit: even steps of their logarithm)
-                let h = ((a[2] + 30.0).ln() + ((p[2] + 30.0).ln() - (a[2] + 30.0).ln()) * s).exp() - 30.0;
+                let h = spline(&ts, &run.iter().map(|r| (r.1[2] + 30.0).ln()).collect::<Vec<_>>(), t).exp() - 30.0;
                 let pos = self.place(terrain, l(0), l(1), Some(h));
-                (pos, attitude(pos, l(3), l(4), 0.0), None)
+                (pos, attitude(pos, l(3), l(4).clamp(-89.95, 89.95), 0.0), None)
             }
         }
     }
@@ -500,10 +550,11 @@ impl Cine {
         let key = self.cams[k];
         let (mut pos, mut rot, mut eye_of) = self.mode_view(terrain, k, t);
         let (mut optic, mut light) = (key.optic, 1.0f32);
+        let mut leaving = false;
         // (a free key's optics change along its run as its place does)
         if let (Mode::Free(_), Some(next)) = (key.mode, self.cams.get(k + 1)) {
             if matches!(next.mode, Mode::Free(_)) {
-                optic = Optic::mix(key.optic, next.optic, smooth((t - key.t) / (next.t - key.t)) as f32);
+                optic = Optic::mix(key.optic, next.optic, ((t - key.t) / (next.t - key.t)).clamp(0.0, 1.0) as f32);
             }
         }
         if k > 0 && key.blend > 0.0 && t < key.t + key.blend {
@@ -512,7 +563,11 @@ impl Cine {
             pos = p0.lerp(pos, s);
             rot = r0.slerp(rot, s);
             optic = Optic::mix(self.cams[k - 1].optic, optic, s as f32);
-            if s < 0.5 {
+            if eye_of.is_none() {
+                // (out of an eye into a camera of its own: the animal is not shown from outside)
+                eye_of = e0;
+                leaving = true;
+            } else if s < 0.5 {
                 eye_of = e0;
             }
             if key.dark > 0.0 {
@@ -531,9 +586,12 @@ impl Cine {
             lens: track(&self.lens, t, 0.0) as f32,
             light,
             eye_of,
+            leaving,
         };
         let cast = (0..self.actors.len())
             .filter(|&i| t >= self.actors[i].keys[0].t - 1e-9)
+            // (what a swallow catches it swallows: gone a third of a second on)
+            .filter(|&i| !self.actors.iter().any(|a| a.kind == Kind::Swallow && a.catch.is_some_and(|(prey, tc)| prey == i && t > tc + 0.35)))
             .map(|i| Cast { actor: i, kind: self.actors[i].kind, pose: self.pose(terrain, i, t) })
             .collect();
         Frame { view, cast, stage: self.stage_at(t) }

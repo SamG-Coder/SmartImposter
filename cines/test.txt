@@ -3,6 +3,7 @@ cine Cast test
 site -37.02014 145.88319
 clock 2026-10-18 8.2 cover=0.2
 end 60
+dew on
 stage fly 0
 stage swallow 30
 stage hobby 55

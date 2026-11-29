@@ -113,6 +113,9 @@ pub struct Motion {
     pub held: f64,
     /// what its head turns to, and how far (0..1)
     pub look: Option<(DVec3, f64)>,
+    /// a fly's saccade in progress (`saccade`): the heading it turns from, the one it turns
+    /// to, and how far through the turn it is (0..1)
+    pub turn: Option<(f64, f64, f64)>,
 }
 
 /// An actor placed: its body and head (axes x right, y up, z back, in Earth axes), its eye and
@@ -797,7 +800,7 @@ fn enu(pos: DVec3) -> (DVec3, DVec3, DVec3) {
 }
 
 /// A place's heading (degrees east of north) and climb angle of a velocity.
-fn course(pos: DVec3, vel: DVec3) -> (f64, f64) {
+pub fn course(pos: DVec3, vel: DVec3) -> (f64, f64) {
     let (e, n, u) = enu(pos);
     let (ve, vn, vu) = (vel.dot(e), vel.dot(n), vel.dot(u));
     (ve.atan2(vn).to_degrees(), vu.atan2((ve * ve + vn * vn).sqrt()).to_degrees())
@@ -824,7 +827,29 @@ pub fn pose(m: &Motion) -> Pose {
     let right_h = fwd_h.cross(up);
     let bank = (m.acc.dot(right_h)).atan2(9.81 + m.acc.dot(up).max(-6.0)).to_degrees().clamp(-80.0, 80.0) * fly * (1.0 - m.held);
     match m.kind {
-        Kind::Fly => pose_fly(m, heading, climb, bank, speed),
+        Kind::Fly => {
+            // A fly does not turn smoothly: it holds a heading, then turns to the next in three
+            // hundredths of a second, rolling into the turn; its head turns later and faster
+            // than its body, so its eyes look steadily one way and then steadily another.
+            let (mut body_h, mut head_h, mut roll) = (heading, heading, bank * 0.7);
+            if let Some((ha, hb, s)) = m.turn {
+                let d = (hb - ha + 540.0).rem_euclid(360.0) - 180.0;
+                let ease = |x: f64| {
+                    let x = x.clamp(0.0, 1.0);
+                    x * x * (3.0 - 2.0 * x)
+                };
+                body_h = ha + d * ease(s);
+                head_h = ha + d * ease((s - 0.3) / 0.5);
+                roll += (d * 0.5).clamp(-40.0, 40.0) * (std::f64::consts::PI * s).sin();
+            } else if m.sit > 0.5 {
+                // sitting, it looks about: its head to a new side every half second or so
+                let slot = (m.t / 0.55).floor();
+                let side = |k: f64| (hash01(k as i64 as u32 ^ 0x77) as f64 - 0.5) * 70.0;
+                let s = ((m.t - slot * 0.55) / 0.04).clamp(0.0, 1.0);
+                head_h = heading + side(slot - 1.0) + (side(slot) - side(slot - 1.0)) * s;
+            }
+            pose_fly(m, body_h, head_h, climb, roll, speed)
+        }
         _ => pose_bird(Bird::of(m.kind), m, heading, climb, bank, speed, up),
     }
 }
@@ -886,7 +911,7 @@ fn pose_bird(sp: &Bird, m: &Motion, heading: f64, climb: f64, bank: f64, speed: 
     let parts = vec![
         (0, Affine3A::IDENTITY, 0, 1.0),
         (1, head_at, PART_HEAD, 1.0),
-        (2, lower, 0, 1.0),
+        (2, lower, PART_HEAD, 1.0),
         (3, arm, 0, 1.0),
         (4, mirrored(arm), 0, 1.0),
         (5, forearm, 0, 1.0),
@@ -905,14 +930,14 @@ fn pose_bird(sp: &Bird, m: &Motion, heading: f64, climb: f64, bank: f64, speed: 
     Pose { pos: m.pos, body, head, eye: head_pt(sp.eye()), grip, parts }
 }
 
-fn pose_fly(m: &Motion, heading: f64, climb: f64, bank: f64, speed: f64) -> Pose {
+fn pose_fly(m: &Motion, heading: f64, head_heading: f64, climb: f64, roll: f64, speed: f64) -> Pose {
     let fly = (1.0 - m.sit) as f32;
     let held = m.held as f32;
     // in the air the body hangs nose up, less the faster it flies
     let pitch = fly as f64 * (38.0 - 26.0 * (speed / 2.0).min(1.0) + 0.3 * climb) * (1.0 - m.held);
-    let body = crate::cine::attitude(m.pos, heading, pitch, bank * 0.7);
+    let body = crate::cine::attitude(m.pos, heading, pitch, roll);
     // the head: level against the body's roll, level against most of its pitch
-    let head = crate::cine::attitude(m.pos, heading, pitch * 0.25, 0.0);
+    let head = crate::cine::attitude(m.pos, head_heading, pitch * 0.25, 0.0);
     let rel_head = (body.inverse() * head).as_quat();
     let head_at = Affine3A::from_rotation_translation(rel_head, FLY_NECK * MM);
     let mut parts = vec![(0, Affine3A::IDENTITY, 0, 1.0), (1, head_at, PART_HEAD, 1.0)];
@@ -924,8 +949,9 @@ fn pose_fly(m: &Motion, heading: f64, climb: f64, bank: f64, speed: f64) -> Pose
     for pair in 0..3 {
         let stand_f = [Vec3::new(0.72, 0.18, -0.67), Vec3::new(0.98, 0.22, 0.05), Vec3::new(0.7, 0.16, 0.7)][pair];
         let stand_t = [Vec3::new(0.38, -0.9, -0.2), Vec3::new(0.42, -0.9, 0.02), Vec3::new(0.36, -0.9, 0.24)][pair];
-        let air_f = [Vec3::new(0.5, -0.1, -0.86), Vec3::new(0.75, -0.6, 0.3), Vec3::new(0.4, -0.35, 0.85)][pair];
-        let air_t = [Vec3::new(0.15, -0.55, 0.82), Vec3::new(0.2, -0.3, 0.93), Vec3::new(0.15, -0.35, 0.92)][pair];
+        // (in the air the front pair is folded under the head, clear of the eyes)
+        let air_f = [Vec3::new(0.3, -0.8, -0.5), Vec3::new(0.75, -0.6, 0.3), Vec3::new(0.4, -0.35, 0.85)][pair];
+        let air_t = [Vec3::new(0.05, -0.25, 0.97), Vec3::new(0.2, -0.3, 0.93), Vec3::new(0.15, -0.35, 0.92)][pair];
         let (mut f, mut t) = (stand_f.lerp(air_f, fly.max(held)).normalize(), stand_t.lerp(air_t, fly.max(held)).normalize());
         if pair == 0 && groom > 0.0 {
             f = f.lerp(Vec3::new(0.28, -0.25, -0.93), groom).normalize();
@@ -995,7 +1021,7 @@ mod tests {
     #[test]
     fn wingspans_are_the_species() {
         for (sp, lo, hi) in [(&SWALLOW, 0.27, 0.32), (&HOBBY, 0.66, 0.87)] {
-            let m = Motion { kind: sp.kind, t: 0.0, pos: DVec3::new(6.4e6, 0.0, 0.0), vel: DVec3::new(0.0, 0.0, 10.0), acc: DVec3::ZERO, sit: 0.0, yaw: 0.0, cycles: 0.25, power: 1.0, strike: 0.0, held: 0.0, look: None };
+            let m = Motion { kind: sp.kind, t: 0.0, pos: DVec3::new(6.4e6, 0.0, 0.0), vel: DVec3::new(0.0, 0.0, 10.0), acc: DVec3::ZERO, sit: 0.0, yaw: 0.0, cycles: 0.25, power: 1.0, strike: 0.0, held: 0.0, look: None, turn: None };
             let p = pose(&m);
             // the wing tip: the outermost primary's end, in the middle of the downstroke
             let hand = p.parts[7].1;
@@ -1012,7 +1038,7 @@ mod tests {
     fn a_turn_banks_into_it() {
         let pos = DVec3::new(6.4e6, 0.0, 0.0);
         // flying north (+z here), accelerating east (+y): a right turn
-        let m = Motion { kind: Kind::Swallow, t: 0.0, pos, vel: DVec3::new(0.0, 0.0, 10.0), acc: DVec3::new(0.0, 9.81, 0.0), sit: 0.0, yaw: 0.0, cycles: 0.0, power: 0.0, strike: 0.0, held: 0.0, look: None };
+        let m = Motion { kind: Kind::Swallow, t: 0.0, pos, vel: DVec3::new(0.0, 0.0, 10.0), acc: DVec3::new(0.0, 9.81, 0.0), sit: 0.0, yaw: 0.0, cycles: 0.0, power: 0.0, strike: 0.0, held: 0.0, look: None, turn: None };
         let b = DMat3::from_quat(pose(&m).body);
         // the right wing (the body's x) points down of level
         assert!(b.x_axis.dot(pos.normalize()) < -0.5, "{}", b.x_axis.dot(pos.normalize()));

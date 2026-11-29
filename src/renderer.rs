@@ -170,6 +170,63 @@ struct MeshInfoGpu {
     flags: u32, // MESH_ALPHA_TESTED; >> 8: a grid mesh's vertices per side
 }
 
+/// The debug overlay's panel (pixels across).
+const HUD_W: u32 = 760;
+
+/// A letter of the debug overlay: seven rows of five dots (capitals, digits, some marks).
+fn hud_glyph(c: char) -> [u8; 7] {
+    match c.to_ascii_uppercase() {
+        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        '2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
+        '3' => [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E],
+        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+        'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
+        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
+        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        'J' => [0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C],
+        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
+        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
+        'N' => [0x11, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11],
+        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
+        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
+        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
+        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0A],
+        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
+        'Y' => [0x11, 0x11, 0x11, 0x0A, 0x04, 0x04, 0x04],
+        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
+        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
+        ',' => [0x00, 0x00, 0x00, 0x00, 0x0C, 0x04, 0x08],
+        ':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
+        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
+        '%' => [0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03],
+        '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
+        '(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
+        ')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
+        '=' => [0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00],
+        '\'' => [0x04, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00],
+        _ => [0; 7],
+    }
+}
+
 /// Mesh flag: the leaf texture's alpha is an opacity mask (alpha-tested in tri.rahit).
 const MESH_ALPHA_TESTED: u32 = 1;
 /// Mesh flag: the lawn tile's blades (tri.rchit colours them itself).
@@ -177,6 +234,8 @@ const MESH_LAWN_BLADE: u32 = 2;
 /// Mesh flag: the ground at an ant's scale (globe/micro.rs; tri.rchit colours it itself, the
 /// mesh's texture set is its kind of ground).
 const MESH_MICRO: u32 = 4;
+/// Mesh flag: drops of water (the micro ground's dew): main.rgen refracts and reflects them.
+const MESH_DROP: u32 = 16;
 /// Mesh flag: a part of an animal (animals.rs; tri.rchit colours it itself, the mesh's texture
 /// set is the kind of animal).
 const MESH_ANIMAL: u32 = 8;
@@ -533,6 +592,10 @@ pub struct Renderer {
     pub sharpness: f32,
     /// output brightness for fades (0 black .. 1), applied in the resolve after DLSS / TAA
     pub fade: f32,
+    /// The debug overlay: lines of text drawn in a panel over the picture's corner (None: no
+    /// overlay). Drawn onto the window alone: a captured frame (`--shot`) does not have it.
+    pub hud: Option<Vec<String>>,
+    hud_buf: Buffer,
     set_layout: vk::DescriptorSetLayout,
     pipe_layout: vk::PipelineLayout,
     main_set: vk::DescriptorSet,
@@ -942,7 +1005,13 @@ impl Renderer {
                     } else {
                         catalog.mesh_species.get(i).copied().unwrap_or(0)
                     },
-                    flags: alpha | if Some(i) == lawn_mesh { MESH_LAWN_BLADE } else { 0 } | if i >= animal_first { MESH_ANIMAL } else if i >= micro_first { MESH_MICRO } else { 0 } | grid << 8,
+                    flags: alpha | if Some(i) == lawn_mesh { MESH_LAWN_BLADE } else { 0 } | if i >= animal_first {
+                        MESH_ANIMAL
+                    } else if i >= micro_first {
+                        MESH_MICRO | if (i - micro_first) % crate::globe::micro::PER_KIND >= 3 + crate::globe::micro::LAYINGS { MESH_DROP } else { 0 }
+                    } else {
+                        0
+                    } | grid << 8,
                 }
             })
             .collect();
@@ -1472,6 +1541,8 @@ impl Renderer {
             sharpen_set,
             sharpness: 0.5,
             fade: 1.0,
+            hud: None,
+            hud_buf: Buffer::none(),
             set_layout,
             pipe_layout,
             main_set: sets[0],
@@ -3110,6 +3181,12 @@ impl Renderer {
                             } else {
                                 put(mesh);
                             }
+                            // its dew: seen by the eye's rays alone (mask 32), a drop casts no shadow
+                            if micro::dew() && d < micro::DEW_REACH {
+                                let mesh = mesh + micro::LAYINGS;
+                                insts.push(accel::make_instance(&at, mesh as u32 | (t.hash & 0x1FFF) << 11, 32, 0, opaque, blas[mesh].addr));
+                                inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0 });
+                            }
                             laid += 1;
                         })
                     });
@@ -3406,6 +3483,49 @@ impl Renderer {
                 }],
                 vk::Filter::NEAREST,
             );
+            if let Some(lines) = self.hud.take() {
+                // The debug overlay: its panel drawn here (a 5 x 7 dot letter at twice its size)
+                // and copied onto the window's picture.
+                let (pw, ph) = (HUD_W.min(w), (14 + 18 * lines.len() as u32).min(h));
+                if self.hud_buf.raw == vk::Buffer::null() {
+                    self.hud_buf = self.gpu.create_buffer((HUD_W * 400 * 4) as u64, vk::BufferUsageFlags::TRANSFER_SRC, gpu_allocator::MemoryLocation::CpuToGpu, "hud")?;
+                }
+                let bgra = self.swap.bgra;
+                let px = &mut self.hud_buf.mapped()[..(pw * ph.min(400) * 4) as usize];
+                px.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&[12, 12, 12, 255]));
+                for (row, line) in lines.iter().enumerate() {
+                    for (col, ch) in line.chars().take(((pw - 12) / 12) as usize).enumerate() {
+                        let g = hud_glyph(ch);
+                        for (y, bits) in g.iter().enumerate() {
+                            for x in 0..5u32 {
+                                if bits >> (4 - x) & 1 == 1 {
+                                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                                        let (ox, oy) = (8 + col as u32 * 12 + x * 2 + dx, 8 + row as u32 * 18 + y as u32 * 2 + dy);
+                                        if ox < pw && oy < ph.min(400) {
+                                            let o = ((oy * pw + ox) * 4) as usize;
+                                            px[o..o + 4].copy_from_slice(if bgra { &[90, 230, 255, 255] } else { &[255, 230, 90, 255] });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                d.cmd_copy_buffer_to_image(
+                    cb,
+                    self.hud_buf.raw,
+                    swap_img,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &[vk::BufferImageCopy {
+                        buffer_offset: 0,
+                        buffer_row_length: pw,
+                        buffer_image_height: 0,
+                        image_subresource: layers,
+                        image_offset: vk::Offset3D { x: 16, y: 16, z: 0 },
+                        image_extent: vk::Extent3D { width: pw.min(w - 16), height: ph.min(400).min(h - 16), depth: 1 },
+                    }],
+                );
+            }
             if capture {
                 d.cmd_copy_image_to_buffer(
                     cb,

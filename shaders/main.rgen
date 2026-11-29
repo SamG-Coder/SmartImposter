@@ -228,7 +228,7 @@ vec3 forestClouds(vec3 col, vec3 from, vec3 dir, float t, int steps, float jitte
 float traceShadow(vec3 o, vec3 d, float tmax, uint mask) {
     vis = 0u;
     traceRayEXT(tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT,
-                mask, 0, 0, 1, o, 0.0, d, tmax, 1);
+                mask & 0xDFu, 0, 0, 1, o, 0.0, d, tmax, 1); // (not the dew: a drop casts no shadow)
     return float(vis);
 }
 
@@ -296,6 +296,32 @@ void main() {
     traceRayEXT(tlas, gl_RayFlagsNoneEXT, 0xEF, 0, 0, 0, org, 0.00002, dir, farRay(), 0);
 #endif
 
+    // Drops of water (the micro ground's dew): at a drop's surface the light is reflected or
+    // refracted (Fresnel's share of the rays the one, the rest the other: water, n = 1.333),
+    // and the ray goes on, through the drop and out, to whatever it then meets.
+    for (int bounce = 0; bounce < 8 && pl.t >= 0.0 && (pl.flags & FLAG_DROP) != 0u; ++bounce) {
+        vec3 q = org + dir * pl.t, nq = pl.n;
+        float ci = dot(-dir, nq);
+        bool into = ci > 0.0;
+        if (!into) {
+            nq = -nq;
+            ci = -ci;
+        }
+        float eta = into ? 1.0 / 1.333 : 1.333;
+        vec3 through = refract(dir, nq, eta);
+        float ct = sqrt(max(1.0 - eta * eta * (1.0 - ci * ci), 0.0));
+        float rs = (eta * ci - ct) / (eta * ci + ct), rp = (ci - eta * ct) / (ci + eta * ct);
+        float fresnel = through == vec3(0.0) ? 1.0 : 0.5 * (rs * rs + rp * rp);
+        dir = rnd(rng) < fresnel ? reflect(dir, nq) : through;
+        org = q + dir * 4e-6;
+        pl.t = -1.0;
+        pl.flags = 0u;
+        pl.sunVis = 1.0;
+        pl.shadowMask = 0xFFu;
+        pl.trans = vec3(0.0);
+        traceRayEXT(tlas, gl_RayFlagsNoneEXT, 0xEF, 0, 0, 0, org, 0.0, dir, farRay(), 0);
+    }
+    if (pl.t >= 0.0 && (pl.flags & FLAG_DROP) != 0u) pl.t = -1.0;
     if (pl.t >= 0.0 && (pl.flags & FLAG_MICRO) != 0u) {
         // The soil at an ant's scale (globe/micro.rs, tri.rchit): its colour is that of the
         // globe's ground under it, the scan the land shows from further off, on real relief.
@@ -311,7 +337,7 @@ void main() {
         pl.ao = ao0;
         pl.n = n0;
         pl.ng = ng0;
-        pl.flags = MAT_TERRAIN;
+        pl.flags = MAT_TERRAIN | FLAG_LITTER;
         pl.sunVis = 1.0;
         pl.shadowMask = 0xFFu;
         pl.trans = vec3(0.0);
@@ -487,6 +513,9 @@ void main() {
             }
             ao *= 1.0 - occ / float(g.iparams.w);
         }
+        // (among blades and litter the sky that is hidden is not all lost: leaves pass light and
+        // throw it about, which rays that stop at the first leaf do not see)
+        if ((pl.flags & FLAG_LITTER) != 0u) ao = mix(ao, 1.0, 0.3);
         bool glossy = (pl.flags & FLAG_GLOSSY) != 0u;
         // The hit is the bed under a water surface the ray crossed first (camera above it)?
         float wd = pl.wdepth;

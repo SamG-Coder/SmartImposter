@@ -379,6 +379,19 @@ void main() {
     float instDry = bake ? 0.0 : float((inst.flags >> 1) & 15u) / 15.0;
     uint instLook = bake ? 0u : (inst.flags >> 5) & 15u;
     // The ground at an ant's scale (globe/micro.rs, micro.glsl): coloured from what it is.
+    if ((m.flags & 16u) != 0u) {
+        // A drop of water (globe/micro.rs, dew): main.rgen refracts and reflects at it.
+        pl.albedo = vec3(0.02);
+        pl.t = gl_HitTEXT;
+        pl.n = n;
+        pl.ng = ng;
+        pl.flags = MAT_BARK | FLAG_DROP | FLAG_GLOSSY;
+        pl.ao = 1.0;
+        pl.sunVis = 1.0;
+        pl.shadowMask = 0xFFu;
+        pl.trans = vec3(0.0);
+        return;
+    }
     bool micro = (m.flags & 4u) != 0u;
     vec3 microK = vec3(1.0);
     if ((m.flags & 8u) != 0u) {
