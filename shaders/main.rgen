@@ -5,6 +5,7 @@
 #endif
 #include "rt.glsl"
 #include "atmosphere.glsl"
+#include "optics.glsl"
 
 layout(set = 0, binding = 0) uniform accelerationStructureEXT tlas;
 layout(set = 0, binding = 1, r32f) uniform writeonly image2D depthImg;
@@ -175,6 +176,12 @@ vec2 projectPx(vec4 x, vec4 pos, vec4 right, vec4 up, vec4 fwd, vec2 size) {
     vec3 v = x.w > 0.5 ? x.xyz - pos.xyz : x.xyz;
     float z = max(dot(v, fwd.xyz), 1e-4);
     vec2 ndc = vec2(dot(v, right.xyz) / (z * right.w), -dot(v, up.xyz) / (z * up.w));
+    if (g.optic.y > 0.0) {
+        // (through a bird's eye: where its retina's map has that direction, optics.glsl)
+        float aspect = right.w / up.w;
+        vec2 s = birdPlace(normalize(vec3(dot(v, right.xyz), dot(v, up.xyz), dot(v, fwd.xyz))), aspect, g.optic.z, g.optic.w);
+        ndc = mix(ndc, vec2(s.x / aspect, -s.y), g.optic.y);
+    }
     return (ndc * 0.5 + 0.5) * size;
 }
 
@@ -237,7 +244,30 @@ void main() {
     vec2 ndc = (vec2(px) + jitter) / vec2(size) * 2.0 - 1.0;
     vec3 dir = normalize(g.camFwd.xyz + g.camRight.xyz * (ndc.x * g.camRight.w) - g.camUp.xyz * (ndc.y * g.camUp.w));
     vec3 org = g.camPos.xyz;
-    if (g.micro.x > 0.0) {
+    // Whose eye it is (optics.glsl).
+    bool blind = false;
+    float aspect = g.camRight.w / g.camUp.w;
+    if (g.optic.x > 0.5) {
+        // A fly's compound eye: the ommatidium that looks this pixel's way, a ray drawn from
+        // its cone (a Gaussian about its axis), leaving from its lens on the eye's surface.
+        // (facet.comp then gives each ommatidium's cell the mean of its rays.)
+        vec3 axis;
+        vec2 cell, at;
+        float side, dphi;
+        blind = !flyFacet(flyDir(vec2(ndc.x * aspect, -ndc.y), aspect), axis, cell, at, side, dphi);
+        float u1 = max(rnd(rng), 1e-6), u2 = rnd(rng);
+        vec2 off = sqrt(-2.0 * log(u1)) * vec2(cos(6.2831853 * u2), sin(6.2831853 * u2)) * (flyCone(dphi) / 2.355);
+        vec3 t1 = normalize(cross(axis, abs(axis.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0))), t2 = cross(axis, t1);
+        vec3 dE = normalize(axis + t1 * off.x + t2 * off.y);
+        vec3 oE = vec3(side * FLY_EYE.x, FLY_EYE.y, FLY_EYE.z) + axis * FLY_EYE.x;
+        org += g.camRight.xyz * oE.x + g.camUp.xyz * oE.y + g.camFwd.xyz * oE.z;
+        dir = normalize(g.camRight.xyz * dE.x + g.camUp.xyz * dE.y + g.camFwd.xyz * dE.z);
+    } else if (g.optic.y > 0.0) {
+        // A bird's eye: the picture is its retina's map, fine at the gaze and coarse at the side.
+        vec3 dB = birdDir(vec2(ndc.x * aspect, -ndc.y), aspect, g.optic.z, g.optic.w);
+        dir = normalize(mix(dir, g.camRight.xyz * dB.x + g.camUp.xyz * dB.y + g.camFwd.xyz * dB.z, g.optic.y));
+    }
+    if (g.micro.x > 0.0 && g.optic.x < 0.5) {
         // A lens with an opening (--lens): the ray leaves from a point of it and passes
         // through where the pinhole's ray meets the plane in focus.
         vec3 focus = org + dir * (g.micro.y / max(dot(dir, g.camFwd.xyz), 1e-3));
@@ -258,11 +288,12 @@ void main() {
     // hit (ground, textured leaves, impostors, sky) before running the closest-hit / miss shader,
     // so neighbouring threads shade the same material. Same result as traceRayEXT.
     hitObjectNV hitObj;
-    hitObjectTraceRayNV(hitObj, tlas, gl_RayFlagsNoneEXT, 0xFF, 0, 0, 0, org, 0.00002, dir, farRay(), 0);
+    // (mask 0xEF: not the head the camera is inside, animals.rs)
+    hitObjectTraceRayNV(hitObj, tlas, gl_RayFlagsNoneEXT, 0xEF, 0, 0, 0, org, 0.00002, dir, farRay(), 0);
     reorderThreadNV(hitObj);
     hitObjectExecuteShaderNV(hitObj, 0);
 #else
-    traceRayEXT(tlas, gl_RayFlagsNoneEXT, 0xFF, 0, 0, 0, org, 0.00002, dir, farRay(), 0);
+    traceRayEXT(tlas, gl_RayFlagsNoneEXT, 0xEF, 0, 0, 0, org, 0.00002, dir, farRay(), 0);
 #endif
 
     if (pl.t >= 0.0 && (pl.flags & FLAG_MICRO) != 0u) {
@@ -307,7 +338,7 @@ void main() {
             pl.wdepth = 0.0;
             pl.wlevel = 0.0;
             pl.wfloor = 0.0;
-            traceRayEXT(tlas, gl_RayFlagsNoneEXT, 0xFB, 0, 0, 0, org, 0.02, dir, farRay(), 0);
+            traceRayEXT(tlas, gl_RayFlagsNoneEXT, 0xEB, 0, 0, 0, org, 0.02, dir, farRay(), 0);
         }
     }
     vec3 L = g.sunDir.xyz;
@@ -944,6 +975,7 @@ void main() {
     // This frame's sample and hit distance; taa.comp blends it into the history.
     // eye adaptation before the 16-bit targets (moonlit radiance would flush to zero in them)
     if (globe() && dbg == 0u) col *= g.sunTrue.w;
+    if (blind) col = vec3(0.0); // (behind a fly's head: neither eye looks there)
     imageStore(curImg, ivec2(px), vec4(col, 1.0));
     imageStore(depthImg, ivec2(px), vec4(pl.t < 0.0 ? 10.0 * farRay() : pl.t));
     if (g.lodParams.z > 0.5) {

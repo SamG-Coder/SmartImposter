@@ -1,0 +1,38 @@
+# a short test of the cast (cine.rs)
+cine Cast test
+site -37.02014 145.88319
+clock 2026-10-18 8.2 cover=0.2
+end 60
+stage fly 0
+stage swallow 30
+stage hobby 55
+
+actor fly fly
+key 0 0 0 ground yaw=30
+key 8 0 0 ground
+key 9 0.05 0.08 0.06
+key 14 0.6 1.0 0.25
+key 22 3 6 1.2
+key 30 5 14 1.6
+
+actor swallow swallow
+key 14 -60 -30 6
+key 22 -20 -5 2.5
+key 30 5 14 1.6
+key 40 40 60 3
+key 55 110 160 40
+key 60 130 200 60
+catch fly 30
+watch fly 26 30
+
+actor hobby hobby
+key 40 150 300 120
+key 50 130 220 70
+key 55 110 160 40
+key 60 80 100 60
+catch swallow 55
+watch swallow 50 55
+
+cam 0 eye fly optic=compound
+cam 30 eye swallow optic=swallow blend=0.5 dark=0.2
+cam 55 eye hobby optic=hobby blend=0.5 dark=0.2

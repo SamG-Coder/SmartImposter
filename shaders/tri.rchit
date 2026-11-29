@@ -56,6 +56,7 @@ float fbmN(vec2 p, int octaves) {
 }
 #include "snow.glsl"
 #include "micro.glsl"
+#include "animals.glsl"
 
 // Hex-tile stochastic texturing (Mikkelsen 2022, "Practical Real-Time Hex-Tiling"): the plane is
 // split into hexagons; each texture lookup blends 3 samples, one per surrounding hex vertex, each
@@ -380,7 +381,13 @@ void main() {
     // The ground at an ant's scale (globe/micro.rs, micro.glsl): coloured from what it is.
     bool micro = (m.flags & 4u) != 0u;
     vec3 microK = vec3(1.0);
-    if (micro) {
+    if ((m.flags & 8u) != 0u) {
+        // An animal of a cinematic (animals.rs, animals.glsl): coloured from what part it is.
+        Vec2Ref UVa = Vec2Ref(m.uv);
+        vec2 uva = UVa.v[tri.x] * b.x + UVa.v[tri.y] * b.y + UVa.v[tri.z] * b.z;
+        vec3 bump;
+        animalShade(m.texSet, mbyte >> 2, uva, p0 * b.x + p1 * b.y + p2 * b.z, dot(n, gl_WorldRayDirectionEXT) > 0.0, dot(n, gl_WorldRayDirectionEXT), gl_HitTEXT * abs(g.camFwd.w), albedo, trans, mat, extraFlags, bump);
+    } else if (micro) {
         Vec2Ref UVm = Vec2Ref(m.uv);
         vec2 uvm = UVm.v[tri.x] * b.x + UVm.v[tri.y] * b.y + UVm.v[tri.z] * b.z;
         vec3 bump;

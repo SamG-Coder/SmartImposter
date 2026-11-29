@@ -90,19 +90,19 @@ fn unit(h: u32) -> f32 {
     (h >> 8) as f32 / (1u32 << 24) as f32
 }
 
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 impl Rng {
-    fn u(&mut self) -> u64 {
+    pub(crate) fn u(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
     }
-    fn f(&mut self) -> f32 {
+    pub(crate) fn f(&mut self) -> f32 {
         (self.u() >> 40) as f32 / (1u64 << 24) as f32
     }
-    fn r(&mut self, a: f32, b: f32) -> f32 {
+    pub(crate) fn r(&mut self, a: f32, b: f32) -> f32 {
         a + (b - a) * self.f()
     }
 }
@@ -187,20 +187,20 @@ pub fn relief(kind: usize, x: f32, z: f32) -> f32 {
 
 // ---------------------------------------------------------------- meshes
 
-struct Build {
-    m: MeshData,
+pub(crate) struct Build {
+    pub(crate) m: MeshData,
 }
 impl Build {
-    fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         Build { m: MeshData { name: name.into(), positions: Vec::new(), normals: Vec::new(), uvs: Vec::new(), indices: Vec::new(), materials: Vec::new(), grid: 0 } }
     }
-    fn vert(&mut self, p: Vec3, uv: [f32; 2]) -> u32 {
+    pub(crate) fn vert(&mut self, p: Vec3, uv: [f32; 2]) -> u32 {
         self.m.positions.extend_from_slice(&p.to_array());
         self.m.normals.extend_from_slice(&[0.0; 3]);
         self.m.uvs.extend_from_slice(&uv);
         (self.m.positions.len() / 3 - 1) as u32
     }
-    fn tri(&mut self, a: u32, b: u32, c: u32, mat: u8) {
+    pub(crate) fn tri(&mut self, a: u32, b: u32, c: u32, mat: u8) {
         self.m.indices.extend_from_slice(&[a, b, c]);
         self.m.materials.push(mat);
     }
@@ -208,7 +208,7 @@ impl Build {
         Vec3::from_slice(&self.m.positions[i as usize * 3..i as usize * 3 + 3])
     }
     /// Smooth normals (every object has its own vertices), the material bytes padded to words.
-    fn finish(mut self) -> MeshData {
+    pub(crate) fn finish(mut self) -> MeshData {
         for t in self.m.indices.clone().chunks_exact(3) {
             let (a, b, c) = (self.pos(t[0]), self.pos(t[1]), self.pos(t[2]));
             let n = (b - a).cross(c - a);
@@ -261,7 +261,7 @@ fn soil(kind: usize, n: usize) -> MeshData {
 }
 
 /// A unit sphere of triangles: an icosahedron, each face split `level` times.
-fn sphere(level: u32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+pub(crate) fn sphere(level: u32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
     let t = (1.0 + 5f32.sqrt()) / 2.0;
     let mut v: Vec<Vec3> = [[-1.0, t, 0.0], [1.0, t, 0.0], [-1.0, -t, 0.0], [1.0, -t, 0.0], [0.0, -1.0, t], [0.0, 1.0, t], [0.0, -1.0, -t], [0.0, 1.0, -t], [t, 0.0, -1.0], [t, 0.0, 1.0], [-t, 0.0, -1.0], [-t, 0.0, 1.0]]
         .iter()
@@ -288,7 +288,7 @@ fn sphere(level: u32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
     (v, f)
 }
 
-fn noise3(p: Vec3, seed: u32) -> f32 {
+pub(crate) fn noise3(p: Vec3, seed: u32) -> f32 {
     let i = p.floor();
     let f = p - i;
     let s = f * f * (Vec3::splat(3.0) - 2.0 * f);
@@ -513,7 +513,7 @@ fn dead_leaf(b: &mut Build, rng: &mut Rng, pile: &mut Pile, age: f32, scale: f32
 
 /// A tube along a bent line: twigs, stems, needles. `sides` round.
 #[allow(clippy::too_many_arguments)]
-fn tube(b: &mut Build, line: &[Vec3], radius: impl Fn(f32) -> f32, sides: usize, rid: f32, mat: u8) {
+pub(crate) fn tube(b: &mut Build, line: &[Vec3], radius: impl Fn(f32) -> f32, sides: usize, rid: f32, mat: u8) {
     let first = (b.m.positions.len() / 3) as u32;
     let n = line.len();
     let mut side = Vec3::Y;
