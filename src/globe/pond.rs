@@ -124,6 +124,13 @@ impl Terrain {
             let (la, lo) = at(ya + dy, xa + dx);
             self.biome(la, lo) == super::biomes::DESERT
         });
+        // (and has water on the map at all: asked of a coarser picture of it first, a few
+        // hundred samples for the square and what lies round it. Looked through pixel by pixel
+        // wherever a tile asked, the squares of a whole desert held up every tile being made.)
+        let desert = desert && {
+            let (la, lo) = at(ya + REGION / 2, xa + REGION / 2);
+            self.cover.share(la, lo, (REGION + 2 * (RING + 2) + 32) as f64 * CELL_M as f64, 28, WATER) > 0.0
+        };
         if desert {
             let water = |y: i32, x: i32| {
                 let (la, lo) = at(y, x);

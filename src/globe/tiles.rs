@@ -192,7 +192,10 @@ fn water_field(id: TileId, terrain: &Terrain) -> (f32, Vec<f32>, Vec<u8>) {
             // lake in the heights, and was drawn as blue pools in the sand)
             // (a small desert lake has its own shore, a curve: pond.rs)
             let frac = terrain.cover.water_frac(lat, lon, cell_m);
-            if !coarse && frac.is_some_and(|f| f > 0.03) && terrain.pond(lat, lon).is_some_and(|p| p.1 < 30.0) {
+            // (asked only by tiles fine enough to show its shape: a far tile's cells find some
+            // water over half a country, and every one of them had the land round it looked
+            // through for lakes)
+            if cell_m <= 40.0 && frac.is_some_and(|f| f > 0.03) && terrain.pond(lat, lon).is_some_and(|p| p.1 < 30.0) {
                 mapped[b * m + a] = terrain.pond_shape(lat, lon) > 0.5;
                 pond_sd[b * m + a] = terrain.pond_shore(lat, lon).unwrap_or(f32::NAN);
                 continue;
@@ -202,7 +205,7 @@ fn water_field(id: TileId, terrain: &Terrain) -> (f32, Vec<f32>, Vec<u8>) {
                 // that the heights have level too, or that is a body of some size (an oasis's
                 // lake: dem.rs water_body), is water there. And
                 // a tarn among permanent snow is under it.)
-                Some(true) if !coarse && terrain.etopo.height(lat, lon) > 1.0 && ((terrain.biome(lat, lon) == 13 && !terrain.glo.flat(lat, lon) && !terrain.water_body(lat, lon) && !terrain.pond(lat, lon).is_some_and(|p| p.1 < 15.0)) || terrain.cover.share(lat, lon, 80.0, 2, 6) > 0.2) => false,
+                Some(true) if !coarse && terrain.etopo.height(lat, lon) > 1.0 && ((terrain.biome(lat, lon) == 13 && !terrain.glo.flat(lat, lon) && !terrain.water_body(lat, lon) && !(cell_m <= 40.0 && terrain.pond(lat, lon).is_some_and(|p| p.1 < 15.0))) || terrain.cover.share(lat, lon, 80.0, 2, 6) > 0.2) => false,
                 Some(w) => w || (!coarse && terrain.glo.flatness(lat, lon) > 0.5 && terrain.cover.share(lat, lon, 900.0, 3, super::landcover::WATER) > 0.03),
                 None => terrain.etopo.height(lat, lon) < 0.0,
             };
@@ -222,7 +225,7 @@ fn water_field(id: TileId, terrain: &Terrain) -> (f32, Vec<f32>, Vec<u8>) {
             .zip(&mapped)
             .map(|(&(lat, lon), w)| {
                 let h = terrain.height_at(lat, lon, spacing);
-                if !*w || h <= 1.0 {
+                if !*w || h <= 1.0 || cell_m > 40.0 {
                     return h;
                 }
                 match terrain.pond(lat, lon) {
@@ -549,14 +552,18 @@ pub fn index_buffer() -> Vec<u32> {
 
 /// Tile selection for one frame. `resident(id)` tells whether a tile is on the GPU. Returns the
 /// tiles to draw (each covering its area once) and the missing tiles to request, nearest first.
-pub fn select(cam: DVec3, resident: &dyn Fn(TileId) -> bool, terrain: &Terrain) -> (Vec<TileId>, Vec<(f64, TileId)>) {
+/// And the resident tiles that are passed over as beyond the horizon: they are in use too. A
+/// tile is split only while its four are here; where all four lie over the horizon none is
+/// drawn, and given up as stale they were asked for and made again every few seconds.
+pub fn select(cam: DVec3, resident: &dyn Fn(TileId) -> bool, terrain: &Terrain) -> (Vec<TileId>, Vec<(f64, TileId)>, Vec<TileId>) {
     let mut draw = Vec::new();
     let mut want = Vec::new();
+    let mut hidden = Vec::new();
     for f in 0..6 {
-        visit(TileId::root(f), cam, resident, terrain, &mut draw, &mut want);
+        visit(TileId::root(f), cam, resident, terrain, &mut draw, &mut want, &mut hidden);
     }
     want.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-    (draw, want)
+    (draw, want, hidden)
 }
 
 pub fn tile_distance(id: TileId, cam: DVec3) -> f64 {
@@ -577,8 +584,11 @@ pub fn over_horizon(id: TileId, cam: DVec3) -> bool {
     theta - alpha > horizon
 }
 
-fn visit(id: TileId, cam: DVec3, resident: &dyn Fn(TileId) -> bool, terrain: &Terrain, draw: &mut Vec<TileId>, want: &mut Vec<(f64, TileId)>) {
+fn visit(id: TileId, cam: DVec3, resident: &dyn Fn(TileId) -> bool, terrain: &Terrain, draw: &mut Vec<TileId>, want: &mut Vec<(f64, TileId)>, hidden: &mut Vec<TileId>) {
     if id.level > 1 && over_horizon(id, cam) {
+        if resident(id) {
+            hidden.push(id);
+        }
         return;
     }
     let d = tile_distance(id, cam);
@@ -591,7 +601,7 @@ fn visit(id: TileId, cam: DVec3, resident: &dyn Fn(TileId) -> bool, terrain: &Te
         let missing: Vec<TileId> = kids.iter().copied().filter(|k| !resident(*k)).collect();
         if missing.is_empty() {
             for k in kids {
-                visit(k, cam, resident, terrain, draw, want);
+                visit(k, cam, resident, terrain, draw, want, hidden);
             }
             return;
         }

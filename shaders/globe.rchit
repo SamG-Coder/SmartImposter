@@ -119,7 +119,10 @@ float fieldAt(Verts V, ivec2 c) {
 float shoreDist(Verts V, vec2 uv) {
     float cellM = V.v[NVERT * 12u];
     vec2 f = uv * float(FIELD) - 0.5;
-    ivec2 c0 = ivec2(floor(f));
+    // (in the half cell along a tile's edge the field runs on as it does between its last two
+    // cells. Held at the last cell's value there, it met the next tile's a cell's slope apart:
+    // a shore's wet band and shallows stepped along the tiles' edge.)
+    ivec2 c0 = clamp(ivec2(floor(f)), ivec2(0), ivec2(int(FIELD) - 2));
     vec2 t = f - vec2(c0);
     float a = mix(fieldAt(V, c0), fieldAt(V, c0 + ivec2(1, 0)), t.x);
     float b = mix(fieldAt(V, c0 + ivec2(0, 1)), fieldAt(V, c0 + ivec2(1, 1)), t.x);
