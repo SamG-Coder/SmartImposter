@@ -22,12 +22,14 @@ mod gamepad;
 mod pilot;
 mod textures;
 mod tour;
+mod animals;
+mod cine;
 mod walk;
 mod gpu;
 mod renderer;
 mod world;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use glam::{DMat3, DVec3, Vec3};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use renderer::{Globals, ImpostorSettings, Renderer};
@@ -87,6 +89,20 @@ struct Args {
     rider: Option<[f32; 3]>,
     /// `--tour file`: a scripted globe camera tour for recording (tour.rs)
     tour: Option<String>,
+    /// `--cine file`: a cinematic sequence (cine.rs). `--cine-stage name`: only that stage of
+    /// it; `--cine-from name`: from that stage to the end; `--cine-at s`: from that second.
+    /// `--cine-pace ms`: shortest time a frame stays on screen (a recorder's frame time).
+    /// `--cine-watch actor,m`: the camera circles that actor instead (to look at it).
+    /// `--cine-stills "s;s;..."` with `--shot prefix`: stills of those seconds, then exit.
+    cine: Option<String>,
+    cine_stage: Option<String>,
+    cine_from: Option<String>,
+    cine_at: Option<f64>,
+    cine_pace: f64,
+    cine_watch: Option<(String, f64, f64, f64)>,
+    cine_stills: Vec<f64>,
+    /// `--cine-hud`: the debug overlay (stage, height, optics, frame time, ray tracing and streaming counts)
+    cine_hud: bool,
     /// `--biome name`: what grows on the generated terrain (biome.rs)
     biome: Option<String>,
     /// --sun / --haze given on the command line (else the biome's defaults)
@@ -105,6 +121,13 @@ struct Args {
     no_taa: bool,
     /// globe: volumetric clouds (`--clouds on|off`, key U) and their cover (`--cloud-cover 0..1`)
     clouds: bool,
+    /// `--lens mm[,m]`: the lens's opening (its diameter, mm; 0 = a pinhole) and the distance in
+    /// focus (m; none: the ground the camera looks at)
+    lens: [f32; 2],
+    /// `--ev stops`: the exposure, in stops over the scene's own
+    ev: f32,
+    /// `--cover-map lat,lon,span m[,cells]`: print the land cover round a place and exit
+    cover_map: Option<Vec<f64>>,
     cloud_cover: f32,
     /// globe: thin distant trees smoothly with distance (no density step at tree tile edges,
     /// ~0.3-0.5 ms) instead of one density per tile (`--tree-thinning smooth|stepped`, key N)
@@ -151,6 +174,14 @@ fn parse_args() -> Args {
         walk: None,
         rider: None,
         tour: None,
+        cine: None,
+        cine_stage: None,
+        cine_from: None,
+        cine_at: None,
+        cine_pace: 1000.0 / 60.0,
+        cine_watch: None,
+        cine_stills: Vec::new(),
+        cine_hud: false,
         biome: None,
         sun_given: false,
         haze_given: false,
@@ -164,6 +195,9 @@ fn parse_args() -> Args {
         no_taa: false,
         smooth_thin: true,
         clouds: true,
+        lens: [0.0; 2],
+        ev: 0.0,
+        cover_map: None,
         cloud_cover: 0.45,
         dlss: Some(1),
         sharpen: 0.5,
@@ -304,6 +338,14 @@ fn parse_args() -> Args {
             }
             "--tree-thinning" => a.smooth_thin = next != "stepped",
             "--clouds" => a.clouds = next != "off",
+            "--micro" => globe::micro::set_enabled(next != "off"),
+            "--dew" => globe::micro::set_dew(next != "off"),
+            "--ev" => a.ev = next.parse().unwrap_or(0.0),
+            "--cover-map" => a.cover_map = Some(next.split(',').filter_map(|x| x.parse().ok()).collect()),
+            "--lens" => {
+                let v: Vec<f32> = next.split(',').filter_map(|x| x.parse().ok()).collect();
+                a.lens = [v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(0.0)];
+            }
             "--cloud-cover" => a.cloud_cover = next.parse().unwrap_or(0.45),
             "--fullscreen" => {
                 a.fullscreen = true;
@@ -318,6 +360,25 @@ fn parse_args() -> Args {
                 i -= 1;
             }
             "--tour" => a.tour = Some(next),
+            "--cine" => {
+                a.cine = Some(next);
+                a.globe = true;
+            }
+            "--cine-hud" => {
+                a.cine_hud = true;
+                continue;
+            }
+            "--cine-stage" => a.cine_stage = Some(next),
+            "--cine-from" => a.cine_from = Some(next),
+            "--cine-at" => a.cine_at = next.parse().ok(),
+            "--cine-pace" => a.cine_pace = next.parse().unwrap_or(1000.0 / 60.0),
+            "--cine-watch" => {
+                // actor,distance m[,azimuth,elevation degrees]
+                let v: Vec<&str> = next.split(',').collect();
+                let f = |k: usize, d: f64| v.get(k).and_then(|x| x.parse().ok()).unwrap_or(d);
+                a.cine_watch = Some((v[0].to_string(), f(1, 1.0), f(2, 30.0), f(3, 15.0)));
+            }
+            "--cine-stills" => a.cine_stills = next.split(';').filter_map(|x| x.trim().parse().ok()).collect(),
             "--tour-pace" => a.tour_pace = next.parse().unwrap_or(1000.0 / 60.0),
             "--gallery" => {
                 a.gallery = true;
@@ -426,12 +487,53 @@ struct State {
     prof_held: u32,
     /// `--tour`: the scripted camera tour in progress
     tour: Option<TourRun>,
+    /// `--cine`: the cinematic sequence in progress
+    cine: Option<CineRun>,
+    /// where the next captured frame goes (None: shots/shot_NNN.png)
+    shot_name: Option<String>,
     /// seconds of animation since the start (cloud evolution and drift)
     clock: f64,
     /// `--test-flight`: the aircraft and who flies it
     pilot: Option<pilot::Pilot>,
     /// --test-flight: the game controllers
     pads: Option<gamepad::Pads>,
+}
+
+/// A `--cine` in progress (cine.rs).
+struct CineRun {
+    c: cine::Cine,
+    /// the sequence's second now; it plays to `stop`
+    t: f64,
+    stop: f64,
+    phase: CinePhase,
+    frames: u64,
+    late: u64,
+    /// frame times while playing: the worst, and their sum (ms)
+    worst: f32,
+    sum: f64,
+    stage: usize,
+    /// this stage's frames while playing: how many, their times' sum and worst (ms), how many late
+    st: [f64; 4],
+    /// the debug overlay's lines for this frame (`--cine-hud`)
+    hud: Vec<String>,
+    /// last frame's near trees and TLAS instances
+    rt: [usize; 2],
+    /// time spent working the frames out of the sequence (ms, summed)
+    cpu: f64,
+}
+
+fn view_is_compound(g: &Globals) -> bool {
+    g.optic[0] > 0.5
+}
+
+#[derive(Clone, Copy)]
+enum CinePhase {
+    /// dark, at the first frame, while its world streams in
+    Load { frames: u32, quiet: u32 },
+    Play,
+    /// `--cine-stills`: held at one of the seconds asked for until it has streamed in
+    Stills { idx: usize, frames: u32, quiet: u32 },
+    End { frames: u32 },
 }
 
 /// A `--tour` in progress: the shot being loaded (black, waiting for streaming) or played.
@@ -479,7 +581,11 @@ fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
 
 fn geo_place(terrain: &globe::dem::Terrain, lat: f64, lon: f64, height: f64) -> DVec3 {
     let d = globe::tiles::dir_from_lat_lon(lat, lon);
-    d * (globe::tiles::ground_radius(terrain, d) + height.max(1.7))
+    // (down to an ant's eye, a few millimetres over the soil: globe/micro.rs)
+    if height < globe::micro::CEILING {
+        return d * (globe::micro::footing(terrain, d * globe::tiles::R_EARTH) + height.max(0.002));
+    }
+    d * (globe::tiles::ground_radius(terrain, d) + height)
 }
 
 struct App {
@@ -541,6 +647,32 @@ impl App {
             }
         }
         let (pack, cat) = (pack, cat);
+        if let Some(v) = &a.cover_map {
+            // The land cover round a place, north up: T trees, s shrub, g grass, c crops, B built,
+            // b bare, W water, w wetland, m moss; then the heights (m) of the same cells.
+            let t = globe::dem::Terrain::load(std::path::Path::new("assets/earth"))?;
+            let (lat, lon, span) = (v[0], v[1], v.get(2).copied().unwrap_or(1000.0));
+            let n = v.get(3).copied().unwrap_or(40.0) as i32;
+            let cell = span / n as f64;
+            let (dlat, dlon) = (cell / 111_320.0, cell / (111_320.0 * lat.to_radians().cos()));
+            let mut heights = String::new();
+            for j in (-n / 2..n / 2).rev() {
+                let mut row = String::new();
+                for i in -n / 2..n / 2 {
+                    let (la, lo) = (lat + (j as f64 + 0.5) * dlat, lon + (i as f64 + 0.5) * dlon);
+                    let c = t.cover.fractions(la, lo, cell.max(10.0)).map(|f| {
+                        let k = (0..f.len()).max_by(|a, b| f[*a].total_cmp(&f[*b])).unwrap();
+                        ['T', 's', 'g', 'c', 'B', 'b', 'S', 'W', 'w', 'm'][k]
+                    });
+                    row.push(c.unwrap_or('?'));
+                    heights += &format!("{:4.0}", t.height(la, lo));
+                }
+                println!("{row}");
+                heights.push(10 as char);
+            }
+            println!("{heights}");
+            std::process::exit(0);
+        }
         let globe_terrain = if a.globe { Some(std::sync::Arc::new(globe::dem::Terrain::load(std::path::Path::new("assets/earth"))?)) } else { None };
         // the globe's clock: given, or 10:30 local solar time on the June solstice at the start
         let globe_time = a.time.as_deref().and_then(globe::sky::parse_utc).unwrap_or_else(|| {
@@ -652,7 +784,7 @@ impl App {
             ao_rays: a.ao_rays,
             sun_az: sun0[0],
             sun_el: sun0[1],
-            exposure: 2.2 * bp.exposure,
+            exposure: 2.2 * bp.exposure * 2f32.powf(a.ev),
             smooth_thin: a.smooth_thin,
             clouds: a.clouds,
             fps_time: Instant::now(),
@@ -679,6 +811,8 @@ impl App {
             settle: 0,
             prof_held: 0,
             tour: None,
+            cine: None,
+            shot_name: None,
             clock: 0.0,
             pilot: None,
             pads: None,
@@ -702,6 +836,29 @@ impl App {
             println!("             C view (chase, cockpit, fly-by), wheel distance, R restart");
             println!("             Controller: right trigger faster, left slower; left stick nose and roll (forward: nose down); bumpers turn;");
             println!("             right stick look round; A / Cross speed brakes; View / Select or Y / Triangle view; D-pad distance; Menu / Start restart");
+        }
+        if let (Some(path), Some(terrain)) = (&a.cine, &globe_terrain) {
+            let mut c = cine::Cine::load(path)?;
+            if c.dew {
+                globe::micro::set_dew(true);
+            }
+            let t0 = std::time::Instant::now();
+            c.prepare(terrain);
+            let pick = |name: &Option<String>| -> Result<Option<usize>> {
+                match name {
+                    Some(n) => Ok(Some(c.stages.iter().position(|s| &s.0 == n).with_context(|| format!("cine: no stage {n}"))?)),
+                    None => Ok(None),
+                }
+            };
+            let (only, from) = (pick(&a.cine_stage)?, pick(&a.cine_from)?);
+            let start = a.cine_at.or(only.or(from).map(|k| c.stages[k].1)).unwrap_or(0.0);
+            let stop = match only {
+                Some(k) => c.stages.get(k + 1).map(|s| s.1).unwrap_or(c.end),
+                None => c.end,
+            };
+            println!("cine: '{}' {:.0} s, {} actors, {} stages; playing {start:.1} .. {stop:.1} s (prepared in {:.2}s)", c.name, c.end, c.actors.len(), c.stages.len(), t0.elapsed().as_secs_f32());
+            let phase = if a.cine_stills.is_empty() { CinePhase::Load { frames: 0, quiet: 0 } } else { CinePhase::Stills { idx: 0, frames: 0, quiet: 0 } };
+            state.cine = Some(CineRun { c, t: start, stop, phase, frames: 0, late: 0, worst: 0.0, sum: 0.0, stage: usize::MAX, st: [0.0; 4], hud: Vec::new(), rt: [0; 2], cpu: 0.0 });
         }
         if let Some(path) = &a.tour {
             let shots = tour::load(path)?;
@@ -794,8 +951,9 @@ impl App {
             }
         }
         // tour playback: an even 60 fps for the recorder (the loading frames run flat out)
-        if matches!(s.tour.as_ref().map(|t| t.phase), Some(TourPhase::Play { .. })) {
-            let due = s.last + std::time::Duration::from_secs_f64(self.args.tour_pace / 1000.0);
+        let cine_playing = matches!(s.cine.as_ref().map(|c| c.phase), Some(CinePhase::Play));
+        if matches!(s.tour.as_ref().map(|t| t.phase), Some(TourPhase::Play { .. })) || cine_playing {
+            let due = s.last + std::time::Duration::from_secs_f64(if cine_playing { self.args.cine_pace } else { self.args.tour_pace } / 1000.0);
             loop {
                 let left = due.saturating_duration_since(Instant::now());
                 if left.is_zero() {
@@ -811,7 +969,7 @@ impl App {
         let now = Instant::now();
         let raw_dt = (now - s.last).as_secs_f32();
         // a tour steps a fixed 1/60 s per frame (smooth motion in the recording however long a frame takes)
-        let dt = if s.tour.is_some() { 1.0 / 60.0 } else { raw_dt.min(0.1) };
+        let dt = if s.tour.is_some() || s.cine.is_some() { 1.0 / 60.0 } else { raw_dt.min(0.1) };
         s.last = now;
         if s.rendered >= 5 {
             s.frame_times.push(raw_dt * 1000.0);
@@ -915,6 +1073,180 @@ impl App {
             s.r.reset_taa();
         }
 
+        // ---- a cinematic sequence (cine.rs): the camera, its optics, the clock and the
+        // animals all come from the sequence's second
+        let mut cine_view: Option<cine::View> = None;
+        if let (Some(cr), Some(geo), Some(scene)) = (s.cine.as_mut(), s.geo.as_mut(), &s.r.globe) {
+            let terrain = scene.terrain.clone();
+            let busy = scene.busy() || s.r.atlases_pending();
+            let busy_with = if busy && self.args.cine_hud { scene.busy_detail() } else { String::new() };
+            let mut cut = false;
+            let mut light = 1.0f32;
+            match cr.phase {
+                CinePhase::Load { frames, quiet } => {
+                    // (dark while the first frame's world streams in: a recording starts at the light)
+                    light = 0.0;
+                    cut = frames == 0;
+                    let quiet = if busy { 0 } else { quiet + 1 };
+                    cr.phase = if (quiet >= 45 && frames >= 150) || frames >= 4000 {
+                        println!("cine: play from {:.1} s", cr.t);
+                        CinePhase::Play
+                    } else {
+                        CinePhase::Load { frames: frames + 1, quiet }
+                    };
+                }
+                CinePhase::Play => {
+                    cr.t += 1.0 / 60.0;
+                    cr.frames += 1;
+                    let ms = raw_dt * 1000.0;
+                    cr.sum += ms as f64;
+                    cr.worst = cr.worst.max(ms);
+                    if ms as f64 > self.args.cine_pace + 2.0 {
+                        cr.late += 1;
+                        cr.st[3] += 1.0;
+                    }
+                    cr.st = [cr.st[0] + 1.0, cr.st[1] + ms as f64, cr.st[2].max(ms as f64), cr.st[3]];
+                    if cr.t >= cr.stop {
+                        println!(
+                            "cine: stage '{}': {:.0} frames, mean {:.2} ms, worst {:.1} ms, {:.0} late",
+                            cr.c.stages.get(cr.stage).map(|s| s.0.as_str()).unwrap_or("?"),
+                            cr.st[0],
+                            cr.st[1] / cr.st[0].max(1.0),
+                            cr.st[2],
+                            cr.st[3]
+                        );
+                        println!("      {}", s.r.profile.line());
+                        println!("      the sequence itself (paths, poses): {:.3} ms a frame", cr.cpu / cr.frames.max(1) as f64);
+                        println!(
+                            "cine: done at {:.1} s: {} frames, mean {:.2} ms, worst {:.1} ms, {} late ({:.1}%)",
+                            cr.t,
+                            cr.frames,
+                            cr.sum / cr.frames.max(1) as f64,
+                            cr.worst,
+                            cr.late,
+                            100.0 * cr.late as f64 / cr.frames.max(1) as f64
+                        );
+                        cr.phase = CinePhase::End { frames: 0 };
+                    }
+                }
+                CinePhase::Stills { idx, frames, quiet } => {
+                    cr.t = self.args.cine_stills[idx];
+                    cut = frames == 0;
+                    let quiet = if busy { 0 } else { quiet + 1 };
+                    let due = (quiet >= 30 && frames >= self.args.frames.max(60)) || frames >= 4000;
+                    if due && !s.capture_next {
+                        s.capture_next = true;
+                        s.shot_name = Some(format!("{}_{idx}.png", self.args.shot.clone().unwrap_or("shots/cine".into()).trim_end_matches(".png")));
+                        cr.phase = if idx + 1 < self.args.cine_stills.len() { CinePhase::Stills { idx: idx + 1, frames: 0, quiet: 0 } } else { CinePhase::End { frames: 55 } };
+                    } else {
+                        cr.phase = CinePhase::Stills { idx, frames: frames + 1, quiet };
+                    }
+                }
+                CinePhase::End { frames } => {
+                    light = if self.args.cine_stills.is_empty() { 0.0 } else { 1.0 };
+                    if frames > 60 {
+                        el.exit();
+                    }
+                    cr.phase = CinePhase::End { frames: frames + 1 };
+                }
+            }
+            let t = cr.t.min(cr.stop.max(cr.t));
+            let t_at = Instant::now();
+            let f = cr.c.at(&terrain, t);
+            cr.cpu += t_at.elapsed().as_secs_f64() * 1000.0;
+            if f.stage != cr.stage {
+                if cr.st[0] > 0.0 {
+                    println!(
+                        "cine: stage '{}': {:.0} frames, mean {:.2} ms, worst {:.1} ms, {:.0} late",
+                        cr.c.stages.get(cr.stage).map(|s| s.0.as_str()).unwrap_or("?"),
+                        cr.st[0],
+                        cr.st[1] / cr.st[0],
+                        cr.st[2],
+                        cr.st[3]
+                    );
+                }
+                if cr.st[0] > 0.0 {
+                    println!("      {}", s.r.profile.line());
+                }
+                s.r.profile = Default::default();
+                cr.st = [0.0; 4];
+                cr.stage = f.stage;
+                if let Some(st) = cr.c.stages.get(f.stage) {
+                    println!("cine: stage '{}' at {t:.1} s", st.0);
+                }
+            }
+            let mut view = f.view;
+            // `--cine-watch`: look at an actor from outside instead
+            if let Some((name, dist, az, el_)) = &self.args.cine_watch {
+                if let Some(c) = f.cast.iter().find(|c| &cr.c.actors[c.actor].name == name) {
+                    let rot = glam::DMat3::from_quat(cine::attitude(c.pose.pos, *az + 180.0, -*el_, 0.0));
+                    view.pos = c.pose.pos + rot.z_axis * *dist;
+                    (view.right, view.up, view.fwd) = (rot.x_axis, rot.y_axis, -rot.z_axis);
+                    view.optic = cine::Optic { fov: 40.0, ..cine::Optic::CAMERA };
+                    view.eye_of = None;
+                    view.light = 1.0;
+                    view.lens = 0.0;
+                }
+            }
+            geo.ecef = view.pos;
+            geo.frame = globe::scene::frame_at(view.pos);
+            geo.time = cr.c.utc(t);
+            geo.rate = 0.0;
+            if let Some(c) = cr.c.cover {
+                self.args.cloud_cover = c;
+            }
+            s.cam.pos = Vec3::ZERO;
+            s.vel = Vec3::ZERO;
+            s.exposure = 2.2 * 2f32.powf(view.ev);
+            s.r.fade = light * view.light;
+            // the animals: every part's place in the camera's frame
+            s.r.animal_draws.clear();
+            for c in &f.cast {
+                let body = geo.frame * glam::DMat3::from_quat(c.pose.body);
+                let at = glam::Affine3A::from_mat3_translation(glam::Mat3::from_cols(body.x_axis.as_vec3(), body.y_axis.as_vec3(), body.z_axis.as_vec3()), (geo.frame * (c.pose.pos - view.pos)).as_vec3());
+                for (part, local, flags, share) in &c.pose.parts {
+                    s.r.animal_draws.push(renderer::AnimalDraw {
+                        mesh: c.kind.first() + part,
+                        xform: at * *local,
+                        // (a fly's wing lets light through even when it is still)
+                        alpha: if c.kind == animals::Kind::Fly && *part >= 14 { share.min(0.998) } else { *share },
+                        // (its own head from inside it; all of it, and what it carries, while the
+                        // camera is leaving its eye)
+                        hidden: view.eye_of.is_some_and(|e| (e == c.actor && (view.leaving || flags & animals::PART_HEAD != 0)) || (view.leaving && cr.c.carried(c.actor, e, t))),
+                    });
+                }
+            }
+            if cut {
+                geo.prev = None;
+                s.prev_cam = None;
+                s.r.reset_taa();
+            }
+            if self.args.cine_hud {
+                let alt = view.pos.length() - globe::micro::footing(&terrain, view.pos);
+                let height = if alt < 1.0 { format!("{:.1} MM", alt * 1000.0) } else if alt < 10_000.0 { format!("{alt:.1} M") } else { format!("{:.0} KM", alt / 1000.0) };
+                let o = view.optic;
+                let optic = if o.compound {
+                    "COMPOUND EYE (2 X 3600 OMMATIDIA, 2.5-4.8 DEG APART, 1.7 DEG CONES)".to_string()
+                } else if o.bird > 0.0 {
+                    format!("BIRD RETINA {:.0}% (SIDE EDGE {:.0} DEG, GAZE {:.1}X FINER)", o.bird * 100.0, o.field, o.ratio)
+                } else {
+                    format!("CAMERA {:.0} DEG", o.fov)
+                };
+                cr.hud = vec![
+                    format!("{}  STAGE {}: {}", cr.c.name, f.stage + 1, cr.c.stages.get(f.stage).map(|s| s.0.as_str()).unwrap_or("-")),
+                    format!("TIME {t:.2} / {:.0} S   EXPOSURE {:+.1} EV", cr.c.end, view.ev),
+                    format!("HEIGHT OVER THE GROUND {height}"),
+                    // (how much ground the picture's height takes in, seen straight down from here)
+                    format!("SCALE: PICTURE HEIGHT = {:.3} M OF GROUND", 2.0 * alt * (0.5 * o.fov.to_radians() as f64).tan()),
+                    format!("OPTIC: {optic}"),
+                    format!("EYE OF: {}", view.eye_of.map(|i| cr.c.actors[i].name.as_str()).unwrap_or("NONE (FREE CAMERA)")),
+                    format!("FRAME {:.2} MS ({:.0} FPS)   LATE {}", raw_dt * 1000.0, 1.0 / raw_dt.max(1e-4), cr.late),
+                    format!("STREAMING: {}", if busy { busy_with.as_str() } else { "QUIET" }),
+                ];
+            }
+            cine_view = Some(view);
+        }
+
         // ---- manual fly-cam input (any input takes over from the automatic path)
         let k = |c: KeyCode| s.keys.contains(&c);
         let mut input = Vec3::ZERO; // x right, y up, z forward
@@ -929,6 +1261,11 @@ impl App {
             // globe: fly speed follows the height above the ground
             let alt = geo.ecef.length() - globe::tiles::ground_radius(&scene.terrain, geo.ecef);
             speed *= (alt as f32 / 20.0).max(1.0);
+            // (and near the ground it is an ant's pace: globe/micro.rs)
+            if alt < 2.0 && globe::micro::enabled() {
+                let low = geo.ecef.length() - globe::micro::footing(&scene.terrain, geo.ecef);
+                speed *= (low as f32 / 1.7).clamp(0.004, 1.0);
+            }
         }
         if k(KeyCode::ShiftLeft) { speed *= 4.0; }
         if k(KeyCode::ControlLeft) { speed *= 0.25; }
@@ -1009,11 +1346,17 @@ impl App {
             }
             if walking && s.geo.is_none() {
                 // (the walk keeps the eye over the ground itself)
+            } else if cine_view.is_some() {
+                // (a cinematic's camera is where its sequence puts it)
             } else if let (Some(geo), Some(scene)) = (s.geo.as_mut(), &s.r.globe) {
                 // globe: the move goes onto the Earth position; the frame follows the camera
                 geo.ecef += geo.frame.transpose() * s.cam.pos.as_dvec3();
                 s.cam.pos = Vec3::ZERO;
-                let ground = globe::tiles::ground_radius(&scene.terrain, geo.ecef) + 0.6;
+                // (down to a few millimetres over the micro soil, where there is any: globe/micro.rs)
+                let ground = match globe::micro::with(|m| m.surface(&scene.terrain, geo.ecef)) {
+                    Some(soil) => soil + 0.003,
+                    None => globe::tiles::ground_radius(&scene.terrain, geo.ecef) + 0.6,
+                };
                 if geo.ecef.length() < ground {
                     geo.ecef = geo.ecef.normalize() * ground;
                     s.vel.y = s.vel.y.max(0.0);
@@ -1029,6 +1372,10 @@ impl App {
             }
         }
         let (mut fwd, mut right, mut up) = s.cam.basis();
+        if let (Some(v), Some(geo)) = (cine_view, s.geo.as_ref()) {
+            (fwd, right, up) = ((geo.frame * v.fwd).as_vec3(), (geo.frame * v.right).as_vec3(), (geo.frame * v.up).as_vec3());
+            s.cam.fov_y = v.optic.fov.to_radians();
+        }
         if let (Some(p), Some(geo), Some(scene)) = (s.pilot.as_mut(), s.geo.as_mut(), &s.r.globe) {
             // --test-flight: fly the aircraft a step; the camera is where its view puts it
             let terrain = &scene.terrain;
@@ -1083,7 +1430,13 @@ impl App {
             [right.x, right.y, right.z, tan_half * aspect],
             [up.x, up.y, up.z, tan_half],
             // Ray spread from the supersampled resolution: finer impostor mips when supersampling.
-            [fwd.x, fwd.y, fwd.z, 2.0 * tan_half / rh as f32],
+            // (a bird's retina: a pixel at the gaze is 1 / A of the picture's unit, optics.glsl;
+            // a fly's eye: a pixel is a share of the 280 degrees across the picture)
+            [fwd.x, fwd.y, fwd.z, match cine_view.map(|v| v.optic) {
+                Some(o) if o.compound => 2.0 * 2.443 / (aspect * rh as f32),
+                Some(o) if o.bird > 0.0 => 2.0 / rh as f32 * (tan_half + (o.field.to_radians() / (aspect * o.ratio.sqrt()) * 1.5 - tan_half) * o.bird),
+                _ => 2.0 * tan_half / rh as f32,
+            }],
         ];
         let mut prev = s.prev_cam.unwrap_or(cam_now);
         s.prev_cam = Some(cam_now);
@@ -1175,6 +1528,23 @@ impl App {
             biome: biome::current().ground_packed(),
             lawn: [[0.0; 4]; 4], // (set by the renderer)
             road: [[0.0; 4]; 3], // (set by the renderer)
+            micro: {
+                // the lens: in focus is what was asked for, or the ground the camera looks at
+                // (no further than a dozen eye heights: an ant looks at what is before it)
+                let focus = match (self.args.lens[1] > 0.0, s.geo.as_ref(), s.r.globe.as_ref()) {
+                    (true, ..) => self.args.lens[1],
+                    (false, Some(geo), Some(scene)) => {
+                        let h = (geo.ecef.length() - globe::micro::footing(&scene.terrain, geo.ecef)) as f32;
+                        (h / (-cam_now[3][1]).max(1e-3)).min(12.0 * h + 0.02)
+                    }
+                    _ => 10.0,
+                };
+                [0.0005 * cine_view.map(|v| v.lens).unwrap_or(self.args.lens[0]), focus, globe::micro::REACH, 0.0]
+            },
+            optic: match cine_view {
+                Some(v) => [v.optic.compound as u32 as f32, v.optic.bird, v.optic.field.to_radians(), v.optic.ratio],
+                None => [0.0, 0.0, 1.7, 1.0],
+            },
             snow: match s.geo.as_ref() {
                 // (the globe: the time of year; snow lies where the climate has it, snow.glsl)
                 Some(geo) if globe::snow::enabled() => [0.0, 0.85, globe::snow::winter_north(geo.time), 1.0],
@@ -1192,10 +1562,10 @@ impl App {
             s.r.ac_pose = Some(p.fill(&mut g, geo.frame, geo.ecef));
         }
         let last_view = views.is_empty() || view + 1 >= views.len();
-        let shot_due = shot.is_some() && if views.is_empty() { s.rendered + 1 >= shot_frames } else { (s.rendered + 1) % shot_frames == 0 };
+        let shot_due = shot.is_some() && s.cine.is_none() && if views.is_empty() { s.rendered + 1 >= shot_frames } else { (s.rendered + 1) % shot_frames == 0 };
         let capture = shot_due || s.capture_next;
         // globe: a view is only captured once its terrain and trees have streamed in
-        let settling = self.args.bench_move == 0.0 && s.tour.is_none() && s.pilot.is_none() && s.r.globe.as_ref().map(|g| g.busy()).unwrap_or(false) && s.settle < 2000;
+        let settling = self.args.bench_move == 0.0 && s.tour.is_none() && s.cine.is_none() && s.pilot.is_none() && s.r.globe.as_ref().map(|g| g.busy()).unwrap_or(false) && s.settle < 2000;
         // SI_PROF_FRAMES=n: once the view has settled, hold it n more frames and time those alone
         // (the profile otherwise averages every frame since the start, loading included)
         let prof_frames = std::env::var("SI_PROF_FRAMES").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
@@ -1211,7 +1581,26 @@ impl App {
         if let Some(gs) = s.r.globe.as_mut() {
             gs.clock = s.clock;
         }
-        let (stats, img) = s.r.render(&g, s.cam.pos, s.lod, capture)?;
+        if let Some(cr) = s.cine.as_mut().filter(|_| self.args.cine_hud) {
+            let mut lines = std::mem::take(&mut cr.hud);
+            lines.push(format!("RAY TRACING: {} INSTANCES, {} NEAR TREES, {} MICRO SQUARES, {} ANIMAL PARTS", cr.rt[1], cr.rt[0], s.r.micro_tiles, s.r.animal_draws.len()));
+            lines.push(format!("LOD: MESHES TO {:.0} M, DLSS {}", s.lod, if view_is_compound(&g) { "OFF (FACET RESOLVE)" } else { "RAY RECONSTRUCTION" }));
+            cr.hud = lines.clone();
+            s.r.hud = Some(lines);
+        }
+        let (stats, mut img) = s.r.render(&g, s.cam.pos, s.lod, capture)?;
+        // (a captured frame is the picture before the window's overlay: put the overlay on it too)
+        if let (Some(px), Some(cr)) = (img.as_mut(), s.cine.as_ref().filter(|_| self.args.cine_hud)) {
+            let (w, h) = s.r.extent();
+            let (panel, pw, ph) = renderer::hud_panel(&cr.hud, false, w, h);
+            for y in 0..ph {
+                let (a, b) = ((((y + 16) * w + 16) * 4) as usize, (y * pw * 4) as usize);
+                px[a..a + (pw * 4) as usize].copy_from_slice(&panel[b..b + (pw * 4) as usize]);
+            }
+        }
+        if let Some(cr) = s.cine.as_mut() {
+            cr.rt = [stats.near_trees, stats.instances];
+        }
         s.frame = s.frame.wrapping_add(1);
         if settling && shot_due {
             s.settle += 1; // hold this view
@@ -1231,6 +1620,8 @@ impl App {
                 format!("{}_{view}.png", p.trim_end_matches(".png"))
             } else if shot_due {
                 shot.clone().unwrap()
+            } else if let Some(name) = s.shot_name.take() {
+                name
             } else {
                 s.shot_counter += 1;
                 format!("shots/shot_{:03}.png", s.shot_counter)
@@ -1454,6 +1845,15 @@ impl App {
             KeyCode::ArrowRight => s.sun_az += 10.0,
             KeyCode::ArrowUp => s.sun_el = (s.sun_el + 5.0).min(89.0),
             KeyCode::ArrowDown => s.sun_el = (s.sun_el - 5.0).max(3.0),
+            // the lens (--lens): Z closes it down, X opens it up (shallower focus); shut is a pinhole
+            KeyCode::KeyZ => {
+                self.args.lens[0] = if self.args.lens[0] < 0.15 { 0.0 } else { self.args.lens[0] / 1.3 };
+                println!("lens: {:.2} mm", self.args.lens[0]);
+            }
+            KeyCode::KeyX => {
+                self.args.lens[0] = (self.args.lens[0] * 1.3).clamp(0.15, 20.0);
+                println!("lens: {:.2} mm", self.args.lens[0]);
+            }
             KeyCode::Minus => s.exposure /= 1.15,
             KeyCode::Equal => s.exposure *= 1.15,
             KeyCode::F12 => s.capture_next = true,

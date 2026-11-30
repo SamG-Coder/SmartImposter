@@ -1,0 +1,23 @@
+cine Spots
+site -37.02014 145.88319
+clock 2026-10-18 8.2 cover=0.2
+end 6
+dew on
+stage a 0
+actor a fly
+key 0 0.30 0.20 ground yaw=330
+key 6 0.30 0.20 ground
+actor b fly
+key 0 -0.45 0.52 ground yaw=330
+key 6 -0.45 0.52 ground
+actor c fly
+key 0 0.83 -0.31 ground yaw=330
+key 6 0.83 -0.31 ground
+actor d fly
+key 0 1.37 0.94 ground yaw=330
+key 6 1.37 0.94 ground
+cam 0 eye a
+cam 1 eye b
+cam 2 eye c
+cam 3 eye d
+ev 0 1.0

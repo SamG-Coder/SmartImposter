@@ -96,6 +96,13 @@ pub struct Globals {
     pub wake: [[f32; 4]; WAKE_POINTS],
     /// x condensation trail left there 0..1, y how much the air was stirred there 0..1
     pub wake_b: [[f32; 4]; WAKE_POINTS],
+    /// The lens (`--lens`): x its radius (m; 0 = a pinhole), y the distance in focus (m)
+    pub micro: [f32; 4],
+    /// Whose eye the picture is seen through (optics.glsl): x 1 = a compound eye, y 0 a camera
+    /// .. 1 a bird's retina, z a bird's: how far from the gaze the picture's side edge looks
+    /// (rad), w how many times finer the retina is at the gaze than there
+    pub optic: [f32; 4],
+    pub optic2: [f32; 4],
 }
 
 /// Points of the aircraft's wake kept for the shaders (globals.glsl).
@@ -163,10 +170,115 @@ struct MeshInfoGpu {
     flags: u32, // MESH_ALPHA_TESTED; >> 8: a grid mesh's vertices per side
 }
 
+/// The debug overlay's panel at its largest (pixels).
+const HUD_W: u32 = 860;
+const HUD_H: u32 = 400;
+
+/// The debug overlay's panel for these lines, to go 16 pixels in from the corner of a picture
+/// w x h: its pixels (red or blue first), its width and height. A 5 x 7 dot letter at twice
+/// its size, yellow on near black.
+pub fn hud_panel(lines: &[String], bgra: bool, w: u32, h: u32) -> (Vec<u8>, u32, u32) {
+    let (pw, ph) = (HUD_W.min(w.saturating_sub(16)), (14 + 18 * lines.len() as u32).min(HUD_H).min(h.saturating_sub(16)));
+    let mut px = vec![0u8; (pw * ph * 4) as usize];
+    px.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&[12, 12, 12, 255]));
+    for (row, line) in lines.iter().enumerate() {
+        for (col, ch) in line.chars().take((pw.saturating_sub(12) / 12) as usize).enumerate() {
+            for (y, bits) in hud_glyph(ch).iter().enumerate() {
+                for x in 0..5u32 {
+                    if bits >> (4 - x) & 1 == 1 {
+                        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                            let (ox, oy) = (8 + col as u32 * 12 + x * 2 + dx, 8 + row as u32 * 18 + y as u32 * 2 + dy);
+                            if ox < pw && oy < ph {
+                                let o = ((oy * pw + ox) * 4) as usize;
+                                px[o..o + 4].copy_from_slice(if bgra { &[90, 230, 255, 255] } else { &[255, 230, 90, 255] });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (px, pw, ph)
+}
+
+/// A letter of the debug overlay: seven rows of five dots (capitals, digits, some marks).
+fn hud_glyph(c: char) -> [u8; 7] {
+    match c.to_ascii_uppercase() {
+        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        '2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
+        '3' => [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E],
+        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+        'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
+        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
+        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        'J' => [0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C],
+        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
+        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
+        'N' => [0x11, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11],
+        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
+        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
+        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
+        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0A],
+        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
+        'Y' => [0x11, 0x11, 0x11, 0x0A, 0x04, 0x04, 0x04],
+        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
+        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
+        ',' => [0x00, 0x00, 0x00, 0x00, 0x0C, 0x04, 0x08],
+        ':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
+        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
+        '%' => [0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03],
+        '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
+        '(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
+        ')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
+        '=' => [0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00],
+        '\'' => [0x04, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00],
+        _ => [0; 7],
+    }
+}
+
 /// Mesh flag: the leaf texture's alpha is an opacity mask (alpha-tested in tri.rahit).
 const MESH_ALPHA_TESTED: u32 = 1;
 /// Mesh flag: the lawn tile's blades (tri.rchit colours them itself).
 const MESH_LAWN_BLADE: u32 = 2;
+/// Mesh flag: the ground at an ant's scale (globe/micro.rs; tri.rchit colours it itself, the
+/// mesh's texture set is its kind of ground).
+const MESH_MICRO: u32 = 4;
+/// Mesh flag: drops of water (the micro ground's dew): main.rgen refracts and reflects them.
+const MESH_DROP: u32 = 16;
+/// Mesh flag: a part of an animal (animals.rs; tri.rchit colours it itself, the mesh's texture
+/// set is the kind of animal).
+const MESH_ANIMAL: u32 = 8;
+
+/// A part of an animal to draw this frame (cine.rs; set by the caller before `render`).
+pub struct AnimalDraw {
+    /// which of animals::meshes()
+    pub mesh: usize,
+    /// its place in the camera's frame
+    pub xform: glam::Affine3A,
+    /// how much of it shows (a share of a blurred wing's time)
+    pub alpha: f32,
+    /// the camera is inside it: its head is not drawn for the eye, but still casts its shadow
+    pub hidden: bool,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -508,6 +620,10 @@ pub struct Renderer {
     pub sharpness: f32,
     /// output brightness for fades (0 black .. 1), applied in the resolve after DLSS / TAA
     pub fade: f32,
+    /// The debug overlay: lines of text drawn in a panel over the picture's corner (None: no
+    /// overlay). Drawn onto the window alone: a captured frame (`--shot`) does not have it.
+    pub hud: Option<Vec<String>>,
+    hud_buf: Buffer,
     set_layout: vk::DescriptorSetLayout,
     pipe_layout: vk::PipelineLayout,
     main_set: vk::DescriptorSet,
@@ -607,6 +723,9 @@ pub struct Renderer {
     render_extent: vk::Extent2D,
     resolve_layout: vk::PipelineLayout,
     resolve_pipe: vk::Pipeline,
+    /// a compound eye's picture (facet.comp): this frame's rays -> the display image
+    facet_pipe: vk::Pipeline,
+    facet_set: vk::DescriptorSet,
     /// Globe mode: the streamed terrain and trees.
     pub globe: Option<crate::globe::scene::GlobeScene>,
     /// Placeholders for the globe bindings when not in globe mode.
@@ -619,6 +738,15 @@ pub struct Renderer {
     ac_mats: Buffer,
     ac_parts: Vec<crate::aircraft::Part>,
     ac_first: usize,
+    /// the ground at an ant's scale (globe/micro.rs): its meshes (micro_first..), how many
+    micro_first: usize,
+    micro_count: usize,
+    /// squares of it laid this frame
+    pub micro_tiles: usize,
+    /// the animals of a cinematic (animals.rs): their meshes (animal_first..), what to draw
+    animal_first: usize,
+    pub animal_draws: Vec<AnimalDraw>,
+    /// the animals of a cinematic (animals.rs): their meshes (animal_first..), what to draw
     pub ac_pose: Option<crate::aircraft::Pose>,
     /// Globe mode: plant records currently drawn as meshes (1 both / 2 mesh only).
     globe_states: std::collections::HashMap<u32, u32>,
@@ -875,7 +1003,15 @@ impl Renderer {
         let no_meshes: Vec<MeshData> = Vec::new();
         let ac_meshes = aircraft.as_ref().map(|a| &a.meshes).unwrap_or(&no_meshes);
         let ac_first = pack.meshes.len() + 1 + lawn_tile.iter().count();
-        let all_meshes: Vec<&MeshData> = pack.meshes.iter().chain(std::iter::once(&world.terrain)).chain(lawn_tile.iter()).chain(ac_meshes.iter()).collect();
+        // (and the ground at an ant's scale after them: globe/micro.rs)
+        let micro_meshes = if on_globe && crate::globe::micro::enabled() { crate::globe::micro::meshes() } else { Vec::new() };
+        let micro_first = ac_first + ac_meshes.len();
+        let micro_count = micro_meshes.len();
+        // (and the animals of a cinematic: animals.rs)
+        let animal_meshes = if on_globe { crate::animals::meshes() } else { Vec::new() };
+        let animal_first = micro_first + micro_count;
+        let all_meshes: Vec<&MeshData> =
+            pack.meshes.iter().chain(std::iter::once(&world.terrain)).chain(lawn_tile.iter()).chain(ac_meshes.iter()).chain(micro_meshes.iter()).chain(animal_meshes.iter()).collect();
         assert!(all_meshes.len() < 2048, "mesh ids are 11 bits in the instance custom index");
         let lawn_mesh = lawn_tile.as_ref().map(|_| pack.meshes.len() + 1);
         for (i, m) in all_meshes.iter().enumerate() {
@@ -890,8 +1026,20 @@ impl Renderer {
                 let alpha = if catalog.mesh_alpha.get(i).copied().unwrap_or(false) { MESH_ALPHA_TESTED } else { 0 };
                 MeshInfoGpu {
                     addr: [m.pos.addr, m.nrm.addr, if grid == 0 { m.idx.addr } else { 0 }, m.mat.addr, m.uv.addr],
-                    tex_set: catalog.mesh_species.get(i).copied().unwrap_or(0),
-                    flags: alpha | if Some(i) == lawn_mesh { MESH_LAWN_BLADE } else { 0 } | grid << 8,
+                    tex_set: if i >= animal_first {
+                        crate::animals::Kind::ALL.iter().rposition(|k| i - animal_first >= k.first()).unwrap_or(0) as u32
+                    } else if i >= micro_first {
+                        ((i - micro_first) / crate::globe::micro::PER_KIND) as u32
+                    } else {
+                        catalog.mesh_species.get(i).copied().unwrap_or(0)
+                    },
+                    flags: alpha | if Some(i) == lawn_mesh { MESH_LAWN_BLADE } else { 0 } | if i >= animal_first {
+                        MESH_ANIMAL
+                    } else if i >= micro_first {
+                        MESH_MICRO | if (i - micro_first) % crate::globe::micro::PER_KIND >= 3 + crate::globe::micro::LAYINGS { MESH_DROP } else { 0 }
+                    } else {
+                        0
+                    } | grid << 8,
                 }
             })
             .collect();
@@ -1271,7 +1419,7 @@ impl Renderer {
             },
         ];
         let desc_pool = unsafe {
-            gpu.device.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().pool_sizes(&pool_sizes).max_sets(9), None)?
+            gpu.device.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().pool_sizes(&pool_sizes).max_sets(10), None)?
         };
         let sets = unsafe {
             gpu.device
@@ -1299,6 +1447,11 @@ impl Renderer {
             )?
         };
         let resolve_pipe = compute_pipe(spv!("resolve.comp"), resolve_layout)?;
+        // (a compound eye's picture in its place: facet.comp, optics.glsl)
+        let facet_pipe = compute_pipe(spv!("facet.comp"), resolve_layout)?;
+        let facet_set = unsafe {
+            gpu.device.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(desc_pool).set_layouts(&[resolve_set_layout]))?[0]
+        };
         // ---- CAS sharpening (display resolution)
         let sharpen_bindings: Vec<_> = (0..2).map(|i| b(i, vk::DescriptorType::STORAGE_IMAGE, 1, vk::ShaderStageFlags::COMPUTE)).collect();
         let sharpen_set_layout = unsafe {
@@ -1416,6 +1569,8 @@ impl Renderer {
             sharpen_set,
             sharpness: 0.5,
             fade: 1.0,
+            hud: None,
+            hud_buf: Buffer::none(),
             set_layout,
             pipe_layout,
             main_set: sets[0],
@@ -1491,6 +1646,8 @@ impl Renderer {
             render_extent,
             resolve_layout,
             resolve_pipe,
+            facet_pipe,
+            facet_set,
             globe: None,
             globe_dummy: None,
             globe_view: None,
@@ -1498,6 +1655,11 @@ impl Renderer {
             ac_mats,
             ac_parts,
             ac_first,
+            micro_first,
+            micro_count,
+            micro_tiles: 0,
+            animal_first,
+            animal_draws: Vec::new(),
             ac_pose: None,
             globe_states: std::collections::HashMap::new(),
             globe_trees: 0,
@@ -2722,6 +2884,16 @@ impl Renderer {
             unsafe { self.gpu.device.update_descriptor_sets(&writes, &[]) };
         }
         // DLSS path: tonemap the denoised, upscaled output (already display resolution).
+        // a compound eye: straight from this frame's rays
+        let (fsrc, fdst) = (info(&self.tg.cur), info(&self.out_img));
+        let writes = [0u32, 1].map(|bnd| {
+            vk::WriteDescriptorSet::default()
+                .dst_set(self.facet_set)
+                .dst_binding(bnd)
+                .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
+                .image_info(if bnd == 0 { &fsrc } else { &fdst })
+        });
+        unsafe { self.gpu.device.update_descriptor_sets(&writes, &[]) };
         let (dsrc, ddst) = (info(&self.tg.dlss_out), info(&self.out_img));
         let writes = [0u32, 1].map(|bnd| {
             vk::WriteDescriptorSet::default()
@@ -2995,6 +3167,70 @@ impl Renderer {
                     self.inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0 });
                 }
             }
+            // The ground at an ant's scale (globe/micro.rs): its squares round the point under the
+            // camera, standing on the globe's ground. Each is its soil (fine close by, and with
+            // its loose crumbs there) and one laying of what lies and grows on it.
+            self.micro_tiles = 0;
+            if self.micro_count > 0 {
+                use crate::globe::micro;
+                let terrain = scene.terrain.clone();
+                let alt = ecef.length() - micro::footing(&terrain, ecef);
+                if alt < micro::CEILING {
+                    let opaque = vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE | vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE;
+                    let roads = scene.road_now.clone();
+                    let (insts, inst_data, blas, first) = (&mut self.insts, &mut self.inst_data, &self.blas, self.micro_first);
+                    let mut laid = 0;
+                    micro::with(|m| {
+                        m.near(&terrain, ecef, micro::REACH, |t, d| {
+                            if roads.as_ref().is_some_and(|b| {
+                                let p = t.origin - b.anchor;
+                                b.on_road(glam::DVec2::new(p.dot(b.east), p.dot(b.north)), 0.3)
+                            }) {
+                                return;
+                            }
+                            let col = |v: glam::DVec3| (rot * v).as_vec3();
+                            let at = glam::Affine3A::from_mat3_translation(glam::Mat3::from_cols(col(t.x), col(t.up), col(t.z)), (rot * (t.origin - ecef)).as_vec3());
+                            let k = first + t.kind as usize * micro::PER_KIND;
+                            let fine = d < micro::FINE_REACH && alt < 1.0;
+                            let mut put = |mesh: usize| {
+                                insts.push(accel::make_instance(&at, mesh as u32 | (t.hash & 0x1FFF) << 11, 1, 0, opaque, blas[mesh].addr));
+                                inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0 });
+                            };
+                            put(k + if fine { 0 } else { 1 });
+                            if fine {
+                                put(k + 2);
+                            }
+                            // (towards the edge what lies on it goes thing by thing: tri.rahit)
+                            let mesh = k + 3 + (t.hash >> 13) as usize % micro::LAYINGS;
+                            if d + micro::TILE > 0.5 * micro::REACH {
+                                let thin = vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE | vk::GeometryInstanceFlagsKHR::FORCE_NO_OPAQUE;
+                                insts.push(accel::make_instance(&at, mesh as u32 | (t.hash & 0x1FFF) << 11, 1, 2, thin, blas[mesh].addr));
+                                inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0 });
+                            } else {
+                                put(mesh);
+                            }
+                            // its dew: seen by the eye's rays alone (mask 32), a drop casts no shadow
+                            if micro::dew() && d < micro::DEW_REACH {
+                                let mesh = mesh + micro::LAYINGS;
+                                insts.push(accel::make_instance(&at, mesh as u32 | (t.hash & 0x1FFF) << 11, 32, 0, opaque, blas[mesh].addr));
+                                inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0 });
+                            }
+                            laid += 1;
+                        })
+                    });
+                    self.micro_tiles = laid;
+                }
+            }
+            // The animals of a cinematic: a part an instance. One whose share is less than whole
+            // (a wing in the blur of its beat) or that light passes (a fly's wing) is thinned
+            // ray by ray in tri.rahit; the head the camera is inside answers to shadow rays only.
+            for (k, a) in self.animal_draws.iter().enumerate() {
+                let mesh = self.animal_first + a.mesh;
+                let opaque = a.alpha > 0.999;
+                let flags = vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE | if opaque { vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE } else { vk::GeometryInstanceFlagsKHR::FORCE_NO_OPAQUE };
+                self.insts.push(accel::make_instance(&a.xform, mesh as u32 | ((k as u32 & 0x1FFF) << 11), if a.hidden { 16 } else { 1 }, if opaque { 0 } else { 2 }, flags, self.blas[mesh].addr));
+                self.inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: (a.alpha.clamp(0.0, 1.0) * 255.0) as u32, flags: 0 });
+            }
             globe_cpu = [p[0], p[1], t2.elapsed().as_secs_f64() * 1e3];
             globe_states = states;
         }
@@ -3127,7 +3363,24 @@ impl Renderer {
                 1,
             );
             d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::ALL_COMMANDS, qp, 2);
-            if dlss {
+            if globals.optic[0] > 0.5 {
+                // A fly's compound eye (optics.glsl): no denoiser, no history: every ommatidium's
+                // cell is the mean of this frame's rays of its own (facet.comp).
+                self.gpu.memory_barrier(
+                    cb,
+                    vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR | vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::TRANSFER,
+                    vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::TRANSFER_READ,
+                    vk::PipelineStageFlags2::COMPUTE_SHADER,
+                    vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE,
+                );
+                let push: [u32; 4] = [(rw as f32 / w as f32).to_bits(), (w as f32 / h as f32).to_bits(), (globals.params[2] * self.fade).to_bits(), (globals.iparams[1] == 0) as u32];
+                d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, self.facet_pipe);
+                d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, self.resolve_layout, 0, &[self.facet_set], &[]);
+                d.cmd_push_constants(cb, self.resolve_layout, vk::ShaderStageFlags::COMPUTE, 0, bytemuck::cast_slice(&push));
+                d.cmd_dispatch(cb, w.div_ceil(8), h.div_ceil(8), 1);
+                // (the denoiser's history is of another eye's picture when it takes over again)
+                self.taa_reset = true;
+            } else if dlss {
                 // DLSS Ray Reconstruction: denoise + upscale the noisy frame to display resolution.
                 self.gpu.memory_barrier(
                     cb,
@@ -3258,6 +3511,29 @@ impl Renderer {
                 }],
                 vk::Filter::NEAREST,
             );
+            if let Some(lines) = self.hud.take() {
+                // The debug overlay: its panel drawn here (a 5 x 7 dot letter at twice its size)
+                // and copied onto the window's picture.
+                let (panel, pw, ph) = hud_panel(&lines, self.swap.bgra, w, h);
+                if self.hud_buf.raw == vk::Buffer::null() {
+                    self.hud_buf = self.gpu.create_buffer((HUD_W * HUD_H * 4) as u64, vk::BufferUsageFlags::TRANSFER_SRC, gpu_allocator::MemoryLocation::CpuToGpu, "hud")?;
+                }
+                self.hud_buf.mapped()[..panel.len()].copy_from_slice(&panel);
+                d.cmd_copy_buffer_to_image(
+                    cb,
+                    self.hud_buf.raw,
+                    swap_img,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &[vk::BufferImageCopy {
+                        buffer_offset: 0,
+                        buffer_row_length: pw,
+                        buffer_image_height: 0,
+                        image_subresource: layers,
+                        image_offset: vk::Offset3D { x: 16, y: 16, z: 0 },
+                        image_extent: vk::Extent3D { width: pw, height: ph, depth: 1 },
+                    }],
+                );
+            }
             if capture {
                 d.cmd_copy_image_to_buffer(
                     cb,

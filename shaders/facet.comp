@@ -1,0 +1,67 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// A compound eye's picture (optics.glsl; in place of the denoiser and resolve.comp while the
+// camera is a fly's eye). main.rgen has traced, for every pixel, one ray drawn from the cone
+// of the ommatidium that looks that way. An ommatidium has no picture inside it: it reports
+// one value, the light its cone takes in. So every pixel of an ommatidium's cell shows the
+// mean of that ommatidium's rays (taken from round the middle of its cell, where every pixel
+// is its), and the mosaic is drawn as cells: each a little darker towards its rim, a way of
+// showing where one ommatidium ends and the next begins (the fly sees no rims).
+#include "optics.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, rgba16f) uniform readonly image2D curImg; // this frame's rays (render resolution)
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D outImg;
+
+layout(push_constant) uniform FacetPC {
+    float scale;    // render pixels per output pixel
+    float aspect;
+    float exposure;
+    uint tonemap;
+} pc;
+
+vec3 aces(vec3 x) {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+// A place of the picture -> render pixels.
+vec2 toPixel(vec2 s, vec2 size) { return (vec2(s.x / pc.aspect, -s.y) * 0.5 + 0.5) * size; }
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(outImg);
+    if (any(greaterThanEqual(p, outSize))) return;
+    vec2 inSize = vec2(imageSize(curImg));
+    vec2 ndc = (vec2(p) + 0.5) / vec2(outSize) * 2.0 - 1.0;
+    vec2 s = vec2(ndc.x * pc.aspect, -ndc.y);
+    vec3 axis, look = flyDir(s, pc.aspect);
+    vec2 cell, at;
+    float side, dphi;
+    if (!flyFacet(look, axis, cell, at, side, dphi)) {
+        imageStore(outImg, p, vec4(0.0, 0.0, 0.0, 1.0));
+        return;
+    }
+    // the cell in the picture: its middle, and how far its neighbours' middles are
+    vec2 mid = toPixel(flyPlace(axis, pc.aspect), inSize);
+    float d1, d2;
+    vec3 n1 = flyAxis(cell + vec2(1.0, 0.0), d1), n2 = flyAxis(cell + vec2(0.5, 0.8660254), d2);
+    n1.x *= side;
+    n2.x *= side;
+    float reach = 0.5 * min(distance(mid, toPixel(flyPlace(n1, pc.aspect), inSize)), distance(mid, toPixel(flyPlace(n2, pc.aspect), inSize)));
+    // the mean of its rays: a spiral of taps over the middle 70% of the cell
+    const int TAPS = 40;
+    vec3 sum = vec3(0.0);
+    for (int k = 0; k < TAPS; ++k) {
+        float r = sqrt((float(k) + 0.5) / float(TAPS)) * 0.7 * reach, a = float(k) * 2.3999632;
+        ivec2 q = clamp(ivec2(mid + r * vec2(cos(a), sin(a))), ivec2(0), ivec2(inSize) - 1);
+        sum += imageLoad(curImg, q).rgb;
+    }
+    vec3 hdr = sum / float(TAPS);
+    // the cell's rim (the largest of the hexagon's three distances from its middle: 0.5 at an edge)
+    vec2 o = at - cell;
+    float edge = max(abs(o.x), max(abs(0.5 * o.x + 0.8660254 * o.y), abs(0.5 * o.x - 0.8660254 * o.y)));
+    // (not where the two eyes' fields meet straight ahead: a cell cut by that line has no rim there)
+    hdr *= mix(1.0, 0.55, smoothstep(0.36, 0.5, edge) * smoothstep(0.3, 0.8, abs(look.x) / dphi));
+    vec3 c = pc.tonemap != 0u ? pow(aces(hdr * pc.exposure), vec3(1.0 / 2.2)) : clamp(hdr, 0.0, 1.0);
+    imageStore(outImg, p, vec4(c, 1.0));
+}

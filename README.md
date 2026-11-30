@@ -807,6 +807,57 @@ so far:
   - **It costs nothing**: ground that lies wholly under snow skips the scanned-ground texturing
     it would hide, so a snowed-in view traces faster than the same view without snow (the Alps
     valley above at 1080p on an RTX 5080: 6.6 ms with snow, 7.1 ms with `SI_SNOW=off`).
+- **The ground at an ant's scale (work in progress).** From standing height the ground is a
+  picture: the scans are a millimetre a texel, and flat. Take the camera down to a centimetre
+  (`--at` and `--views` accept heights down to 2 mm; flying slows to an ant's pace near the
+  ground) and it has to be a place.
+
+  | | |
+  |---|---|
+  | ![2 cm](docs/images/micro/litter_2cm.jpg) 2 cm over the litter of the Białowieża forest | ![1 cm](docs/images/micro/sand_1cm.jpg) 1 cm over the sand of the Sahara (`--lens 1.2`) |
+  | ![30 cm](docs/images/micro/floor_30cm.jpg) The same forest floor from 30 cm | ![1 cm](docs/images/micro/poppies_1cm.jpg) Poppies, from the litter under them |
+
+  - **Real geometry round the camera** (`src/globe/micro.rs`), 3.4 million triangles generated
+    at start-up in a fifth of a second, drawn as instances of 16 cm squares out to 1.9 m:
+    - the soil, a surface of packed crumbs (humus), finer crumbs with worm casts (grassland) or
+      grains (sand), a quarter of a millimetre a cell within 30 cm and a millimetre beyond,
+      with loose crumbs and grains lying on it;
+    - under trees, the litter of some autumns: dead leaves of four outlines (oak, hornbeam,
+      lime, aspen), the old ones limp and lying along what is under them, this year's stiff,
+      cupped and curled; pieces of leaves, stalks, twigs with side shoots, a cushion of moss in
+      shoots of whorled leaflets;
+    - in the open, tufts of folded, arching grass blades over last year's thatch;
+    - on bare ground, pebbles half sunk in the sand and coarse grains.
+
+    What a square is comes from the land cover there, in patches of half a metre.
+  - **It stands on the globe's own ground.** The squares are placed on the triangles of the
+    finest terrain tiles (worked out again on the CPU), sheared to their slope, on a grid fixed
+    to the Earth, so nothing swims as the camera moves. The camera's height is over the soil or
+    the leaves lying on it.
+  - **The soil keeps the land's colour.** A hit on the micro soil looks up the globe's ground
+    under it (one short ray, `main.rgen`) and takes its colour: the scan that the land shows
+    from further off, now on real relief with real shadows. Leaves, twigs, moss, blades and
+    stones are coloured from what they are (`shaders/micro.glsl`): veins that stand out of a
+    leaf, lichen on a twig, a mineral per grain.
+  - **The edge** is where a pixel is wider than a crumb: there what lies on the ground drops
+    out thing by thing (`tri.rahit`), and the scanned ground carries on.
+  - **A lens** (`--lens mm[,focus m]`): rays leave from an opening of that diameter and meet
+    in the plane in focus (by default the ground the camera looks at), the shallow focus of a
+    macro photograph. `--ev stops` exposes for the shade of a forest floor.
+  - **Cost:** none measured: the forest view above at 1080p on an RTX 5080 traces in 6.8 ms
+    with the micro ground and 7.2 ms without (`--micro off`).
+- **From a Fly to a Planet (`--cine cines/fly_to_planet.txt`).** One continuous take through
+  all of the above: from a grain of soil by Lake Eildon, Victoria, seen through a bush fly's
+  compound eyes (every ommatidium a traced cone), into the eye of the welcome swallow that
+  takes it, into the eye of the Australian hobby that takes the swallow, and up until the whole
+  Earth is in the picture. A reusable sequencer (`src/cine.rs`), procedural animals
+  (`src/animals.rs`), the eyes' optics (`shaders/optics.glsl`), dew that refracts; 60 fps at
+  1440p in DLSS Performance on an RTX 5080. How it works, what is measured and what is
+  approximated, the references, the timings and how to record it: [docs/cinematic.md](docs/cinematic.md).
+
+  | | |
+  |---|---|
+  | ![fly](docs/images/cine/fly_open.jpg) Through the fly's eyes | ![earth](docs/images/cine/earth.jpg) Where it ends |
 - **`--site lat,lon`: a real place in the forest renderer.** The local tangent plane at that point
   (with the Earth's curvature), heights from GLO-30 / ETOPO, lakes and rivers from WorldCover,
   streams from a priority-flood drainage of the real 30 m heights, and the forest grown only where
@@ -1036,6 +1087,12 @@ cargo run --release
 | `--spacing 7 --radius 8000` | forest scene: canopy tree spacing and forest radius (m, the defaults) |
 | `--sharpen 0.5`, `--no-taa` | post-processing |
 | `--clouds on\|off`, `--cloud-cover 0.45` | volumetric clouds, in every scene, and how much of the sky they cover (0-1; on the globe before the weather systems and latitude belts); key U toggles them (off in the forest scenes: the painted sky) |
+| `--cine file [--cine-stage name] [--cine-hud]` | globe: play a cinematic sequence (see [docs/cinematic.md](docs/cinematic.md) for all its options) |
+| `--dew on\|off` | globe: dew on the micro ground (drops of water that refract and reflect) |
+| `--cover-map lat,lon,span m[,cells]` | print the land cover and heights round a place, and exit |
+| `--micro on\|off` | globe: the ground at an ant's scale round the camera (on by default; see [The Earth](#the-earth-a-11-globe-and-real-places)) |
+| `--lens 1.2[,0.05]` | a lens with an opening of that many mm (shallow focus), focused at that many metres (default: the ground the camera looks at) |
+| `--ev 1.5` | exposure, in stops over the scene's own |
 | `--tree-thinning smooth\|stepped` | globe: how distant trees thin out (see [Trees to the horizon](#the-earth-a-11-globe-and-real-places)); key N toggles it |
 | `--shot out.png --frames N --cam x,y,z,yaw,pitch` | render N frames, save, print timings and the GPU profile, exit |
 | `--views "x,h,z,yaw,pitch[,lod,debug];..."` | several cameras in one run (h above ground), one screenshot each |
@@ -1107,6 +1164,7 @@ cargo run --release
 | H | sharpening strength |
 | Arrow keys | sun azimuth / elevation |
 | `-` `=` | exposure |
+| Z / X | close / open the lens (`--lens`): deeper or shallower focus; closed all the way is a pinhole |
 | O | AO rays per pixel |
 | P | print the camera as `--cam` (globe: as `--at`) |
 | M (site mode) | back to the globe above the same place |
@@ -1172,6 +1230,8 @@ src/
   cloudnoise.rs the clouds' tiling 3D Perlin-Worley / Worley noise, built once and cached
   world.rs      the forest scene: terrain (eroded or a real site), succession (cached), scatter,
                 ground masks; the park (--park)
+  cine.rs       --cine: deterministic cinematic sequences (actors' paths, cameras, optics, stages)
+  animals.rs    the fly, the swallow and the hobby: part meshes, poses from how they fly
   lawn.rs       --lawn: the tile of grass blades and the layout of its baked views
   biome.rs      --biome presets for the eroded terrain: species roles, understory, ground scans, climate
   erosion.rs    uplift + stream-power erosion, priority flood, drainage, river polylines
@@ -1186,6 +1246,7 @@ src/
     scene.rs      streaming, pooled GPU storage, BLAS builds in the frame, TLAS instances
     tiles.rs      cube-sphere quadtree, tile meshes, shoreline fields
     forest.rs     tree and understory tiles, species by biome
+    micro.rs      the ground at an ant's scale: soil, litter, moss, blades, pebbles, dew round the camera
     ocean.rs      the FFT sea (spectrum, cascades, whitecaps) on its own thread
     sky.rs        UTC clock, sun and moon positions, moonlight
     etopo.rs / dem.rs / landcover.rs / biomes.rs   the data readers
@@ -1195,7 +1256,7 @@ shaders/
   main.rgen (+ SER variant)  bake.rgen  tri.rchit  tri.rahit  impostor.rint  impostor.rchit
   miss.rmiss  shadow.rmiss  taa.comp  resolve.comp  sharpen.comp  mip.comp  bcenc.comp
   globe.rchit  aircraft.rchit  aircraft.rahit  (+ rt.glsl, globals.glsl, shared.glsl, lawn.glsl,
-  lawnh.glsl, globe.glsl, atmosphere.glsl, clouds.glsl, aircraft.glsl)
+  lawnh.glsl, globe.glsl, atmosphere.glsl, clouds.glsl, aircraft.glsl, micro.glsl, animals.glsl, optics.glsl)  facet.comp
 tools/   asset converters, the Earth data downloader, comparisons, tour recording (see Tools)
 tours/   tour files for --tour
 ```
@@ -1206,6 +1267,15 @@ tours/   tour files for --tour
   from directly below at close range (forced below their mesh distance) still show some vertical
   streaking. At the default LOD those plants are meshes.
 - **No wind:** the Megaplant and Megascans wind data is ignored.
+- **The ground at an ant's scale** is a first pass. The litter is dry leaves only: nothing is
+  wet, torn or eaten, there are no needles under conifers (every forest floor is a broadleaf
+  one), no fungi, no animals. Leaves are single surfaces without thickness. What grows there is
+  only moss and grass: the globe's own flowers and ferns stand in it at their own scale, with
+  the detail they have from standing height. Three kinds of ground (forest floor, grassland,
+  bare sand) stand for all the land cover; snow, roads, towns and water have none. Where two
+  terrain triangles meet at an angle, neighbouring squares meet with a step of a millimetre or
+  so. From standing height the 1.9 m circle of real litter can be told from the scan beyond it.
+  With a lens, far foliage keeps some grain.
 - **Repeating grass patches:** three patch layouts per grass species can be noticed from high up.
 - **Lawn (`--lawn`):** beyond the real blades around the camera the grass is a layer inside the
   ground: it does not hide the feet of trunks and rocks, cast shadows on them or stand against

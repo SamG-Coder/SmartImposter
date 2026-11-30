@@ -1,0 +1,130 @@
+# From a Fly to a Planet: one take, from a grain of soil to the whole Earth (src/cine.rs).
+#
+#   smart_imposter --cine cines/fly_to_planet.txt --fullscreen --size 2560x1440
+#   ... --cine-stage swallow        one stage alone (fly, swallow, hobby, space)
+#   ... --cine-from hobby           from a stage to the end
+#   ... --cine-watch hobby,1.2      look at an actor from outside instead of through its eye
+#   ... --cine-hud                  the debug overlay
+#   ... --cine-stills "12;40;90" --shot shots/x.png   stills of those seconds
+#
+# The place: a grass clearing on an arm of Lake Eildon near Bonnie Doon, Victoria, Australia.
+# Positions are metres east and north of the site; heights are over the ground there.
+cine From a Fly to a Planet
+site -37.02014 145.88319
+clock 2026-10-18 8.8 cover=0.3
+dew on
+end 174
+
+stage fly 0
+stage swallow 38
+stage hobby 78
+stage space 112
+
+# ---- an Australian bush fly: resting on the soil between the grass, then up through the
+# blades and out over the clearing, a metre or two up, in straight stretches and sharp turns
+actor fly fly
+key 0     0.83  -0.31  ground yaw=330
+key 9     0.83  -0.31  ground
+key 10    0.80  -0.26  0.030
+key 11    0.70  -0.10  0.045
+key 12    0.78   0.08  0.040
+key 13    0.62   0.22  0.060
+key 14    0.66   0.42  0.050
+key 15    0.45   0.55  0.070
+key 16    0.40   0.80  0.060
+key 17.5  0.15   1.00  0.090
+key 19    0.05   1.35  0.120
+key 20.5 -0.20   1.70  0.200
+key 22   -0.50   2.40  0.45
+key 24   -1.50   4.00  0.90
+key 27   -3.50   7.50  1.40
+key 30   -6.00  12.00  1.80
+key 33   -7.00  17.00  2.00
+key 36   -5.00  22.00  2.20
+key 38   -3.00  25.00  2.10
+key 39   -1.50  27.00  2.00
+
+# ---- a welcome swallow: in from over the lake, low and fast; takes the fly; then on over the
+# grass, between the trees, out over the water and up
+actor swallow swallow
+key 27   -70   110   5.0
+key 31   -45    70   2.5
+key 34   -25    45   1.5
+key 36.5 -10    30   2.4
+key 38    -3    25   2.1
+key 40     8    10   1.6
+key 43    25   -20   2.5
+key 46    40   -55   4.0
+key 49    15   -85   5.0
+key 52   -30   -95   4.0
+key 55   -75   -70   3.0
+key 58  -120   -40   1.2
+key 61  -150     0   0.6
+key 64  -165    45   1.0
+key 67  -150    90   6.0
+key 70  -110   130  18.0
+key 73   -60   150  32.0
+key 76   -10   140  45.0
+key 78    20   120  50.0
+key 80    35   100  52.0
+catch fly 38
+watch fly 34.5 38
+
+# ---- an Australian hobby: waiting on high, stoops on the swallow, takes it in its feet, and
+# rings up over the lake on the morning's first lift
+actor hobby hobby
+key 66    250   400  260
+key 70    180   300  222
+key 74    110   210  150
+key 76.5   55   150   86
+key 78     20   120   50
+key 81.5   13    73   52
+key 85.5   35    20   66
+key 89.5   13   -33   84
+key 93.5  -40   -55  102
+key 97.5  -93   -33  120
+key 101.5 -115   20  138
+key 105.5 -93    73  156
+key 109.5 -40    95  174
+key 113.5  13    73  192
+key 117.5  35    20  210
+key 121.5  13   -33  228
+key 125.5 -40   -55  246
+key 129.5 -93   -33  264
+key 133.5 -115   20  282
+key 137.5 -93    73  300
+key 141.5 -40    95  318
+key 145.5  13    73  336
+key 149.5  35    20  354
+catch swallow 78
+watch swallow 74 78
+
+# ---- the camera: in the fly's eyes, the swallow's, the hobby's; then free of them all
+cam 0    eye fly      optic=compound
+cam 38   eye swallow  optic=swallow blend=0.5 dark=0.25
+cam 78   eye hobby    optic=hobby   blend=0.5 dark=0.25
+cam 112  free   30   80  235      heading=200 pitch=-18 fov=58 blend=7
+cam 123  free  -20   10  420      heading=205 pitch=-32 fov=55
+cam 134  free    0    0  1800     heading=230 pitch=-55 fov=52
+cam 141  free    0    0  15000    heading=280 pitch=-75 fov=50
+cam 147  free    0    0  150000   heading=330 pitch=-86 fov=48
+cam 154  free    0    0  1.5e6    heading=355 pitch=-90 fov=44
+cam 162  free -300000 300000  8.0e6  heading=360 pitch=-90 fov=44
+# (the last of it from a little north-west of the site: Australia in the middle of the disc)
+cam 172  free -900000 900000  1.6e7  heading=360 pitch=-90 fov=44
+
+# where an eye looks from straight ahead: yaw to the right, pitch up (degrees)
+gaze 0    0    0
+gaze 39   0   -3
+gaze 79   0   -8
+gaze 90  25  -22
+gaze 110 40  -28
+
+# exposure, in stops over the scene's own
+ev 0    0.8
+ev 20   0.8
+ev 26   0.2
+ev 38   0.0
+ev 130  0.0
+ev 150  0.0
+ev 172  0.3

@@ -1303,7 +1303,8 @@ impl GlobeScene {
             out.push(accel::make_instance(
                 &place(t.center),
                 k as u32,
-                1,
+                // (bit 8: main.rgen looks up the ground under the micro soil, globe/micro.rs)
+                9,
                 SBT_GLOBE_TERRAIN,
                 vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE | vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE,
                 t.blas_addr,
