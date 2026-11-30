@@ -1017,6 +1017,30 @@ void main() {
         ao = mix(ao, 0.55, canopy);
         snowS *= 1.0 - canopy;
     }
+    // A marsh's reeds and sedges thin out with distance as the trees do (forest.rs: all of them
+    // to UNDER_RADIUS, 700 m, a quarter to UNDER_FAR, 1500 m, none beyond), and what they stand
+    // in is mud: where they stopped a wetland was brown bare ground, and the green ended at a
+    // line across the land. The ground has the colour of those left out, as a far forest has
+    // its crowns'.
+    if (!water && cover && C.x > 0.02) {
+        vec3 pr = p - gl_WorldRayOriginEXT;
+        float hd = length(pr - up * dot(pr, up));
+        // (in full before the last of the near plants: their tiles end raggedly, some at 650 m)
+        float far = smoothstep(330.0, 620.0, hd);
+        if (far > 0.0) {
+            // (dark: a stand of reeds seen from above is its own shade as much as its leaves.
+            // And in stands with the mud showing between them, as the plants near by grow: one
+            // even green was a lawn laid over the marsh.)
+            float tone = fbmN((uvm + gBase) * 0.012 + 47.0, 3);
+            // (stands of the size the plants near by make: clumps of some metres with gaps)
+            float stand = smoothstep(0.36, 0.56, fbmN((uvm + gBase) * 0.16 + 13.0, 3) * 0.6 + fbmN((uvm + gBase) * 0.55 + 5.0, 2) * 0.4);
+            stand = mix(stand, 0.72, smoothstep(1.5, 9.0, footprint)); // (their mean, from where they are under a pixel)
+            vec3 reeds = mix(vec3(0.016, 0.024, 0.007), vec3(0.011, 0.020, 0.006), tone);
+            float k = 0.95 * C.x * far * stand * (1.0 - snowS);
+            alb = mix(alb, reeds, k);
+            ao = mix(ao, 0.6, k);
+        }
+    }
     // Roads (roads.glsl): painted on the ground where OpenStreetMap has one. A road wins over
     // mapped water (causeways, and bridges as far as the ground reaches): the 10 m land cover
     // often has water where a narrow fill carries a road.
