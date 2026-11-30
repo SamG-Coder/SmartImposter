@@ -168,6 +168,15 @@ thread_local! {
         std::cell::RefCell::new((std::array::from_fn(|_| ((i32::MIN, 0), None)), 0));
 }
 
+/// A worker's recent nodes of a lattice field (`Terrain::lattice`): direct-mapped by the node.
+type Nodes = Vec<(i64, i64, f32)>;
+const NODES: usize = 16384;
+
+thread_local! {
+    /// The tree cover and the wetness round the lattice nodes this worker has asked for lately.
+    static FIELDS: std::cell::RefCell<[Nodes; 2]> = std::cell::RefCell::new([vec![(i64::MIN, 0, 0.0); NODES], vec![(i64::MIN, 0, 0.0); NODES]]);
+}
+
 pub struct Glo30 {
     dir: PathBuf,
     /// tiles on disk
@@ -278,13 +287,64 @@ impl Glo30 {
         Some(t)
     }
 
+    /// The stored sample nearest a place (half metres); None where its tile is missing.
+    fn raw(&self, lat: f64, lon: f64) -> Option<i16> {
+        let r = (((90.0 - lat) * ROWS as f64).floor() as i64).clamp(0, 180 * ROWS - 1);
+        let tlat = (89 - r.div_euclid(ROWS)) as i32;
+        let w = cols_at(tlat);
+        let c = (((lon + 180.0) * w as f64).floor() as i64).rem_euclid(360 * w);
+        self.with_tile((tlat, (c.div_euclid(w) - 180) as i32), |t| t.data[(r.rem_euclid(ROWS) * t.w + c.rem_euclid(w)) as usize])
+    }
+
+    /// Is the ground here the flat of a water body? GLO-30 gives a lake or reservoir one height
+    /// all over (the radar gets no echo off still water, and the surface is filled in level);
+    /// real ground is never the same to the half metre over 150 m each way. So: land above the
+    /// sea whose 5 x 5 stored samples round the place are all one value.
+    pub fn flat(&self, lat: f64, lon: f64) -> bool {
+        let Some(v) = self.raw(lat, lon) else { return false };
+        if v <= 0 {
+            return false;
+        }
+        let step = 1.0 / ROWS as f64;
+        let wide = step / lat.to_radians().cos().max(0.2);
+        (-2..=2).all(|j| (-2..=2).all(|i| self.raw(lat + j as f64 * step, lon + i as f64 * wide) == Some(v)))
+    }
+
+    /// `flat` as a smooth figure (0..1): between the four stored samples round a place, so the
+    /// edge of a water body found this way (where it passes 0.5) runs between the samples, not
+    /// along their 30 m squares.
+    pub fn flatness(&self, lat: f64, lon: f64) -> f32 {
+        let step = 1.0 / ROWS as f64;
+        let fy = (90.0 - lat) * ROWS as f64 - 0.5;
+        let r0 = fy.floor();
+        let tlat = (89 - (r0 as i64).div_euclid(ROWS)).clamp(-90, 89) as i32;
+        let wide = 1.0 / cols_at(tlat) as f64;
+        let fx = (lon + 180.0) / wide - 0.5;
+        let c0 = fx.floor();
+        let (ty, tx) = ((fy - r0) as f32, (fx - c0) as f32);
+        let at = |j: f64, i: f64| self.flat(90.0 - (r0 + j + 0.5) * step, (c0 + i + 0.5) * wide - 180.0) as u32 as f32;
+        let (a, b, c, d) = (at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0), at(1.0, 1.0));
+        if a + b + c + d == 0.0 {
+            return 0.0;
+        }
+        (a + (b - a) * tx) * (1.0 - ty) + (c + (d - c) * tx) * ty
+    }
+
     /// Elevation (m), bicubic (Catmull-Rom); None where a needed tile is missing. Rows are 1"
     /// apart everywhere; each row is interpolated at its own tile's column spacing, so tiles of
     /// different widths (above 50 degrees) join without seams.
     pub fn height(&self, lat: f64, lon: f64) -> Option<f32> {
+        self.height_slope(lat, lon).map(|h| h.0)
+    }
+
+    /// `height`, and how steep the ground is there (rise over run): the same curve's slope.
+    pub fn height_slope(&self, lat: f64, lon: f64) -> Option<(f32, f32)> {
         let cr = |p0: f32, p1: f32, p2: f32, p3: f32, t: f32| {
             p1 + 0.5 * t * (p2 - p0 + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)))
         };
+        // (the curve's rate of change, per sample)
+        let dcr = |p0: f32, p1: f32, p2: f32, p3: f32, t: f32| 0.5 * (p2 - p0) + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) + 1.5 * t * t * (3.0 * (p1 - p2) + p3 - p0);
+        let mut drows = [0f32; 4];
         let fy = (90.0 - lat) * ROWS as f64;
         let y0 = fy.floor();
         let ty = (fy - y0) as f32;
@@ -315,9 +375,65 @@ impl Glo30 {
                 }
             }
             rows[k] = cr(p[0], p[1], p[2], p[3], tx);
+            // (per metre east: a column is 1 / w of a degree of longitude)
+            drows[k] = dcr(p[0], p[1], p[2], p[3], tx) * w as f32 / (111_320.0 * (lat.to_radians().cos() as f32).max(0.05));
         }
-        Some(cr(rows[0], rows[1], rows[2], rows[3], ty))
+        let east = cr(drows[0], drows[1], drows[2], drows[3], ty);
+        let south = dcr(rows[0], rows[1], rows[2], rows[3], ty) * ROWS as f32 / 111_320.0;
+        Some((cr(rows[0], rows[1], rows[2], rows[3], ty), (east * east + south * south).sqrt()))
     }
+}
+
+fn hash3(x: i64, y: i64, z: i64) -> f32 {
+    let mut h = (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (y as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ (z as u64).wrapping_mul(0x1656_67B1_9E37_79F9);
+    h ^= h >> 31;
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= h >> 29;
+    (h >> 40) as f32 / (1u64 << 24) as f32
+}
+
+/// Smooth value noise in space (0..1), one cell a unit.
+fn noise3(p: glam::DVec3) -> f32 {
+    let c = p.floor();
+    let f = (p - c).as_vec3();
+    let u = f * f * (glam::Vec3::splat(3.0) - 2.0 * f);
+    let (x, y, z) = (c.x as i64, c.y as i64, c.z as i64);
+    let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let x00 = l(hash3(x, y, z), hash3(x + 1, y, z), u.x);
+    let x10 = l(hash3(x, y + 1, z), hash3(x + 1, y + 1, z), u.x);
+    let x01 = l(hash3(x, y, z + 1), hash3(x + 1, y, z + 1), u.x);
+    let x11 = l(hash3(x, y + 1, z + 1), hash3(x + 1, y + 1, z + 1), u.x);
+    l(l(x00, x10, u.y), l(x01, x11, u.y), u.z)
+}
+
+/// The relief that 30 m heights do not have (m, about zero): the curve through them is a
+/// smooth sheet, and real ground under a slope is cut by gullies, stepped by outcrops and
+/// heaped into hummocks. Added to the heights everywhere they are asked for (the mesh, the
+/// trees, the camera), fixed to the Earth: creased valleys 150 m and 64 m apart and bumps of
+/// 28 m, as strong as the ground is steep (none on a plain or a lake, a few decimetres on
+/// rolling pasture, metres on a mountainside). Heights `spacing` metres apart leave out the
+/// relief they are too far apart to show.
+fn relief(lat: f64, lon: f64, slope: f32, spacing: f64) -> f32 {
+    let t = ((slope - 0.012) / 0.32).clamp(0.0, 1.0);
+    let steep = t * t * (3.0 - 2.0 * t);
+    if steep <= 0.0 {
+        return 0.0;
+    }
+    let (la, lo) = (lat.to_radians(), lon.to_radians());
+    let p = glam::DVec3::new(la.cos() * lo.cos(), la.cos() * lo.sin(), la.sin()) * super::tiles::R_EARTH;
+    let mut h = 0.0;
+    for (k, (wave, weight)) in [(150.0f64, 1.0f32), (64.0, 0.5), (28.0, 0.22)].into_iter().enumerate() {
+        // (cells a fifth of the wave apart show it; two fifths apart do not)
+        let keep = 1.0 - (((spacing / wave) as f32 - 0.2) / 0.2).clamp(0.0, 1.0);
+        if keep <= 0.0 {
+            continue;
+        }
+        let v = noise3(p / wave + glam::DVec3::splat(17.3 * k as f64));
+        // the two larger: creases along their lows (gullies between rounded spurs)
+        let f = if k < 2 { 2.0 * (2.0 * v - 1.0).abs() - 1.0 } else { 2.0 * v - 1.0 };
+        h += weight * keep * f;
+    }
+    2.8 * steep * h
 }
 
 /// All elevation sources.
@@ -340,7 +456,84 @@ impl Terrain {
 
     /// RESOLVE biome number at lat / lon (biomes.rs; 0 = none or no biome data).
     pub fn biome(&self, lat: f64, lon: f64) -> u8 {
-        self.biomes.as_ref().map(|b| b.biome(lat, lon)).unwrap_or(0)
+        let b = self.biomes.as_ref().map(|b| b.biome(lat, lon)).unwrap_or(0);
+        // (the biome map's 3.7 km cells miss small islands: in the tropics an island with no
+        // biome is a tropical one, not the birch and spruce of "no data")
+        if b == 0 && lat.abs() < 23.5 && self.biomes.is_some() { super::biomes::TROPICAL_MOIST } else { b }
+    }
+
+    /// Is the sea round a place the clear water of a tropical ocean island (0..1): in the
+    /// tropics, with deep ocean (over 1000 m) most of the way round at 20 and 45 km? The lagoon
+    /// of an atoll or a high island's reef, not the shelf sea off a continent (Florida Bay, the
+    /// Gulf of Carpentaria: green and turbid).
+    pub fn clear_sea(&self, lat: f64, lon: f64) -> f32 {
+        let s = |e0: f32, e1: f32, x: f32| {
+            let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let tropic = 1.0 - s(24.0, 31.0, lat.abs() as f32);
+        if tropic <= 0.0 {
+            return 0.0;
+        }
+        let mut deep = 0;
+        for r in [20_000.0f64, 45_000.0] {
+            for k in 0..8 {
+                let a = k as f64 * std::f64::consts::FRAC_PI_4 + r;
+                let (la, lo) = (lat + r * a.cos() / 111_320.0, lon + r * a.sin() / (111_320.0 * lat.to_radians().cos().max(0.2)));
+                deep += (self.etopo.height(la, lo) < -1000.0) as u32;
+            }
+        }
+        tropic * s(0.2, 0.55, deep as f32 / 16.0)
+    }
+
+    /// A land cover figure that changes slowly over the ground, read as a smooth field: its
+    /// value at the nodes of a lattice `step` degrees apart (worked out once per node and worker,
+    /// kept), bilinear between them. The same for a place whoever asks, at any tile level: tiles
+    /// agree along their edges. (Asked for per height sample, the 144 land cover reads of a 120 m
+    /// average were most of the time a terrain or tree tile took to make.)
+    fn lattice(&self, which: usize, scale: i64, step: f64, lat: f64, lon: f64, node: impl Fn(f64, f64) -> f32) -> f32 {
+        let (fy, fx) = (lat / step, lon / step);
+        let (y0, x0) = (fy.floor(), fx.floor());
+        let (ty, tx) = ((fy - y0) as f32, (fx - x0) as f32);
+        let at = |iy: i64, ix: i64| -> f32 {
+            // (the lattice's scale is part of a node's name: its row, above the bits a row uses)
+            let row = iy + (scale << 40);
+            let slot = (((row as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (ix as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)) >> 50) as usize % NODES;
+            if let Some(v) = FIELDS.with(|f| {
+                let e = f.borrow()[which][slot];
+                (e.0 == row && e.1 == ix).then_some(e.2)
+            }) {
+                return v;
+            }
+            let v = node(iy as f64 * step, ix as f64 * step);
+            FIELDS.with(|f| f.borrow_mut()[which][slot] = (row, ix, v));
+            v
+        };
+        let (y0, x0) = (y0 as i64, x0 as i64);
+        let (a, b, c, d) = (at(y0, x0), at(y0, x0 + 1), at(y0 + 1, x0), at(y0 + 1, x0 + 1));
+        (a + (b - a) * tx) * (1.0 - ty) + (c + (d - c) * tx) * ty
+    }
+
+    /// The tree cover round a place (0..1), for heights `spacing` metres apart: over the ~120 m
+    /// round it for close samples, over twice as much for every doubling of the spacing past
+    /// 40 m (far terrain asks about a wider piece of ground, and reads coarser land cover for
+    /// it: the cost of a height stays the same at every distance).
+    pub fn canopy(&self, lat: f64, lon: f64, spacing: f64) -> f32 {
+        let k = (spacing / 40.0).log2().ceil().clamp(0.0, 5.0) as i64;
+        let scale = (1i64 << k) as f64;
+        let step = scale * 80.0 / 111_320.0;
+        self.lattice(0, k, step, lat, lon, |la, lo| self.cover.share(la, lo, 120.0 * scale, 3, super::landcover::TREE))
+    }
+
+    /// How wet the ground is round a place, for places `spacing` metres apart: the share of
+    /// water and wetland in the ~60 m round it (twice as much for every doubling of the spacing
+    /// past 30 m, as `canopy`).
+    pub fn wetness(&self, lat: f64, lon: f64, spacing: f64) -> f32 {
+        let k = (spacing / 30.0).log2().ceil().clamp(0.0, 6.0) as i64;
+        let scale = (1i64 << k) as f64;
+        self.lattice(1, k, scale * 40.0 / 111_320.0, lat, lon, |la, lo| {
+            self.cover.share(la, lo, 60.0 * scale, 3, super::landcover::WATER) + self.cover.share(la, lo, 60.0 * scale, 3, 8)
+        })
     }
 
     /// Elevation (m): 30 m data where its tiles exist, ETOPO elsewhere. GLO-30 flattens the sea to
@@ -353,16 +546,23 @@ impl Terrain {
     /// trees stand on the ground, a forest is not a raised carpet that slopes into the water under
     /// its trees, and their trunks meet the waterline. Land stays above the water it borders.
     pub fn height(&self, lat: f64, lon: f64) -> f32 {
+        self.height_for(lat, lon, 0.0)
+    }
+
+    /// `height` for samples `spacing` metres apart (the canopy is taken off over a piece of
+    /// ground that fits the spacing).
+    fn height_for(&self, lat: f64, lon: f64, spacing: f64) -> f32 {
         let coarse = self.etopo.height(lat, lon);
-        match self.glo.height(lat, lon) {
-            Some(fine) if !(fine == 0.0 && coarse < 0.0) => {
+        match self.glo.height_slope(lat, lon) {
+            Some((fine, slope)) if !(fine == 0.0 && coarse < 0.0) => {
                 if fine <= 0.0 {
                     return fine;
                 }
+                let fine = fine + relief(lat, lon, slope, spacing);
                 // (the cover of the ~120 m around, squared: the radar's 30 m cells only rise to the
                 // canopy over closed forest; a clump in a meadow, or a forest's edge, barely shows
                 // in them, and taking its full height off dug a pit under it)
-                let tree = self.cover.fractions(lat, lon, 120.0).map(|f| f[super::landcover::TREE]).unwrap_or(0.0);
+                let tree = self.canopy(lat, lon, spacing);
                 if tree <= 0.0 {
                     return fine;
                 }
@@ -379,7 +579,7 @@ impl Terrain {
         if spacing > 400.0 {
             self.etopo.height(lat, lon)
         } else {
-            self.height(lat, lon)
+            self.height_for(lat, lon, spacing)
         }
     }
 
@@ -414,5 +614,39 @@ fn canopy_excess(biome: u8, lat: f64) -> f32 {
         b::SAVANNA | b::MEDITERRANEAN | b::TEMPERATE_GRASSLAND => 6.0,
         b::TUNDRA | b::DESERT => 3.0,
         _ => 8.0,
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+
+    /// `cargo test --release bench_heights -- --ignored --nocapture`: what a height costs, and
+    /// each part of it (needs assets/earth).
+    #[test]
+    #[ignore]
+    fn bench_heights() {
+        let t = Terrain::load(Path::new("assets/earth")).unwrap();
+        let pts: Vec<(f64, f64)> = (0..200_000).map(|k| (-37.05 + 0.02 * ((k * 7919) % 1000) as f64 / 1000.0, 145.90 + 0.02 * ((k * 104729) % 1000) as f64 / 1000.0)).collect();
+        let time = |name: &str, f: &dyn Fn(f64, f64) -> f32| {
+            let mut s = 0.0f32;
+            for &(a, b) in &pts[..2000] {
+                s += f(a, b);
+            }
+            let c = std::time::Instant::now();
+            for &(a, b) in &pts {
+                s += f(a, b);
+            }
+            println!("{name:>10}: {:6.0} ns  ({s})", c.elapsed().as_nanos() as f64 / pts.len() as f64);
+        };
+        time("etopo", &|a, b| t.etopo.height(a, b));
+        time("glo", &|a, b| t.glo.height(a, b).unwrap_or(0.0));
+        time("canopy", &|a, b| t.canopy(a, b, 0.0));
+        time("canopy 150", &|a, b| t.canopy(a, b, 150.0));
+        time("height 150", &|a, b| t.height_at(a, b, 150.0));
+        time("biome", &|a, b| t.biome(a, b) as f32);
+        time("height", &|a, b| t.height(a, b));
+        time("water", &|a, b| t.cover.water_frac(a, b, 2.4).unwrap_or(0.0));
+        time("frac30", &|a, b| t.cover.fractions(a, b, 30.0).map(|f| f[0]).unwrap_or(0.0));
     }
 }

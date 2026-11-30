@@ -96,7 +96,11 @@ void microShade(uint kind, bool soil, vec3 po, vec2 uv, vec3 dpdu, vec3 dpdv, ui
         // veins paler than the blade, blotched where it has begun to go.
         float d = abs(uv.x - 0.5) * 2.0;
         vec3 fresh = mix(vec3(0.30, 0.19, 0.09), r1 < 0.5 ? vec3(0.33, 0.15, 0.05) : vec3(0.40, 0.31, 0.18), r2 * 0.7);
-        vec3 c = mix(vec3(0.085, 0.060, 0.042), fresh, smoothstep(0.0, 0.8, shade));
+        // (most of a forest floor's leaves are last year's and older: dull grey-brown; the
+        // bright tan of a fresh one is the exception)
+        vec3 c = mix(vec3(0.07, 0.052, 0.038), fresh * 0.8, smoothstep(0.35, 1.0, shade) * (0.55 + 0.45 * r2));
+        // (and no two alike: bleached pale, sodden dark, a red one, a grey one)
+        c *= mix(0.6, 1.2, r1) * (r2 < 0.08 ? vec3(1.12, 0.9, 0.78) : r2 > 0.92 ? vec3(0.9, 0.93, 0.95) : vec3(1.0));
         float vein = leafVeins(uv, r1);
         // (the veins stand out of the blade: a fifth of a millimetre)
         float nearby = 1.0 - smoothstep(0.0002, 0.0008, fp);

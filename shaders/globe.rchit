@@ -23,6 +23,16 @@ vec2 elevUV(vec3 up) {
     return vec2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI);
 }
 float elevAt(vec2 uv, float lod) { return textureLod(elevTex, uv, lod).r * 32767.0; }
+// The elevation grid between its cells' middles, smoothly (its cells are 1.8 km: whatever is
+// worked out from a single cell's value ends along the cells' edges in straight lines).
+float elevSmooth(vec2 uv) {
+    vec2 sz = vec2(textureSize(elevTex, 0));
+    vec2 f = uv * sz - 0.5, i = floor(f), t = f - i;
+    t = t * t * (3.0 - 2.0 * t);
+    float a = textureLod(elevTex, (i + vec2(0.5, 0.5)) / sz, 0.0).r, b = textureLod(elevTex, (i + vec2(1.5, 0.5)) / sz, 0.0).r;
+    float c = textureLod(elevTex, (i + vec2(0.5, 1.5)) / sz, 0.0).r, d = textureLod(elevTex, (i + vec2(1.5, 1.5)) / sz, 0.0).r;
+    return mix(mix(a, b, t.x), mix(c, d, t.x), t.y) * 32767.0;
+}
 
 // ---- ground: Quixel scans (catalog.rs GROUND_LAYERS) blended by land cover, hex-tiled
 layout(set = 0, binding = 16) uniform sampler2D groundTex[MAX_GROUND_TEX]; // the renderer's ground scans (3 per layer)
@@ -134,9 +144,29 @@ float waterLevel(Verts V, vec2 uv) {
 // A smooth step whose edge is broken by Earth-fixed noise: land cover boundaries become organic
 // lines (field and forest edges, clumps) instead of the vertex grid's diamonds.
 float organic(float a, float n, float sharp) {
-    float e = a + (n - 0.5) * 0.7;
-    return mix(a, smoothstep(0.5 - sharp, 0.5 + sharp, e), 0.75);
+    // (half way: fully sharpened, where two covers meet in equal parts the land was a hide of
+    // hard-edged blobs of the one in the other)
+    float e = a + (n - 0.5) * 0.5;
+    return mix(a, smoothstep(0.5 - sharp, 0.5 + sharp, e), 0.45);
 }
+
+// The texture coordinates are metres along the cube face less a multiple of 131 km that is the
+// tile's own (tiles.rs TEX_PERIOD: the scans' repeats divide it, so they join across it). Noise
+// does not repeat: the slow fields (features of 10 m and more) take the whole coordinate, this
+// added, or every 131 km all of them jumped along a straight line through land and water.
+vec2 gBase = vec2(0.0);
+// Cube face coordinates of a direction (Earth axes), as tiles.rs face_dir has them (m of arc).
+vec2 faceArc(vec3 d) {
+    vec3 a = abs(d);
+    vec2 pq;
+    if (a.x >= a.y && a.x >= a.z) pq = d.x > 0.0 ? vec2(d.y, d.z) / d.x : vec2(d.y / d.x, -d.z / d.x);
+    else if (a.y >= a.z) pq = d.y > 0.0 ? vec2(-d.x, d.z) / d.y : vec2(-d.x / d.y, -d.z / d.y);
+    else pq = d.z > 0.0 ? vec2(d.y, -d.x) / d.z : vec2(-d.y, -d.x) / d.z;
+    return atan(pq) * 6371000.0;
+}
+
+// The sea round the camera is a tropical island's clear water, 0..1 (dem.rs clear_sea).
+float clearSea() { return g.micro.w; }
 
 // Ground albedo, ambient occlusion and normal from the land cover fractions.
 // `bed` (0..1): the bottom of a lake, river or the sea; `shore`: the strip of land at the water.
@@ -151,20 +181,20 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     float med = biome == 12 ? 1.0 : 0.0;
     float arctic = biome == 11 ? 1.0 : 0.0;
     float dryLand = max(max(desert, med), biome == 7 || biome == 8 ? 0.7 : 0.0);
-    float nA = fbmN(q * 0.05, 3), nB = fbmN(q * 0.008 + 11.0, 3);
+    float nA = fbmN((q + gBase) * 0.05, 3), nB = fbmN((q + gBase) * 0.008 + 11.0, 3);
     // organic class edges: each class's fraction gets its own Earth-fixed noise (clumps of ~20 m
     // on outlines of ~150 m), sharpened, then renormalised
-    float sharp = clamp(footprint * 0.02, 0.12, 0.5);
+    float sharp = clamp(footprint * 0.02, 0.28, 0.5);
     float tree = A.x, shrub = A.y, grass = A.z, crop = A.w, built = B.x, bare = B.y, snow = B.z, wet = C.x, moss = C.y;
     {
         // every class (built and crop too): a class left out keeps its smooth ramp while the others
         // sharpen, and shows as a thin band of its own along every edge
         float total = tree + shrub + grass + crop + built + bare + wet + moss;
-        float nT = fbmN(q * 0.0065 + 3.1, 3) * 0.6 + fbmN(q * 0.045 + 8.3, 2) * 0.4;
-        float nS = fbmN(q * 0.008 + 17.0, 3) * 0.6 + fbmN(q * 0.06 + 2.0, 2) * 0.4;
-        float nG = fbmN(q * 0.007 + 23.0, 3) * 0.6 + fbmN(q * 0.05 + 6.0, 2) * 0.4;
-        float nW = fbmN(q * 0.01 + 31.0, 3) * 0.6 + fbmN(q * 0.08 + 4.0, 2) * 0.4;
-        float nU = fbmN(q * 0.009 + 43.0, 3) * 0.6 + fbmN(q * 0.07 + 1.0, 2) * 0.4;
+        float nT = fbmN((q + gBase) * 0.0065 + 3.1, 3) * 0.6 + fbmN((q + gBase) * 0.045 + 8.3, 2) * 0.4;
+        float nS = fbmN((q + gBase) * 0.008 + 17.0, 3) * 0.6 + fbmN((q + gBase) * 0.06 + 2.0, 2) * 0.4;
+        float nG = fbmN((q + gBase) * 0.007 + 23.0, 3) * 0.6 + fbmN((q + gBase) * 0.05 + 6.0, 2) * 0.4;
+        float nW = fbmN((q + gBase) * 0.01 + 31.0, 3) * 0.6 + fbmN((q + gBase) * 0.08 + 4.0, 2) * 0.4;
+        float nU = fbmN((q + gBase) * 0.009 + 43.0, 3) * 0.6 + fbmN((q + gBase) * 0.07 + 1.0, 2) * 0.4;
         tree = organic(tree, nT, sharp);
         shrub = organic(shrub, nS, sharp);
         grass = organic(grass, nG, sharp);
@@ -183,7 +213,9 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
         tree *= k; shrub *= k; grass *= k; crop *= k; built *= k; bare *= k; wet *= k; moss *= k;
     }
     // cliffs: rock wherever it is too steep for soil, whatever the land cover says
-    float cliff = smoothstep(0.38, 0.55, slope + (nA - 0.5) * 0.15);
+    // (in the wet tropics forest clings to slopes that are bare rock anywhere else)
+    float jungle = biome == 1 ? 0.2 : 0.0;
+    float cliff = smoothstep(0.38 + jungle, 0.55 + jungle, slope + (nA - 0.5) * 0.15);
     float rockBare = bare * smoothstep(0.1, 0.3, slope + (nA - 0.5) * 0.2);
     float high = smoothstep(1900.0, 2600.0, elev);
     float w[LAYERS];
@@ -202,7 +234,7 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     w[5] += (bare - rockBare) * scree * (1.0 - nB);
     // built-up land (no buildings yet): the local soil with gravel, and gardens where it is not dry
     // land, in low contrast; never dark blotches
-    float nb = fbmN(q * 0.035 + 61.0, 3);
+    float nb = fbmN((q + gBase) * 0.035 + 61.0, 3);
     w[7] = (bare - rockBare) * (1.0 - scree);                                     // gravel
     // (as the grassland beside it, a little drier and more worn: without its buildings a town
     // must not stand out of the land as blotches of another colour)
@@ -215,7 +247,7 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     w[11] = wet * 0.8;                                                            // wet grass
     // meadows are not one grass: patches of mossy, green and dry grass on their own noise fields
     {
-        float m1 = fbmN(q * 0.03 + 41.0, 3), m2 = fbmN(q * 0.012 + 47.0, 3), m3 = fbmN(q * 0.022 + 53.0, 3);
+        float m1 = fbmN((q + gBase) * 0.03 + 41.0, 3), m2 = fbmN((q + gBase) * 0.012 + 47.0, 3), m3 = fbmN((q + gBase) * 0.022 + 53.0, 3);
         w[1] *= 0.35 + 1.3 * smoothstep(0.3, 0.7, m1);
         w[2] *= 0.45 + 1.1 * smoothstep(0.25, 0.75, m2);
         w[3] *= 0.25 + 1.5 * smoothstep(0.4, 0.75, m3) * (1.0 - wet);
@@ -227,7 +259,7 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     // from the land cover data as a soft mix of ploughed soil, green and ripening crop
     if (crop > 0.01) {
         float cw = crop * soil;
-        float c1 = fbmN(q * 0.004 + 71.0, 3), c2 = fbmN(q * 0.0025 + 77.0, 3);
+        float c1 = fbmN((q + gBase) * 0.004 + 71.0, 3), c2 = fbmN((q + gBase) * 0.0025 + 77.0, 3);
         int ripe = biome == 8 || biome == 13 ? 25 : 3;
         w[2] = max(w[2] - crop * 0.45, 0.0);
         w[3] = max(w[3] - crop * 0.55, 0.0);
@@ -238,7 +270,8 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     // forest floor: moss under boreal and mountain conifers, red soil in the tropics
     float conifer = biome == 6 ? 0.7 : biome == 5 ? 0.4 : 0.0;
     w[18] = w[0] * conifer;
-    float tropic = (biome == 1 || biome == 2 || biome == 3 || biome == 14) ? 0.5 : 0.0;
+    // (a share of red earth under tropical trees; the rest stays the dark litter it is)
+    float tropic = (biome == 1 || biome == 2 || biome == 3 || biome == 14) ? 0.18 : 0.0;
     w[15] = w[0] * tropic;
     w[0] *= 1.0 - conifer - tropic;
     // grass: dry savanna grass and red soil, steppe soil, dry Mediterranean and desert grass
@@ -260,6 +293,17 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
         w[12] += bch * 0.85;
         w[7] -= bch * 0.85;
         bareFlat -= bch;
+    }
+    // A low island in a clear tropical sea (g.micro.w: an atoll's motu, a high island's shore
+    // flat) is built of coral sand: its bare ground is that sand, white, and so is half of what
+    // shows between its plants; not the red earth or the gravel of a continent.
+    {
+        float coral = clearSea() * (1.0 - smoothstep(4.0, 10.0, elev)) * (1.0 - bed);
+        float moved = (w[7] + w[14] + w[15]) * coral + (w[0] + w[3]) * 0.15 * coral;
+        w[7] *= 1.0 - coral; w[14] *= 1.0 - coral; w[15] *= 1.0 - coral;
+        w[0] *= 1.0 - 0.15 * coral; w[3] *= 1.0 - 0.15 * coral;
+        w[12] += moved;
+        bareFlat *= 1.0 - coral;
     }
     // wet lowlands of the tropics and subtropics (the Everglades, mangrove swamps): bare ground is
     // grey marl and mud, not gravel
@@ -293,7 +337,7 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     // Open ground is not one sward: stretches where the grass has dried, in soft drifts of
     // 60-200 m (no invented bare patches: bare ground is where the land cover data has it).
     {
-        float dryP = smoothstep(0.35, 0.85, fbmN(q * 0.011 + 59.0, 4)) * 0.3;
+        float dryP = smoothstep(0.35, 0.85, fbmN((q + gBase) * 0.011 + 59.0, 4)) * 0.3;
         float moved = (w[1] + w[2]) * dryP;
         w[1] *= 1.0 - dryP; w[2] *= 1.0 - dryP;
         w[3] += moved;
@@ -302,7 +346,8 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     // seagrass in ponds and sheltered shallows. Along the shore: sand (sea) or pebbles (lakes)
     // only where the land cover has bare ground at the water, a real beach; a shore of grass,
     // marsh or mangrove runs into the water as wet ground and mud, with no white rim.
-    float sandy = smoothstep(0.06, 0.3, B.y);
+    // (a coral island's shore is sand whatever the land cover has at the water)
+    float sandy = max(smoothstep(0.06, 0.3, B.y), sea ? clearSea() : 0.0);
     float beach = shore * sandy, muddy = shore * (1.0 - sandy);
     for (int l = 0; l < LAYERS; ++l) w[l] *= (1.0 - bed) * (1.0 - beach) * (1.0 - 0.55 * muddy);
     w[20] += 0.55 * muddy;
@@ -313,6 +358,16 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     } else {
         w[9] += bed * (0.45 + 0.4 * nA);                                          // riverbed
         w[10] += bed * (0.55 - 0.4 * nA) + beach;                                 // pebbles
+    }
+    // A coral island's beach: clean sand from the water up to where the plants begin, 10-25 m
+    // of it, whatever the 10 m land cover makes of so narrow a strip.
+    if (sea && bed == 0.0) {
+        // (it gives way to the plants by degrees: tongues and islands of sand in the first
+        // grass, tufts out on the sand, over some metres)
+        float edge = coast + (fbmN((q + gBase) * 0.11 + 13.0, 3) - 0.5) * 0.7 + (fbmN(q * 0.9 + 5.0, 2) - 0.5) * 0.3;
+        float strand = clearSea() * smoothstep(0.15, 0.95, edge);
+        for (int l = 0; l < LAYERS; ++l) w[l] *= 1.0 - strand;
+        w[12] += strand;
     }
     // the three strongest layers
     int L[3] = int[3](0, 0, 0);
@@ -338,7 +393,12 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     // fine laying (colour over the scan's own mean). The two together hold from the ground to a
     // few hundred metres; beyond, the noise fields below.
     const float MACRO = 5.3;
-    vec2 qm = mat2(0.8, 0.6, -0.6, 0.8) * (q + (vec2(fbmN(q * 0.06 + 5.0, 2), fbmN(q * 0.06 + 31.0, 2)) - 0.5) * 9.0) / (GT * MACRO);
+    vec2 qm = mat2(0.8, 0.6, -0.6, 0.8) * (q + (vec2(fbmN((q + gBase) * 0.06 + 5.0, 2), fbmN((q + gBase) * 0.06 + 31.0, 2)) - 0.5) * 9.0) / (GT * MACRO);
+    // And a third time, 31 times larger (63 m, turned the other way, bent over a longer reach):
+    // its light and dark alone, as the drifts of 5-30 m that the land shows from a hill or the
+    // air, where the second laying has shrunk under a pixel in its turn.
+    const float MACRO2 = 31.0;
+    vec2 qm2 = mat2(0.6, -0.8, 0.8, 0.6) * (q + (vec2(fbmN((q + gBase) * 0.011 + 15.0, 2), fbmN((q + gBase) * 0.011 + 51.0, 2)) - 0.5) * 60.0) / (GT * MACRO2);
     // Where two materials meet, the higher (brighter, less occluded) parts of each stand through
     // the other: grass tufts over soil, stones through sand; not a cross-fade (near only: from far
     // a pixel holds both).
@@ -371,13 +431,22 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
                 c = textureLod(groundTex[l * 3], q / GT, lod).rgb;
             }
             vec3 mean = max(textureLod(groundTex[l * 3], vec2(0.5), 20.0).rgb, vec3(0.004));
-            vec3 macro = textureLod(groundTex[l * 3], qm, max(log2(footprint / (texel * MACRO)), 0.0)).rgb / mean;
-            // (its light and dark, its colour shifts at half; blade scans gently: a grass blade
-            // five times its size is straw laid with a brush, while soil, sand and stones only
-            // gain clods and patches)
-            float ml = dot(macro, vec3(0.3, 0.59, 0.11));
             bool blades = l == 1 || l == 2 || l == 3 || l == 11 || l == 25;
-            c *= clamp(mix(vec3(1.0), mix(vec3(ml), macro, 0.5), blades ? 0.35 : 1.2), 0.5, 1.8);
+            // (blade scans a level and a half blurred: a grass blade five times its size is straw
+            // laid with a brush; blurred, the same picture is the sward's clumps and thin places)
+            vec3 macro = textureLod(groundTex[l * 3], qm, max(log2(footprint / (texel * MACRO)), 0.0) + (blades ? 1.5 : 0.0)).rgb / mean;
+            // (its light and dark, its colour shifts at half)
+            float ml = dot(macro, vec3(0.3, 0.59, 0.11));
+            // (contrast put back that the blur took: a blurred scan is nearly its mean)
+            if (blades) { ml = 1.0 + (ml - 1.0) * 2.2; macro = vec3(1.0) + (macro - 1.0) * 2.2; }
+            // (from near, a blade five times its size is still a brush stroke: the laying comes
+            // in as the ground recedes)
+            c *= clamp(mix(vec3(1.0), mix(vec3(ml), macro, 0.5), blades ? mix(0.15, 0.45, smoothstep(0.012, 0.07, footprint)) : 1.2), 0.5, 1.8);
+            // (well blurred and faint: a scan's stones blown up 31 times, sharp, are a cow's hide)
+            float ml2 = dot(textureLod(groundTex[l * 3], qm2, max(log2(footprint / (texel * MACRO2)), 0.0) + 4.0).rgb / mean, vec3(0.3, 0.59, 0.11));
+            c *= clamp(1.0 + (ml2 - 1.0) * 0.6, 0.85, 1.18);
+            // (the grass scans are a lawn's green; open country's sward is duller and more olive)
+            if (blades) c = mix(vec3(dot(c, vec3(0.3, 0.59, 0.11))), c, 0.8) * vec3(0.95, 0.98, 0.9);
             rel = dot(c, vec3(0.3, 0.59, 0.11)) / dot(mean, vec3(0.3, 0.59, 0.11));
             c *= GAIN[l];
             if (l == 7) c = mix(c, vec3(dot(c, vec3(0.33))), 0.7) * mix(1.1, 0.62, built); // grey the reddish gravel scan (towns: worn, darker)
@@ -390,7 +459,7 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
             // living ground is never one green: yellower and drier, bluer and lusher, in drifts
             // of ~15 m and ~120 m (grasses, moss, marsh, the forest floor's herbs)
             if (l <= 3 || l == 11 || l == 18 || l == 24 || l == 25) {
-                float hv = fbmN(q * 0.07 + float(l) * 3.1, 3) * 0.55 + fbmN(q * 0.0085 + float(l) * 7.7, 3) * 0.45;
+                float hv = fbmN((q + gBase) * 0.07 + float(l) * 3.1, 3) * 0.55 + fbmN((q + gBase) * 0.0085 + float(l) * 7.7, 3) * 0.45;
                 c *= mix(vec3(1.08, 1.02, 0.86), vec3(0.93, 0.99, 1.02), smoothstep(0.2, 0.8, hv));
             }
         }
@@ -404,10 +473,64 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
         nxy += nrms[k] * wk;
         ao += aos[k] * wk;
     }
+    // What the three layers are: sward (grass and herbs) or sand.
+    float sward = 0.0, sandW = 0.0;
+    for (int k = 0; k < 3; ++k) {
+        float wk = wts[k] / max(wsum, 1e-9);
+        int l = L[k];
+        if (l == 1 || l == 2 || l == 3 || l == 11 || l == 24 || l == 25) sward += wk;
+        if (l == 12 || l == 13) sandW += wk;
+    }
+    if (sward > 0.02 && bed == 0.0) {
+        // Grass beyond its blades. Past ~100 m the scans' blades are smaller than a pixel and
+        // the plants that stand on the ground near the camera are no longer drawn: what open
+        // grassland shows from there is its tussocks (taller, darker, each with the shade in
+        // it) in a shorter, paler, drier sward, and patches of the one and the other 3-10 m
+        // across. Each comes in as what is finer goes under a pixel, and goes in its turn.
+        float in1 = smoothstep(0.03, 0.11, footprint) * (1.0 - smoothstep(0.5, 1.6, footprint));
+        float in2 = smoothstep(0.1, 0.45, footprint) * (1.0 - smoothstep(3.0, 9.0, footprint));
+        // (and from kilometres off: stretches of 30-100 m, grazed short and pale or grown rank
+        // and dark, soft-edged, of no one size)
+        float in3 = smoothstep(0.8, 3.0, footprint) * (1.0 - smoothstep(30.0, 90.0, footprint));
+        if (in3 > 0.01) {
+            // (a smooth rise and fall of tone over many sizes: nothing with an edge, which reads
+            // as blotches on a hide)
+            float far = fbmN((q + gBase) * 0.021 + 61.0, 4) * 0.6 + fbmN((q + gBase) * 0.0075 + 23.0, 3) * 0.4;
+            alb *= 1.0 + (0.5 - far) * 0.5 * in3 * sward;
+
+        }
+        if (in1 + in2 > 0.01) {
+            vec3 a1 = vnoiseD(q * 0.95 + 13.0), a2 = vnoiseD(q * 2.3 + 5.0);
+            float tuft = smoothstep(0.47, 0.66, a1.x * 0.6 + a2.x * 0.4);
+            float patches = fbmN(q * 0.2 + 41.0, 4);
+            float k1 = in1 * sward, k2 = in2 * sward;
+            alb *= mix(1.0, mix(1.17, 0.6, tuft), k1) * (1.0 + (0.5 - patches) * 0.45 * k2);
+            alb = mix(alb, alb * vec3(1.12, 1.02, 0.8), 0.3 * k1 * (1.0 - tuft));
+            // (a tussock stands a hand or two over the sward: the light catches its side)
+            nxy -= (a1.yz * 0.57 + a2.yz * 0.92) * 0.2 * k1 * tuft * (1.0 - tuft) * 4.0;
+        }
+    }
+    if (sandW > 0.02) {
+        // Sand is not a sheet of one white: wind ripples a hand apart (seen from near), damp
+        // and dry in patches of a few metres, a scatter of shell and weed.
+        float close = 1.0 - smoothstep(0.012, 0.04, footprint);
+        // (rippled only in fields a few metres across, where the wind has had the sand to
+        // itself; their run turns from field to field; trodden and smooth between)
+        float turn = fbmN((q + gBase) * 0.09 + 17.0, 2) * 6.2831853;
+        vec2 run = vec2(cos(turn), sin(turn));
+        float fieldR = smoothstep(0.4, 0.58, fbmN(q * 0.21 + 71.0, 3));
+        float ph = dot(q, run) * 46.0 + fbmN(q * 1.3 + 3.0, 2) * 14.0;
+        alb *= 1.0 + 0.045 * sin(ph) * close * sandW * fieldR;
+        nxy += run * (0.14 * cos(ph) * close * sandW * fieldR);
+        // (and never one white: the grain's own speckle, coral rubble and husk in a scatter)
+        alb *= 1.0 + (fbmN(q * 9.0 + 5.0, 2) - 0.5) * 0.16 * close * sandW;
+        alb *= mix(1.0, mix(0.8, 1.06, smoothstep(0.3, 0.7, fbmN(q * 0.33 + 9.0, 3))), 0.8 * sandW);
+
+    }
     // Large-scale variation, so the land is not one flat colour from high up either: lighter and
     // darker over ~20 m and ~125 m (growth, moisture), and broad drifts of ~700 m. Gently: strong
     // brightness noise reads as stains.
-    float nC = fbmN(q * 0.0014 + 29.0, 3);
+    float nC = fbmN((q + gBase) * 0.0014 + 29.0, 3);
     alb *= mix(0.87, 1.12, nB) * mix(0.93, 1.07, nA) * mix(0.94, 1.06, nC);
     ao = mix(1.0, ao, 0.8);
     // east in Earth axes, into the camera frame the instance is placed in
@@ -479,7 +602,7 @@ void main() {
     float cellM = V.v[NVERT * 12u];
     float sd = shoreDist(V, tuv);
     // the mapped shoreline is 10 m pixels made smooth: break it with Earth-fixed noise
-    sd += ((fbmN(uvm * 0.07, 3) - 0.5) * 4.0 + (fbmN(uvm * 0.4 + 5.0, 2) - 0.5) * 1.2) * min(1.0, 8.0 / max(cellM, 1.0));
+    sd += ((fbmN((uvm + gBase) * 0.07, 3) - 0.5) * 4.0 + (fbmN(uvm * 0.4 + 5.0, 2) - 0.5) * 1.2) * min(1.0, 8.0 / max(cellM, 1.0));
     float level = waterLevel(V, tuv);
     bool hasLevel = abs(level) < 1e6;
     // tile-local (Earth axes) -> world (the camera frame: the instance rotates)
@@ -493,12 +616,19 @@ void main() {
     // and east / north need Earth axes: the instance's inverse rotation takes it there.
     vec3 upE = normalize(mat3(gl_WorldToObjectEXT) * up);
     float lat = degrees(asin(clamp(upE.z, -1.0, 1.0)));
+    gBase = round((faceArc(upE) - uvm) / 131072.0) * 131072.0;
     bool cover = C.z > 0.5;
     // Water: the field is the distance to the drawn water (tiles.rs water_field: mapped water
     // whose ground lies below the level), so it decides alone; the surface is flat at the level.
     float above = hasLevel ? elev - level : 0.0; // height of the ground over the water level
     bool water = sd < 0.0;
     bool lake = water && (hasLevel ? level > 0.5 : elev > 0.5); // a water surface above sea level
+    // (not the sea itself where the heights have it a metre or two up: a reef flat, a lagoon,
+    // a tide. One tile's level said lake and the next one's sea, and the two waters met along
+    // the tiles' edges in a line.)
+    // (round a tropical ocean island any water within 3 m of sea level is the lagoon: the
+    // blurred relief there is the island's own mountain, not the sea's)
+    if (lake && (hasLevel ? level : elev) < 3.0 && (elevAt(elevUV(upE), 3.0) < 0.5 || clearSea() > 0.3 || elevSmooth(elevUV(upE)) < 1.0)) lake = false;
     // Where the tile mesh is coarser than the data (far away), coastline and relief come from the
     // elevation grid per pixel instead (geometry cells ~ t / 160 m, see tiles.rs SPLIT_K).
     float footprint = t * gg.misc.x;
@@ -526,14 +656,57 @@ void main() {
     // Water depth: the bed shelves off the shore, then (sea) the sea floor from ETOPO. The field
     // only reaches +-16 cells (38 m on the finest tiles), so the shelf reaches full visual depth
     // within that: tiles of every size agree, no seams. main.rgen shades the water over this bed.
-    float depth = 0.0;
+    float depth = 0.0, lagoonK = 0.0, floorW = 0.0;
     if (water) {
         float d = -sd;
-        float floorE = max(-elevAt(elevUV(upE), 0.0), 0.0);
+        float floorE = max(-elevSmooth(elevUV(upE)), 0.0);
+        // A tropical island's lagoon (g.micro.w: clear ocean water round the camera, and the sea
+        // floor not far down): the 1.8 km depth soundings know nothing of it. Sand flats a
+        // metre or two under the surface, with pools and channels of 10-25 m between them, in
+        // patches of a few hundred metres.
+        if (!lake && g.micro.w > 0.0) {
+            // (the soundings are 1.8 km apart: between a motu and its island they blend the
+            // lagoon with the ocean outside the reef, and read a few hundred metres)
+            lagoonK = g.micro.w * (1.0 - smoothstep(150.0, 600.0, floorE));
+            float pat = fbmN((uvm + gBase) * 0.0016 + 5.0, 3) * 0.55 + fbmN((uvm + gBase) * 0.0075 + 19.0, 3) * 0.3 + fbmN((uvm + gBase) * 0.04 + 3.0, 2) * 0.15;
+            // (flats of 1-3 m over most of it, shelving by degrees into pools of up to 16 m)
+            float deepK = smoothstep(0.46, 0.8, pat);
+            // (as the satellite has this lagoon: pale sand flats under a metre of water over
+            // much of it, turquoise where it is a few metres, blue in the pools)
+            floorE = mix(floorE, 0.6 + 1.6 * smoothstep(0.15, 0.45, pat) + 4.5 * smoothstep(0.42, 0.64, pat) + 13.0 * deepK * deepK, lagoonK);
+        }
+        floorW = floorE;
+        float lagoonFloor = floorE;
         // (both reach full depth within 30 m: the finest tiles' field reaches 37 m, so tiles of
         // every size agree, no seams)
         depth = lake ? min(max(d, 0.0) * 0.6, 18.0) : max(min(max(d, 0.0) * 0.4, 12.0), floorE * smoothstep(15.0, 30.0, d));
+        // (a lagoon shelves gently to its own floor: not the open coast's 12 m in 30 m, which
+        // left a strip of turquoise along the beach and deep blue beyond it)
         depth = max(max(depth, -above), 0.02); // (the shallows fade to the shore that is seen)
+        // A lagoon shelves gently from nothing at the sand to its own floor: not the open
+        // coast's 12 m in 30 m, and not the ocean floor that the terrain's mesh has under it
+        // (which some tiles know the depth of and others do not: taken after it, the lagoon
+        // ended along the tiles' edges in steps).
+        // (to its floor within 30 m of the shore, as far as every tile's shore distance reaches:
+        // further, a coarser tile knew a greater distance than a finer one and the pools were
+        // deeper in it, a seam along the tiles' edge)
+        // (40 m at most from outside it: one tile has the ocean floor's hundreds of metres
+        // there and its neighbour the shelf's twelve, and part-way into the lagoon the two
+        // showed as a seam)
+        if (lagoonK > 0.0) {
+            // (what it is mixed with outside the lagoon is the same whichever tile draws it:
+            // the soundings' depth, 12 to 40 m; a tile's own figure only where the lagoon ends)
+            float lag = max(0.03 + (lagoonFloor - 0.03) * pow(smoothstep(0.0, 30.0, d), 1.4), 0.02);
+            float outer = clamp(max(-elevSmooth(elevUV(upE)), 0.0), 12.0, 40.0);
+            depth = mix(depth, mix(outer, lag, lagoonK), smoothstep(0.0, 0.2, lagoonK));
+            // (the bed lies its depth under the surface: with the surface on the mesh itself
+            // the waves' troughs fall behind the mesh, only their crests are found, and the
+            // water shows them as pale wavy bands)
+            // (exactly: where the coarse soundings are below the sea a vertex has their depth, and
+            // where they are not, none: the surface stood 2 m over the mesh on one side of a
+            // sounding's cell and 15 m on the other, a straight seam in the water)
+            above = mix(above, -depth, smoothstep(0.0, 0.2, lagoonK));
+        }
     }
     float nW0 = fbmN(uvm * 0.3 + 71.0, 2); // breaks up the wet strip
     // the strip along the water: pebbles, and wet (darker) right at the waterline
@@ -558,7 +731,7 @@ void main() {
         vec2 Tc = climateTemp(lat, degrees(atan(upE.y, upE.x)), elev, g.snow.z);
         if (snowCover(Tc - 6.0) > 0.0) {
             float fBig = 1.0 - smoothstep(60.0, 250.0, footprint), fFine = 1.0 - smoothstep(4.0, 16.0, footprint);
-            float nBig = mix(0.5, fbmN(uvm * 0.0037 + 91.0, 3), fBig), nFine = mix(0.5, fbmN(uvm * 0.055 + 67.0, 3), fFine);
+            float nBig = mix(0.5, fbmN((uvm + gBase) * 0.0037 + 91.0, 3), fBig), nFine = mix(0.5, fbmN((uvm + gBase) * 0.055 + 67.0, 3), fFine);
             // Lakes freeze over where it is well below freezing (the large lakes of milder land
             // stay open), and the snow lies on the ice, blown off it in places.
             if (water && Tc.x + (nBig - 0.5) * 3.0 < -4.0) {
@@ -583,14 +756,41 @@ void main() {
                 // (the wet strip at open water is bare, seen from near; not along a frozen lake)
                 if (cover && !ice) s *= 1.0 - shore * (1.0 - smoothstep(3.0, 12.0, footprint)) * (seaSide ? 1.0 : smoothstep(-5.0, -3.0, Tc.x));
                 if (biome == 13) s *= smoothstep(0.42, 0.7, nBig * 0.7 + nFine * 0.3);
-                if (ice) s = min(s + 0.5, 1.0) * mix(0.35, 1.0, smoothstep(0.3, 0.5, fbmN(uvm * 0.012 + 23.0, 3) * 0.7 + nFine * 0.3));
+                if (ice) s = min(s + 0.5, 1.0) * mix(0.35, 1.0, smoothstep(0.3, 0.5, fbmN((uvm + gBase) * 0.012 + 23.0, 3) * 0.7 + nFine * 0.3));
                 snowS = s;
             }
         }
     }
     if (water) {
         n = up;
-        alb = groundMaterial(A, B, C.xy, uvm, elev, up, n, footprint, 1.0, 0.0, 1.0, max(-elevAt(elevUV(upE), 0.0), 0.0), biome, !lake, ao);
+        // (a lagoon's floor is coral sand, not a sheltered bay's mud)
+        alb = groundMaterial(A, B, C.xy, uvm, elev, up, n, footprint, 1.0, 0.0, 1.0, max(max(-elevAt(elevUV(upE), 0.0), 0.0), 8.0 * lagoonK), biome, !lake, ao);
+        // Sand under the first of the water is wet sand, as dark as the strip the last wave
+        // left on the beach beside it: the beach runs into the water with no line, and what
+        // shows the water there is its shine and the ripples on it.
+        if (!lake) alb *= mix(vec3(1.0), mix(vec3(0.55), vec3(0.66, 0.63, 0.58), clearSea()), 0.9 * (1.0 - smoothstep(0.03, 0.9, depth)));
+        if (lagoonK > 0.0) {
+            // white coral sand, and the dark heads and patches of reef that stand on it
+            // (the pale coral sand of the flats, from knee deep: at the water's edge the bed is
+            // the beach's own sand)
+            alb = mix(alb, vec3(0.60, 0.57, 0.48), 0.65 * lagoonK * smoothstep(0.2, 1.5, depth));
+            // (the sand under clear shallow water: rippled, and netted with the light the waves
+            // focus on it, from near)
+            float seen = (1.0 - smoothstep(0.012, 0.05, footprint)) * (1.0 - smoothstep(1.0, 3.5, depth)) * lagoonK;
+            if (seen > 0.01) {
+                float tm = g.extra.w;
+                // (a soft dapple that drifts, not a net of bright lines)
+                float c1 = 1.0 - abs(2.0 * fbmN(uvm * 1.1 + vec2(0.31, 0.17) * tm, 2) - 1.0);
+                float c2 = 1.0 - abs(2.0 * fbmN(uvm * 1.6 + 9.0 - vec2(0.13, 0.27) * tm, 2) - 1.0);
+                alb *= 1.0 + seen * (0.35 * c1 * c1 * c2 - 0.06);
+                alb *= 1.0 + seen * 0.05 * sin(dot(uvm, vec2(0.6, 0.8)) * 28.0 + fbmN(uvm * 0.9, 2) * 9.0);
+            }
+            // (heads a few metres across, in fields of them, thinning out at their edges)
+            float field = smoothstep(0.56, 0.8, fbmN((uvm + gBase) * 0.006 + 7.0, 3));
+            float heads = smoothstep(0.56, 0.7, fbmN((uvm + gBase) * 0.11 + 31.0, 3) * 0.7 + field * 0.3);
+            float reef = heads * field * smoothstep(0.8, 2.5, depth) * (1.0 - smoothstep(3.0, 30.0, footprint) * 0.5);
+            alb = mix(alb, vec3(0.06, 0.075, 0.045), 0.75 * reef * lagoonK);
+        }
     } else if (ice) {
         alb = vec3(0.24, 0.30, 0.34);
     } else if (snowS > 0.995) {
@@ -600,13 +800,37 @@ void main() {
         alb = groundMaterial(A, B, C.xy, uvm, elev, up, n, footprint, 0.0, shore, coast, 0.0, biome, seaSide, ao);
         // wet: right at the mapped water, and just above the water level along the contour; on a
         // sea beach the swash keeps a wider band of sand dark and wet
+        // No stretch of land is one colour. Over tens to hundreds of metres the ground is a
+        // shade lighter or darker, greener in the hollows' drifts and yellower on the dry ones:
+        // from far off, where the scans' own detail has shrunk under a pixel, this is all the
+        // variety the open ground has.
+        {
+            float m1 = fbmN((uvm + gBase) * 0.021 + 3.0, 3), m2 = fbmN((uvm + gBase) * 0.0034 + 7.0, 3), m3 = fbmN((uvm + gBase) * 0.0009 + 13.0, 2);
+            float shade = 0.34 * (m1 - 0.5) + 0.36 * (m2 - 0.5) + 0.3 * (m3 - 0.5);
+            float dryer = fbmN((uvm + gBase) * 0.0052 + 29.0, 4) * 0.6 + m1 * 0.4;
+            float green = max(A.z + A.w + A.y * 0.6, 0.0) * (1.0 - snowS);
+            alb *= 1.0 + shade * 0.6 * (1.0 - 0.6 * snowS);
+            // (drier and yellower, or lusher and darker, by degrees)
+            alb *= mix(vec3(1.0), mix(vec3(0.9, 0.99, 0.86), vec3(1.1, 1.02, 0.86), dryer), 0.7 * green);
+        }
+        // (under tropical trees no ground shows: ferns, seedlings and vines cover it, dark green)
+        if (biome == 1 || biome == 14) alb = mix(alb, vec3(0.028, 0.046, 0.018) * (0.7 + 0.6 * fbmN(uvm * 0.4 + 3.0, 2)), 0.75 * smoothstep(0.25, 0.7, A.x) * (1.0 - snowS));
         float damp = max(smoothstep(1.2 + 0.6 * nW0, 0.0, sd), seaSide ? 0.75 * smoothstep(4.5 + 3.0 * nW0, 0.6, sd) : 0.0);
-        alb *= mix(1.0, 0.55, damp);
+        // (wet coral sand is a shade darker, not brown)
+        // (wet coral sand: darker and warmer by a third where the last wave ran up, drying
+        // off up the beach)
+        float wetS = seaSide ? clearSea() : 0.0;
+        if (wetS > 0.0) damp = max(damp, 0.9 * smoothstep(3.2 + 2.5 * nW0, 0.2, sd));
+        alb *= mix(vec3(1.0), mix(vec3(0.55), vec3(0.66, 0.63, 0.58), wetS), damp);
         if (seaSide) {
             // the wrack line: seaweed and driftwood left at the last high tide, a broken dark band
             // a few metres up the beach (not where the trees stand)
-            float at = 7.5 + 4.0 * (fbmN(uvm * 0.05 + 9.0, 2) - 0.5);
+            float at = 7.5 + 4.0 * (fbmN((uvm + gBase) * 0.05 + 9.0, 2) - 0.5);
             float wr = smoothstep(1.4, 0.2, abs(sd - at)) * smoothstep(0.45, 0.7, fbmN(uvm * 0.7 + 3.0, 2)) * (1.0 - A.x);
+            // (seen from near it is pieces a hand to an arm long, with sand between them)
+            wr *= mix(smoothstep(0.52, 0.6, fbmN(uvm * vec2(5.0, 9.0) + 1.0, 3)) * 1.6, 0.5, smoothstep(0.02, 0.12, footprint));
+            // (a lagoon beach is clean: little weed comes ashore inside the reef)
+            wr *= 1.0 - 0.9 * clearSea();
             alb = mix(alb, alb * vec3(0.42, 0.38, 0.30), wr * 0.85);
         }
     } else {
@@ -772,6 +996,6 @@ void main() {
         if (dot(cross(up, pl.wtan), Tv) < 0.0) pl.wtan *= 2.0;
         pl.trans = vec3(uvm, sd);
         pl.wlevel = max(-above, 0.0);
-        pl.wfloor = max(-elevAt(elevUV(upE), 0.0), 0.0);
+        pl.wfloor = floorW;
     }
 }
