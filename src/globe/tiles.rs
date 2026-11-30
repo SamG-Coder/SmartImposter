@@ -176,6 +176,8 @@ fn water_field(id: TileId, terrain: &Terrain) -> (f32, Vec<f32>, Vec<u8>) {
     let spacing = id.edge() / (GRID - 1) as f64; // the mesh's: the same height source
     let coarse = spacing > 400.0; // ETOPO heights: lake beds, not surfaces
     let mut mapped = vec![false; m * m];
+    // (how far each cell is from a small desert lake's shore, pond.rs: m, NaN where none)
+    let mut pond_sd = vec![f32::NAN; m * m];
     let mut ll = vec![(0.0, 0.0); m * m];
     let mut clock = std::time::Instant::now();
     for b in 0..m {
@@ -192,6 +194,7 @@ fn water_field(id: TileId, terrain: &Terrain) -> (f32, Vec<f32>, Vec<u8>) {
             let frac = terrain.cover.water_frac(lat, lon, cell_m);
             if !coarse && frac.is_some_and(|f| f > 0.03) && terrain.pond(lat, lon).is_some_and(|p| p.1 < 30.0) {
                 mapped[b * m + a] = terrain.pond_shape(lat, lon) > 0.5;
+                pond_sd[b * m + a] = terrain.pond_shore(lat, lon).unwrap_or(f32::NAN);
                 continue;
             }
             mapped[b * m + a] = match frac.map(|f| f > 0.5) {
@@ -306,7 +309,14 @@ fn water_field(id: TileId, terrain: &Terrain) -> (f32, Vec<f32>, Vec<u8>) {
     for y in 0..FIELD {
         for x in 0..FIELD {
             let c = (y + APRON) * m + x + APRON;
-            let sd = if wet[c] { -(to_land[c].sqrt() - 0.5) } else { to_water[c].sqrt() - 0.5 };
+            let mut sd = if wet[c] { -(to_land[c].sqrt() - 0.5) } else { to_water[c].sqrt() - 0.5 };
+            // (a small desert lake's shore is a curve, and the distance to it is known exactly
+            // near it: counted from the cells that are water and those that are not, the shore
+            // ran in facets a few cells long, and stepped where a finer tile met a coarser)
+            if pond_sd[c].is_finite() {
+                let near = 1.0 - ((pond_sd[c].abs() as f64 - 5.0) / 5.0).clamp(0.0, 1.0);
+                sd += (pond_sd[c] as f64 / cell_m - sd) * near;
+            }
             out[y * FIELD + x] = (128.0 + sd * FIELD_SCALE).round().clamp(0.0, 255.0) as u8;
         }
     }

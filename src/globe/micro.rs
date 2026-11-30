@@ -1165,6 +1165,14 @@ impl Micro {
             // (a sand sea is dune sand, all of it)
             let kind: u8 = if w[4] > 1.5 { 3 } else if r < w[0] { 0 } else if r < w[0] + w[1] { 1 } else { 2 };
             let up = f.dir((i as f64 + 0.5) * t, (j as f64 + 0.5) * t);
+            // (a dune's ripples stop short of an oasis's lake: the sand at the water is wet and
+            // smooth, pond.rs; they end square by square over a few metres)
+            if kind == 3 {
+                let (lat, lon) = tiles::lat_lon(up);
+                if terrain.pond(lat, lon).is_some_and(|p| p.1 < 20.0) && terrain.pond_shore(lat, lon).map_or(true, |d| d < 3.0 + 3.0 * unit(pcg(hash ^ 0x0077_0D0D))) {
+                    return None;
+                }
+            }
             let (p, n) = self.plane(terrain, up);
             // (no micro ground on a cliff)
             // (nor ripples on a dune's slip face: sand that slides is smooth)
