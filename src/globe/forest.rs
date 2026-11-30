@@ -194,6 +194,16 @@ pub fn look(biome: u8, understory: bool) -> u32 {
 /// Understory tiles: this quadtree level (~76 m), within UNDER_RADIUS of the camera.
 pub const UNDER_LEVEL: u8 = 17;
 pub const UNDER_RADIUS: f64 = 700.0;
+/// Beyond it, out to this, a ring of tiles one level coarser (~153 m) that keep a quarter of
+/// the plants, as far trees thin (the same candidates a tile): a marsh's reeds and a
+/// meadow's grass do not end at a line 700 m off, they thin out, and globe.rchit gives the
+/// ground the colour of those left out.
+pub const UNDER_FAR: f64 = 1500.0;
+
+/// Is this an understory tile (finer than any tree tile)?
+pub fn is_under(id: TileId) -> bool {
+    id.level > TREE_LEVEL
+}
 
 /// Understory tiles around the camera (same quadtree, its own level), nearest first.
 pub fn under_tiles(cam: DVec3) -> Vec<(f64, TileId)> {
@@ -217,6 +227,22 @@ pub fn under_tiles(cam: DVec3) -> Vec<(f64, TileId)> {
             let id = TileId { face, level: UNDER_LEVEL, x: x as u32, y: y as u32 };
             let dist = (id.center_dir() * R_EARTH - ground).length();
             if dist < UNDER_RADIUS {
+                out.push((dist, id));
+            }
+        }
+    }
+    // the far ring: the coarser tiles that the fine ones do not cover
+    let (cells, edge) = (cells / 2, edge * 2.0);
+    let (cx, cy) = (cx / 2, cy / 2);
+    let k = (UNDER_FAR / edge).ceil() as i64 + 1;
+    for y in cy - k..=cy + k {
+        for x in cx - k..=cx + k {
+            if x < 0 || y < 0 || x >= cells as i64 || y >= cells as i64 {
+                continue;
+            }
+            let id = TileId { face, level: UNDER_LEVEL - 1, x: x as u32, y: y as u32 };
+            let dist = (id.center_dir() * R_EARTH - ground).length();
+            if dist < UNDER_FAR && !id.children().iter().all(|c| (c.center_dir() * R_EARTH - ground).length() < UNDER_RADIUS) {
                 out.push((dist, id));
             }
         }
@@ -249,8 +275,14 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
         terrain.clear_sea(la, lo) > 0.3
     };
     // (spacing m, layer): 0 shrubs, 1 ferns, 2 grass, 3 deadwood, 4 rocks
+    // (a far tile, a level coarser: the same candidates over four times the ground, and only
+    // its grass and shrubs: ferns, logs and stones are under a pixel there)
+    let thin = (1u32 << UNDER_LEVEL.saturating_sub(id.level)) as f64;
     for (spacing, layer) in [(3.4f64, 0u32), (2.1, 1), (2.3, 2), (6.0, 3), (5.0, 4)] {
-        let n = (edge / spacing).ceil() as usize;
+        if thin > 1.0 && layer != 0 && layer != 2 {
+            continue;
+        }
+        let n = (edge / (spacing * thin)).ceil() as usize;
         for j in 0..n {
             for i in 0..n {
                 let (fu, fv) = ((i as f64 + rng.f()) / n as f64, (j as f64 + rng.f()) / n as f64);

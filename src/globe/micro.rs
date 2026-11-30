@@ -994,8 +994,11 @@ fn face_uv(d: DVec3) -> (u8, f64, f64) {
     (face, p.atan() * 4.0 / std::f64::consts::PI, q.atan() * 4.0 / std::f64::consts::PI)
 }
 
-/// The micro grid's frame: the tangent plane at the middle of the ~100 m cell of latitude and
+/// The micro grid's frame: the tangent plane at the middle of the ~7 km cell of latitude and
 /// longitude a point is in. x east, z north (m), through the Earth's centre onto the ground.
+/// (Large cells: a new frame is a new grid, and every square near the camera changes at once:
+/// its plants, its pebbles, the run of its ripples. With cells of 100 m that was every few
+/// seconds of walking. Over 7 km the plane is off the sphere's own measure by a millionth.)
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Frame {
     pub o: DVec3,
@@ -1004,7 +1007,7 @@ pub struct Frame {
 }
 impl Frame {
     pub fn at(p: DVec3) -> Frame {
-        const CELL: f64 = 1.0 / 1024.0;
+        const CELL: f64 = 1.0 / 16.0;
         let (lat, lon) = tiles::lat_lon(p);
         let la = ((lat / CELL).floor() + 0.5) * CELL;
         let around = (360.0 / CELL * la.to_radians().cos()).round().max(8.0);
@@ -1165,6 +1168,14 @@ impl Micro {
             // (a sand sea is dune sand, all of it)
             let kind: u8 = if w[4] > 1.5 { 3 } else if r < w[0] { 0 } else if r < w[0] + w[1] { 1 } else { 2 };
             let up = f.dir((i as f64 + 0.5) * t, (j as f64 + 0.5) * t);
+            // (a dune's ripples stop short of an oasis's lake: the sand at the water is wet and
+            // smooth, pond.rs; they end square by square over a few metres)
+            if kind == 3 {
+                let (lat, lon) = tiles::lat_lon(up);
+                if terrain.pond(lat, lon).is_some_and(|p| p.1 < 20.0) && terrain.pond_shore(lat, lon).map_or(true, |d| d < 3.0 + 3.0 * unit(pcg(hash ^ 0x0077_0D0D))) {
+                    return None;
+                }
+            }
             let (p, n) = self.plane(terrain, up);
             // (no micro ground on a cliff)
             // (nor ripples on a dune's slip face: sand that slides is smooth)
@@ -1270,7 +1281,7 @@ mod tests {
         let p = tiles::dir_from_lat_lon(52.7003, 23.8507) * (R_EARTH + 160.0);
         let f = Frame::at(p);
         let (x, z) = f.local(p);
-        assert!(x.abs() < 120.0 && z.abs() < 120.0, "{x} {z}");
+        assert!(x.abs() < 4000.0 && z.abs() < 4000.0, "{x} {z}");
         assert!((f.dir(x, z) - p.normalize()).length() < 1e-14);
         // the same frame a few metres on
         assert_eq!(Frame::at(p + f.e * 3.0), f);

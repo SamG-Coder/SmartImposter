@@ -119,7 +119,10 @@ float fieldAt(Verts V, ivec2 c) {
 float shoreDist(Verts V, vec2 uv) {
     float cellM = V.v[NVERT * 12u];
     vec2 f = uv * float(FIELD) - 0.5;
-    ivec2 c0 = ivec2(floor(f));
+    // (in the half cell along a tile's edge the field runs on as it does between its last two
+    // cells. Held at the last cell's value there, it met the next tile's a cell's slope apart:
+    // a shore's wet band and shallows stepped along the tiles' edge.)
+    ivec2 c0 = clamp(ivec2(floor(f)), ivec2(0), ivec2(int(FIELD) - 2));
     vec2 t = f - vec2(c0);
     float a = mix(fieldAt(V, c0), fieldAt(V, c0 + ivec2(1, 0)), t.x);
     float b = mix(fieldAt(V, c0 + ivec2(0, 1)), fieldAt(V, c0 + ivec2(1, 1)), t.x);
@@ -406,11 +409,13 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
         w[12] += beach + bed * (1.0 - 0.8 * mudBed);                              // sand
         w[20] += bed * 0.8 * mudBed;                                              // mud
     } else {
-        w[9] += bed * (0.45 + 0.4 * nA);                                          // riverbed
+        w[9] += bed * (0.45 + 0.4 * nA) * (1.0 - desert);                         // riverbed
         // (a desert lake's shore is the desert's sand, not a pebble beach: a dark rim round
         // the water in pale dunes)
-        w[10] += bed * (0.55 - 0.4 * nA) + beach * (1.0 - desert);                // pebbles
-        w[13] += beach * desert;
+        // (and its bed is the same sand going on under the water: silt, moss and pale stones
+        // began at a line where the sand stopped)
+        w[10] += (bed * (0.55 - 0.4 * nA) + beach) * (1.0 - desert);              // pebbles
+        w[13] += (bed + beach) * desert;
     }
     // A coral island's beach: clean sand from the water up to where the plants begin, 10-25 m
     // of it, whatever the 10 m land cover makes of so narrow a strip.
@@ -637,7 +642,8 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
             const float S = 0.72;
             float rise = cyc < S ? 0.5 * 3.14159265 / S * sin(3.14159265 * cyc / S) : -0.5 * 3.14159265 / (1.0 - S) * sin(3.14159265 * (cyc - S) / (1.0 - S));
             float prof = cyc < S ? 0.5 - 0.5 * cos(3.14159265 * cyc / S) : 0.5 + 0.5 * cos(3.14159265 * (cyc - S) / (1.0 - S));
-            float amp = r1 * lee * dune;
+            // (none on the wet sand at a lake's edge: it is smooth)
+            float amp = r1 * lee * dune * (1.0 - shore);
             nxy -= RUN * (0.006 / 0.11314 * rise * amp);
             // (their troughs and lee sides darker, as the real relief near the camera has them
             // by its own shade)
@@ -891,6 +897,10 @@ void main() {
         // left on the beach beside it: the beach runs into the water with no line, and what
         // shows the water there is its shine and the ripples on it.
         if (!lake) alb *= mix(vec3(1.0), mix(vec3(0.55), vec3(0.66, 0.63, 0.58), clearSea()), 0.9 * (1.0 - smoothstep(0.03, 0.9, depth)));
+        // (and a desert lake's the same: its wet sand runs on under the water)
+        // (and from knee deep its bed is dark: silt and algae lie on the sand of a still,
+        // warm pool, and pale sand under green water was a bright emerald bath)
+        else if (biome == 13) alb = mix(alb * mix(vec3(1.0), vec3(0.6, 0.55, 0.48), 0.9), vec3(0.035, 0.045, 0.022), smoothstep(0.12, 0.9, depth));
         if (lagoonK > 0.0) {
             // white coral sand, and the dark heads and patches of reef that stand on it
             // (the pale coral sand of the flats, from knee deep: at the water's edge the bed is
@@ -943,7 +953,11 @@ void main() {
         // off up the beach)
         float wetS = seaSide ? clearSea() : 0.0;
         if (wetS > 0.0) damp = max(damp, 0.9 * smoothstep(3.2 + 2.5 * nW0, 0.2, sd));
-        alb *= mix(vec3(1.0), mix(vec3(0.55), vec3(0.66, 0.63, 0.58), wetS), damp);
+        // (a desert lake's shore: a band of wet sand a few paces wide, as dark as a beach's,
+        // drying off away from the water)
+        bool oasisShore = biome == 13 && !seaSide;
+        if (oasisShore) damp = max(damp, 0.9 * smoothstep(3.0 + 2.4 * nW0, 0.2, sd));
+        alb *= mix(vec3(1.0), oasisShore ? vec3(0.6, 0.55, 0.48) : mix(vec3(0.55), vec3(0.66, 0.63, 0.58), wetS), damp);
         if (seaSide) {
             // the wrack line: seaweed and driftwood left at the last high tide, a broken dark band
             // a few metres up the beach (not where the trees stand)
@@ -1002,6 +1016,30 @@ void main() {
         alb = mix(alb, mix(vec3(0.040, 0.062, 0.024), vec3(0.25, 0.27, 0.29), snowClim), canopy);
         ao = mix(ao, 0.55, canopy);
         snowS *= 1.0 - canopy;
+    }
+    // A marsh's reeds and sedges thin out with distance as the trees do (forest.rs: all of them
+    // to UNDER_RADIUS, 700 m, a quarter to UNDER_FAR, 1500 m, none beyond), and what they stand
+    // in is mud: where they stopped a wetland was brown bare ground, and the green ended at a
+    // line across the land. The ground has the colour of those left out, as a far forest has
+    // its crowns'.
+    if (!water && cover && C.x > 0.02) {
+        vec3 pr = p - gl_WorldRayOriginEXT;
+        float hd = length(pr - up * dot(pr, up));
+        // (in full before the last of the near plants: their tiles end raggedly, some at 650 m)
+        float far = smoothstep(330.0, 620.0, hd);
+        if (far > 0.0) {
+            // (dark: a stand of reeds seen from above is its own shade as much as its leaves.
+            // And in stands with the mud showing between them, as the plants near by grow: one
+            // even green was a lawn laid over the marsh.)
+            float tone = fbmN((uvm + gBase) * 0.012 + 47.0, 3);
+            // (stands of the size the plants near by make: clumps of some metres with gaps)
+            float stand = smoothstep(0.36, 0.56, fbmN((uvm + gBase) * 0.16 + 13.0, 3) * 0.6 + fbmN((uvm + gBase) * 0.55 + 5.0, 2) * 0.4);
+            stand = mix(stand, 0.72, smoothstep(1.5, 9.0, footprint)); // (their mean, from where they are under a pixel)
+            vec3 reeds = mix(vec3(0.016, 0.024, 0.007), vec3(0.011, 0.020, 0.006), tone);
+            float k = 0.95 * C.x * far * stand * (1.0 - snowS);
+            alb = mix(alb, reeds, k);
+            ao = mix(ao, 0.6, k);
+        }
     }
     // Roads (roads.glsl): painted on the ground where OpenStreetMap has one. A road wins over
     // mapped water (causeways, and bridges as far as the ground reaches): the 10 m land cover

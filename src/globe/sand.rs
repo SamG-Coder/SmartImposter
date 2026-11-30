@@ -39,7 +39,7 @@ struct State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 /// A plume: where it leaves the crest (ECEF), the way it blows (unit, level), how strong it is
-/// (0..1) and how long (m).
+/// (0..1) and how long (m). Small: a wisp some 10 m long that one sees through, not a cloud.
 pub struct Plume {
     pub p: DVec3,
     pub lee: DVec3,
@@ -93,7 +93,9 @@ pub fn plumes(terrain: &Terrain, cam: DVec3, clock: f64) -> Vec<Plume> {
     let a = lat.to_radians().abs();
     let t = ((a - 0.35) / 0.35).clamp(0.0, 1.0);
     let wind = (-5.0 + 15.0 * t * t * (3.0 - 2.0 * t)).abs();
-    let thr = 0.56 - 0.012 * wind;
+    let thr = 0.6 - 0.012 * wind;
+    // (SI_PLUME_ALL: every crest blows, to look at them)
+    let thr = if std::env::var("SI_PLUME_ALL").is_ok() { -1.0 } else { thr };
     let mut out: Vec<(f64, Plume)> = s
         .crests
         .values()
@@ -109,7 +111,7 @@ pub fn plumes(terrain: &Terrain, cam: DVec3, clock: f64) -> Vec<Plume> {
                 return None;
             }
             let d = (c.p - cam).length();
-            Some((strength as f64 / (1.0 + d / 350.0), Plume { p: c.p, lee: c.lee, strength, length: 18.0 + 30.0 * strength }))
+            Some((strength as f64 / (1.0 + d / 350.0), Plume { p: c.p, lee: c.lee, strength, length: 7.0 + 9.0 * strength }))
         })
         .collect();
     if std::env::var("SI_PLUME_LOG").is_ok() && s.left % 2400 == 0 {
@@ -117,5 +119,11 @@ pub fn plumes(terrain: &Terrain, cam: DVec3, clock: f64) -> Vec<Plume> {
     }
     out.sort_by(|a, b| b.0.total_cmp(&a.0));
     out.truncate(PLUMES);
+    if std::env::var("SI_PLUME_LOG").is_ok() {
+        if let Some((_, p)) = out.first() {
+            let (la, lo) = tiles::lat_lon(p.p);
+            eprintln!("plume: {la:.6},{lo:.6} lee n {:.2} e {:.2} strength {:.2} at {clock:.2} s, {:.0} m off", p.lee.dot(north), p.lee.dot(east), p.strength, (p.p - cam).length());
+        }
+    }
     out.into_iter().map(|(_, p)| p).collect()
 }

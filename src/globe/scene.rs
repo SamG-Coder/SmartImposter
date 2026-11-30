@@ -706,7 +706,7 @@ impl GlobeScene {
             move |id| tiles::build_tile(id, &et),
             move |id| {
                 let t = std::time::Instant::now();
-                let under = id.level == forest::UNDER_LEVEL;
+                let under = forest::is_under(id);
                 let out = if under { forest::grow_understory(id, &et2, &sp) } else { forest::grow_tile(id, &et2, &sp, &roles) };
                 UNDER[under as usize][0].fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
                 UNDER[under as usize][1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1215,7 +1215,7 @@ impl GlobeScene {
                 if full {
                     return false;
                 }
-                let est = self.recs_mean[(id.level == forest::UNDER_LEVEL) as usize] * 1.2;
+                let est = self.recs_mean[forest::is_under(*id) as usize] * 1.2;
                 if sum + est > budget {
                     full = true;
                     return false;
@@ -1277,10 +1277,15 @@ impl GlobeScene {
         let ms_list = t.elapsed().as_secs_f64() * 1e3;
 
         let t = std::time::Instant::now();
-        let (draw, mut want) = {
+        let (draw, mut want, hidden) = {
             let tiles = &self.tiles;
             tiles::select(cam, &|id| tiles.contains_key(&id), &self.terrain)
         };
+        for id in &hidden {
+            if let Some(t) = self.tiles.get_mut(id) {
+                t.last_used = self.frame; // (in use, though over the horizon: tiles.rs select)
+            }
+        }
         if let Some(a) = ahead {
             for w in want.iter_mut() {
                 w.0 = tiles::tile_distance(w.1, a);
@@ -1423,7 +1428,7 @@ impl GlobeScene {
             match self.tree_rx.try_recv() {
                 Ok(t) => {
                     self.tree_pending.remove(&t.id);
-                    let k = (t.id.level == forest::UNDER_LEVEL) as usize;
+                    let k = forest::is_under(t.id) as usize;
                     self.recs_mean[k] += (t.recs.len() as f64 - self.recs_mean[k]) * 0.02;
                     RECEIVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     if !keep.contains(&t.id) {

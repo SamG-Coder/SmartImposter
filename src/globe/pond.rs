@@ -97,6 +97,20 @@ impl Terrain {
         f
     }
 
+    /// How far a place is from the shore that is drawn of the lake `pond` has near it (m; under
+    /// 0 in the water): from `pond_shape` and how fast it changes there, so it is a smooth
+    /// figure with no steps in it, the same whichever tile asks. Only near the shore (some
+    /// 10 m either way), where the shape changes; None further off.
+    pub fn pond_shore(&self, lat: f64, lon: f64) -> Option<f32> {
+        let m = 2.0 / 111_320.0;
+        let c = lat.to_radians().cos().max(0.2);
+        let f = self.pond_shape(lat, lon);
+        let gn = (self.pond_shape(lat + m, lon) - self.pond_shape(lat - m, lon)) / 4.0;
+        let ge = (self.pond_shape(lat, lon + m / c) - self.pond_shape(lat, lon - m / c)) / 4.0;
+        let g = gn.hypot(ge);
+        (g > 0.006).then(|| (0.5 - f) / g)
+    }
+
     /// Look through a square of the land (and a margin round it, so that what is asked of its
     /// edge is whole) for desert lakes. Is it desert?
     fn pond_scan(&self, region: (i32, i32)) -> bool {
@@ -110,6 +124,13 @@ impl Terrain {
             let (la, lo) = at(ya + dy, xa + dx);
             self.biome(la, lo) == super::biomes::DESERT
         });
+        // (and has water on the map at all: asked of a coarser picture of it first, a few
+        // hundred samples for the square and what lies round it. Looked through pixel by pixel
+        // wherever a tile asked, the squares of a whole desert held up every tile being made.)
+        let desert = desert && {
+            let (la, lo) = at(ya + REGION / 2, xa + REGION / 2);
+            self.cover.share(la, lo, (REGION + 2 * (RING + 2) + 32) as f64 * CELL_M as f64, 28, WATER) > 0.0
+        };
         if desert {
             let water = |y: i32, x: i32| {
                 let (la, lo) = at(y, x);
