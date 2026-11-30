@@ -9,6 +9,7 @@ pub mod landcover;
 pub mod micro;
 pub mod ocean;
 pub mod roads;
+pub mod sand;
 pub mod scene;
 pub mod sky;
 pub mod snow;

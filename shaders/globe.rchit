@@ -174,6 +174,8 @@ vec2 faceArc(vec3 d) {
 float clearSea() { return g.micro.w; }
 // The sand sea the camera is in (dem.rs sand_sea): its sand's colour, and how far in (0..1).
 vec4 sandSea() { return g.sand; }
+// Where the camera is within a square of the micro ground (m east, m north: micro.rs in_square).
+vec2 sandSquare() { return g.sandB.xy; }
 // How much of the ground just worked out is a sand sea's dune sand (main.rgen's sand light).
 float gSand = 0.0;
 
@@ -250,7 +252,8 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     // cliffs: rock wherever it is too steep for soil, whatever the land cover says
     // (in the wet tropics forest clings to slopes that are bare rock anywhere else)
     float jungle = biome == 1 ? 0.2 : 0.0;
-    float cliff = smoothstep(0.38 + jungle, 0.55 + jungle, slope + (nA - 0.5) * 0.15);
+    // (and no rock in a sand sea: a crest's edge is steep for a few metres, and is sand)
+    float cliff = smoothstep(0.38 + jungle, 0.55 + jungle, slope + (nA - 0.5) * 0.15) * (1.0 - erg);
     float rockBare = bare * smoothstep(0.1, 0.3, slope + (nA - 0.5) * 0.2) * (1.0 - erg);
     float high = smoothstep(1900.0, 2600.0, elev);
     float w[LAYERS];
@@ -595,39 +598,37 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
         // wind, forking and joining; over them, low sand waves a few paces apart. The lee face,
         // where the sand slides at its angle of rest, is smooth. The wind's quarter turns only
         // over kilometres.
-        // (three set quarters, one of them over any stretch of some hundred metres: a wave's
-        // phase is its run times a place that is tens of kilometres from where the count
-        // starts, so a run that turned by a hair from one spot to the next threw the phase
-        // round many times over, and the ripples broke into squares)
-        const vec2 RUN[3] = vec2[3](vec2(0.878, 0.479), vec2(0.121, 0.993), vec2(-0.801, 0.598));
-        float pick = fbmN((q + gBase) * 0.004 + 3.0, 2);
-        vec3 wr = vec3(1.0 - smoothstep(0.4, 0.47, pick), 0.0, smoothstep(0.53, 0.6, pick));
-        wr.y = 1.0 - wr.x - wr.z;
+        // The ripples are the micro ground's own (globe/micro.rs relief, kind 3: real relief
+        // out to some metres from the camera): one to its 16 cm square along the diagonal,
+        // counted from the camera's place within a square, so that here, beyond the squares,
+        // they run on in step with them. One run everywhere: a run that turned from spot to
+        // spot threw the count out and broke the ripples into squares.
         float lee = 1.0 - smoothstep(0.105, 0.15, slope);
         // (they go before a pixel holds a third of one: seen along the ground a pixel
         // holds far more of it than across, and ripples a pixel wide are rings and moire)
         float fpR = footprint / max(dot(n, -gl_WorldRayDirectionEXT), 0.12);
-        float r1 = 1.0 - smoothstep(0.012, 0.035, fpR);
+        // (to two pixels a ripple: nearer than that they were gone a few steps from the
+        // camera, and the sand beyond was a bare sheet)
+        // (and by degrees, over a long way: the same ripples growing fainter, never a line
+        // where they stop or where another pattern takes over)
+        float r1 = 1.0 - smoothstep(0.016, 0.075, fpR);
+        vec3 pc = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT; // (east, up, south of the camera)
+        const vec2 RUN = vec2(0.70710678, 0.70710678);
         if (r1 > 0.0) {
-            // (from the tile's own coordinates, not the whole Earth's: those are millions of
-            // metres, a float of them times a tenth moves in steps of half a metre, and the
-            // ripples broke along those steps in squares)
-            float bend = fbmN(q * 0.8 + 3.0, 2) * 9.0 + fbmN(q * 0.11 + 7.0, 2) * 22.0;
-            float amp = r1 * lee * dune * (0.55 + 0.9 * fbmN(q * 0.25 + 31.0, 2));
-            for (int i = 0; i < 3; ++i) {
-                if (wr[i] <= 0.0) continue;
-                float ph = dot(q, RUN[i]) * 57.0 + bend;
-                // (a ripple's windward side is long and its lee short)
-                nxy += RUN[i] * (0.2 * (cos(ph) + 0.35 * cos(2.0 * ph + 0.6)) * amp * wr[i]);
-                // (the coarser, darker grains gather on the crests)
-                alb *= 1.0 + 0.03 * sin(ph + 0.8) * amp * wr[i];
-            }
+            float e = sandSquare().x + pc.x, nn = sandSquare().y - pc.z;
+            float cyc = fract((e + nn + 0.0056 * sin(39.27 * (e - nn))) / 0.16);
+            // (the long windward side and the short, steep lee: micro.rs RIPPLE, RIPPLE_STOSS)
+            const float S = 0.72;
+            float rise = cyc < S ? 0.5 * 3.14159265 / S * sin(3.14159265 * cyc / S) : -0.5 * 3.14159265 / (1.0 - S) * sin(3.14159265 * (cyc - S) / (1.0 - S));
+            float prof = cyc < S ? 0.5 - 0.5 * cos(3.14159265 * cyc / S) : 0.5 + 0.5 * cos(3.14159265 * (cyc - S) / (1.0 - S));
+            float amp = r1 * lee * dune;
+            nxy -= RUN * (0.006 / 0.11314 * rise * amp);
+            // (their troughs and lee sides darker, as the real relief near the camera has them
+            // by its own shade)
+            alb *= 1.0 + 0.2 * (prof - 0.62) * amp;
         }
-        float r2 = smoothstep(0.004, 0.02, footprint) * (1.0 - smoothstep(0.25, 0.75, fpR));
-        if (r2 > 0.0) {
-            float bend = fbmN(q * 0.05 + 11.0, 3) * 16.0;
-            for (int i = 0; i < 3; ++i) if (wr[i] > 0.0) nxy += RUN[i] * (0.035 * cos(dot(q, RUN[i]) * 2.7 + bend) * r2 * lee * dune * wr[i]);
-        }
+        float r2 = smoothstep(0.08, 0.2, fpR) * (1.0 - smoothstep(0.6, 1.3, fpR));
+        if (r2 > 0.0) nxy += RUN * (0.04 * cos(dot(q, RUN) * 2.7 + fbmN(q * 0.05 + 11.0, 3) * 16.0) * r2 * lee * dune * (0.5 + fbmN(q * 0.03 + 5.0, 2)));
     }
     gSand = bed == 0.0 ? dune : 0.0;
     float nC = fbmN((q + gBase) * 0.0014 + 29.0, 3);

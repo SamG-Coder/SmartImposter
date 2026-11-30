@@ -1453,9 +1453,18 @@ impl App {
         let mut planet = [0.0f32; 4];
         let mut earth = [[0.0f32; 4]; 3];
         let (mut sun_w, mut moon, mut sun_true) = (4.6f32, [0.0f32; 4], [0.0f32, 0.0, 0.0, 1.0]);
+        let mut plume = ([[0.0f32; 4]; globe::sand::PLUMES], [[0.0f32; 4]; globe::sand::PLUMES]);
         if let Some(geo) = s.geo.as_mut() {
             // globe: previous camera and the sun in this frame's coordinates, planet centre
             let rot = geo.frame;
+            // sand blown off the dunes' crests (globe/sand.rs), in the camera's frame
+            if let Some(scene) = s.r.globe.as_ref() {
+                for (k, p) in globe::sand::plumes(&scene.terrain, geo.ecef, s.clock as f64).iter().enumerate() {
+                    let (q, w) = ((rot * (p.p - geo.ecef)).as_vec3(), (rot * p.lee).as_vec3());
+                    plume.0[k] = [q.x, q.y, q.z, p.strength];
+                    plume.1[k] = [w.x, w.y, w.z, p.length];
+                }
+            }
             let rt = rot.transpose();
             for (k, row) in earth.iter_mut().enumerate() {
                 let r = rt.row(k);
@@ -1566,6 +1575,15 @@ impl App {
                 };
                 [0.0005 * cine_view.map(|v| v.lens).unwrap_or(self.args.lens[0]), focus, globe::micro::REACH, clear]
             },
+            sand_b: match s.geo.as_ref() {
+                Some(geo) => {
+                    let q = globe::micro::in_square(geo.ecef);
+                    [q[0], q[1], 0.0, 0.0]
+                }
+                None => [0.0; 4],
+            },
+            plume: plume.0,
+            plume_b: plume.1,
             sand: match s.geo.as_ref() {
                 Some(geo) => {
                     let (lat, lon) = globe::tiles::lat_lon(geo.ecef);

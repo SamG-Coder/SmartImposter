@@ -393,7 +393,7 @@ fn hash3(x: i64, y: i64, z: i64) -> f32 {
 }
 
 /// Smooth value noise in space (0..1), one cell a unit.
-fn noise3(p: glam::DVec3) -> f32 {
+pub(crate) fn noise3(p: glam::DVec3) -> f32 {
     let c = p.floor();
     let f = (p - c).as_vec3();
     let u = f * f * (glam::Vec3::splat(3.0) - 2.0 * f);
@@ -672,6 +672,32 @@ impl Terrain {
             }
         }
         lift.clamp(0.0, 14.0)
+    }
+
+    /// Is this a dune's crest (sand.rs)? How much `crest` lifts it (m), and the way its slip
+    /// face falls (unit: north, east): the steepest of eight ways down, if it is steep enough
+    /// to be one.
+    pub fn crest_point(&self, lat: f64, lon: f64) -> Option<(f32, f64, f64)> {
+        if sand_sea(lat, lon)[3] < 0.5 {
+            return None;
+        }
+        let h0 = self.glo.height(lat, lon)?;
+        let lift = self.crest(lat, lon, h0);
+        if lift < 1.2 {
+            return None;
+        }
+        let m = 1.0 / 111_320.0;
+        let c = lat.to_radians().cos().max(0.05);
+        let mut best = (0.0f32, 0.0, 0.0);
+        for k in 0..8 {
+            let a = k as f64 * std::f64::consts::FRAC_PI_4;
+            let (n, e) = (a.cos(), a.sin());
+            let drop = h0 + lift - self.glo.height(lat + 45.0 * n * m, lon + 45.0 * e * m / c)?;
+            if drop > best.0 {
+                best = (drop, n, e);
+            }
+        }
+        (best.0 > 0.3 * 45.0).then_some((lift, best.1, best.2))
     }
 
     /// Elevation for points `spacing` metres apart: the 30 m data only where the points are close

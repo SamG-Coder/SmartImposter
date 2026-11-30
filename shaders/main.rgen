@@ -232,6 +232,62 @@ float traceShadow(vec3 o, vec3 d, float tmax, uint mask) {
     return float(vis);
 }
 
+// Sand blown off the dunes' crests (globe/sand.rs): each plume a thin sheet of dust that leaves
+// the crest along some 20 m of it, a hand to a metre thick, and falls and thins out over the
+// slip face downwind, in wisps that run with the wind. How much of the light from behind it
+// lets through (a), and where along the ray most of it lies (for its own light and shade).
+float sandPlumes(vec3 org, vec3 dir, float tmax, out vec3 where) {
+    float od = 0.0, tw = 0.0;
+    vec3 up = normalize(org - g.planet.xyz);
+    float time = g.cloud.w;
+    for (int i = 0; i < 32; ++i) {
+        float s = g.plume[i].w;
+        if (s <= 0.0) break;
+        vec3 c = g.plume[i].xyz, w = g.plumeB[i].xyz;
+        float L = g.plumeB[i].w;
+        // (a sphere round it first: most rays pass every plume by)
+        vec3 oc = c + w * (0.5 * L) - up * (0.14 * L) - org;
+        float tm = dot(oc, dir), rad = 0.65 * L + 26.0;
+        if (dot(oc, oc) - tm * tm > rad * rad) continue;
+        // The sheet is thin: where the ray goes through its middle surface (which sinks as
+        // it goes downwind: a parabola along the ray), and how long the ray is inside it there.
+        vec3 q0 = org - c;
+        float a = dot(q0, w) / L, b = dot(dir, w) / L;
+        float A = 0.12 * L * b * b, B = dot(dir, up) + 0.2 * L * b * (0.4 + 1.2 * a), C = dot(q0, up) - 0.5 + 0.2 * L * a * (0.4 + 0.6 * a);
+        float ts[2];
+        int nr = 0;
+        if (abs(A) < 1e-6) {
+            if (abs(B) > 1e-6) ts[nr++] = -C / B;
+        } else {
+            float disc = B * B - 4.0 * A * C;
+            if (disc >= 0.0) {
+                float sq = sqrt(disc);
+                ts[nr++] = (-B - sq) / (2.0 * A);
+                ts[nr++] = (-B + sq) / (2.0 * A);
+            }
+        }
+        vec3 side = cross(up, w);
+        for (int k = 0; k < nr; ++k) {
+            float t = ts[k];
+            if (t <= 0.0 || t >= tmax) continue;
+            float u = a + b * t;
+            if (u < -0.04 || u > 1.0) continue;
+            float along = dot(q0 + dir * t, side);
+            float v = along / 13.0;
+            // (it leaves the crest a hand thick and spreads)
+            float H = 0.35 + 3.4 * max(u, 0.0);
+            float len = min(1.7725 * H / max(abs(2.0 * A * t + B), 1e-3), 30.0);
+            float dens = s * smoothstep(-0.04, 0.05, u) * pow(1.0 - u, 1.3) * exp(-v * v) / (0.6 + 0.5 * H);
+            // (wisps: thicker and thinner along the crest, running downwind)
+            dens *= 0.3 + 1.4 * vnoise(vec2(u * L * 0.16 - time * 1.7, along * 0.22 + float(i) * 7.3));
+            od += dens * len;
+            tw += dens * len * t;
+        }
+    }
+    where = org + dir * (od > 0.0 ? tw / od : 0.0);
+    return od * 0.55;
+}
+
 void main() {
     uvec2 px = gl_LaunchIDEXT.xy;
     uvec2 size = gl_LaunchSizeEXT.xy;
@@ -332,15 +388,18 @@ void main() {
         pl.t = -1.0;
         traceRayEXT(tlas, gl_RayFlagsNoneEXT, 8u, 0, 0, 0, q + upq * 0.03, 0.0, -upq, 0.25, 0);
         bool dry = pl.t >= 0.0 && (pl.flags & (FLAG_WATER | FLAG_SNOW)) == 0u;
+        // (a dune's sand stays sand: main.rgen's sand light, by how much of the ground is it)
+        uint sandF = dry ? pl.flags & FLAG_SAND : 0u;
+        float sandK = dry ? pl.trans.y : 0.0;
         pl.albedo = dry ? pl.albedo * k0 : a0;
         pl.t = t0;
         pl.ao = ao0;
         pl.n = n0;
         pl.ng = ng0;
-        pl.flags = MAT_TERRAIN | FLAG_LITTER;
+        pl.flags = MAT_TERRAIN | FLAG_LITTER | sandF;
         pl.sunVis = 1.0;
         pl.shadowMask = 0xFFu;
-        pl.trans = vec3(0.0);
+        pl.trans = vec3(0.0, sandK, 0.0);
         pl.wdepth = 0.0;
         pl.wlevel = 0.0;
         pl.wfloor = 0.0;
@@ -414,7 +473,8 @@ void main() {
         // low sun the triangles that lean away from it shadowed themselves: a dune's flank in
         // light and dark facets. The ray starts above them, by what a mesh cell can sag
         // under the curve it stands for.)
-        if ((pl.flags & FLAG_SAND) != 0u && !imp) so += ng * pl.trans.y * 0.035 * max(pl.t / 160.0, 4.8);
+        // (not from the sand's own relief close up: a ripple's lee is in its crest's shadow)
+        if ((pl.flags & (FLAG_SAND | FLAG_LITTER)) == FLAG_SAND && !imp) so += ng * pl.trans.y * 0.035 * max(pl.t / 160.0, 4.8);
         float sh = (ndl > 0.0 || leaf) ? ((profSkip & 1u) != 0u ? 1.0 : traceShadow(so, L, 1.0e4, pl.shadowMask)) * pl.sunVis : 0.0;
 
         vec3 E = sunColor();
@@ -484,16 +544,20 @@ void main() {
             vec3 H = normalize(L + V);
             float F = 0.03 + 0.97 * pow(1.0 - max(dot(H, V), 0.0), 5.0);
             // (broad and faint: sand towards the sun is pale and bright, not wet)
-            vec3 sandSpec = E * sh * sandG * F * pow(max(dot(nDir, H), 0.0), 9.0) * 0.13;
+            // (faint, and of the sand's own colour as much as the light's: grains are rough,
+            // stained quartz, and sand is never glossy)
+            vec3 sandSpec = E * sh * sandG * F * pow(max(dot(nDir, H), 0.0), 7.0) * 0.05 * mix(vec3(1.0), alb * 2.0, 0.6);
+            // (single grains flashing: only where a grain is some pixels across; from further a
+            // glint is far smaller than a pixel, and drawn a pixel large it is a strewing of salt)
             float fp = pl.t * g.camFwd.w;
-            if (fp < 0.012) {
-                float cs = max(fp * 1.3, 0.0015);
+            if (fp < 0.0006) {
+                float cs = 0.0008;
                 ivec3 c = ivec3(floor(p / cs));
                 uint hsh = pcg(uint(c.x) * 73856093u ^ uint(c.y) * 19349663u ^ uint(c.z) * 83492791u);
                 vec3 r3 = vec3(float(hsh & 1023u), float((hsh >> 10) & 1023u), float((hsh >> 20) & 1023u)) / 1023.0 - 0.5;
                 vec3 nf = normalize(nDir + r3 * 1.8);
                 // (faint: a glint here and there as the eye moves, not a strewing of salt)
-                sandSpec += E * sh * sandG * smoothstep(0.9985, 0.9998, dot(nf, H)) * 0.5 * smoothstep(0.012, 0.004, fp);
+                sandSpec += E * sh * sandG * smoothstep(0.9985, 0.9998, dot(nf, H)) * 0.5 * smoothstep(0.0006, 0.0003, fp);
             }
             direct += sandSpec;
         }
@@ -1069,6 +1133,23 @@ void main() {
         vec3 T;
         vec3 S = atmosphere(-g.planet.xyz, dir, pl.t, g.sunDir.xyz, g.sunDir.w, T);
         col = col * T + S;
+    }
+    // Sand blown off the dunes' crests, in front of the land it blows over.
+    if (globe() && dbg == 0u && g.plume[0].w > 0.0) {
+        vec3 pw;
+        float od = sandPlumes(org, dir, pl.t < 0.0 ? 1e30 : pl.t, pw);
+        if (od > 1e-3) {
+            vec3 Lp = g.sunDir.xyz;
+            vec3 gp = pw - g.planet.xyz, upP = normalize(gp);
+            vec3 Es = vec3(g.sunDir.w) * extinction(lightDepth(gp, Lp)) * traceShadow(pw + upP * 0.5, Lp, 1.0e4, 0xFFu);
+            vec3 Tz;
+            vec3 sky = atmosphere(gp, upP, 1e30, Lp, g.sunDir.w, Tz) * PI;
+            // (dust throws most of the light on it onward: bright against the sun, dim with it)
+            float fwd = pow(max(dot(dir, Lp), 0.0), 6.0);
+            // (the finest of the sand, paler than the dune)
+            vec3 dust = mix(g.sand.xyz, vec3(0.74, 0.6, 0.46), 0.4) * (Es * (0.13 + 0.7 * fwd) + sky * 0.35 + g.sand.xyz * Es * max(dot(Lp, upP), 0.0) * 0.08);
+            col = mix(dust, col, exp(-od));
+        }
     }
     // The aircraft's condensation trail (aircraft.glsl), behind the clouds.
     if (craftOn() && dbg == 0u) {

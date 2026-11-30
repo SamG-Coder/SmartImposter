@@ -50,6 +50,9 @@ struct Globals {
     vec4 optic;     // whose eye (optics.glsl): x 1 = a compound eye, y 0 a camera .. 1 a bird's retina, z a bird's: how far from the gaze the side edge looks (rad), w how much finer the retina is at the gaze
     vec4 optic2;
     vec4 sand;      // the sand sea the camera is in (globe/dem.rs sand_sea): xyz its sand's colour (linear albedo), w 0..1 how far in
+    vec4 sandB;     //   xy where the camera is within a square of the micro ground (m east, m north: globe/micro.rs in_square)
+    vec4 plume[32];  // sand blown off the dunes' crests (globe/sand.rs): xyz where a plume leaves the crest (camera frame), w its strength 0..1 (0: no more)
+    vec4 plumeB[32]; //   xyz the way it blows (unit, level), w its length (m)
 };
 
 // Sub-pixel jitter for TAA / DLSS: Halton(2,3), 32-frame cycle, in [0,1)^2 (mirrored in dlss.rs).
