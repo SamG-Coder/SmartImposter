@@ -991,7 +991,7 @@ const LUSH: [u8; LAYINGS] = [3, 1, 0, 2];
 pub struct Micro {
     frame: Option<Frame>,
     verts: HashMap<(u8, u8, u32, u32), DVec3>,
-    blocks: HashMap<(i32, i32), Option<[f32; 4]>>,
+    blocks: HashMap<(i32, i32), Option<[f32; 5]>>,
     tiles: HashMap<(i32, i32), Option<Tile>>,
 }
 
@@ -1052,7 +1052,8 @@ impl Micro {
     /// The land cover of a block of 3 x 3 squares (half a metre): the shares of forest floor,
     /// grassland and bare ground, and how near water it is (0 none .. 1 at the water). None:
     /// water, snow, a town.
-    fn block(&mut self, terrain: &Terrain, f: &Frame, bi: i32, bj: i32) -> Option<[f32; 4]> {
+    /// (and a fifth: 1 in a desert)
+    fn block(&mut self, terrain: &Terrain, f: &Frame, bi: i32, bj: i32) -> Option<[f32; 5]> {
         if let Some(k) = self.blocks.get(&(bi, bj)) {
             return *k;
         }
@@ -1060,7 +1061,9 @@ impl Micro {
         let d = f.dir((bi as f64 + 0.5) * t, (bj as f64 + 0.5) * t);
         let (lat, lon) = tiles::lat_lon(d);
         let kind = (|| {
-            let c = terrain.cover.fractions(lat, lon, 10.0)?;
+            // (read where the terrain's own cover is: dem.rs cover_warp)
+            let (wlat, wlon) = super::dem::cover_warp(lat, lon);
+            let c = terrain.cover.fractions(wlat, wlon, 24.0)?;
             let elev = terrain.height(lat, lon);
             if elev <= 0.0 || c[lc::WATER] > 0.4 || c[lc::BUILT] > 0.5 || c[6] > 0.5 || terrain.glo.flat(lat, lon) {
                 return None;
@@ -1073,7 +1076,7 @@ impl Micro {
             if sum < 0.2 {
                 return None;
             }
-            Some([w[0] / sum, w[1] / sum, w[2] / sum, ((c[lc::WATER] - 0.01) / 0.3).clamp(0.0, 1.0)])
+            Some([w[0] / sum, w[1] / sum, w[2] / sum, ((c[lc::WATER] - 0.01) / 0.3).clamp(0.0, 1.0), (terrain.biome(lat, lon) == 13) as u32 as f32])
         })();
         self.blocks.insert((bi, bj), kind);
         kind
@@ -1113,6 +1116,8 @@ impl Micro {
             // of a few metres, thin or bare in others (and thin towards water): a smooth field
             // again, the squares along a stretch's edge either way.
             let rank = ((field(i, j, 9.0, 0x1A7) * 0.5 + field(i, j, 31.0, 0x2B9) * 0.5 - 0.5) * 1.8 + 0.5 + (unit(pcg(hash)) - 0.5) * 0.45 - 0.6 * w[3]).clamp(0.0, 0.999);
+            // (a desert's bare ground is sand: a pebble here and there, not a gravel bed)
+            let rank = if kind == 2 && w[4] > 0.5 { rank * 0.3 } else { rank };
             let lay = LUSH[((rank * LAYINGS as f32) as usize).min(LAYINGS - 1)];
             Some(Tile { origin: p - (x + z) * (0.5 * t) + up * LIFT as f64, x, up, z, kind, hash, lay })
         })();

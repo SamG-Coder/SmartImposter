@@ -258,7 +258,9 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                 // straight edges and corners, and plants stopped at them as at a mown line; this
                 // way one cover thins out into the next over a few metres)
                 let (jn, je) = ((rng.f() - 0.5) * 14.0 / 111_320.0, (rng.f() - 0.5) * 14.0 / (111_320.0 * lat.to_radians().cos().max(0.05)));
-                let Some(g) = terrain.cover.class_group(lat + jn, lon + je) else { continue };
+                // (and where the ground's own cover is read: dem.rs cover_warp)
+                let (wlat, wlon) = super::dem::cover_warp(lat, lon);
+                let Some(g) = terrain.cover.class_group(wlat + jn, wlon + je) else { continue };
                 // (nothing grows on a water body that the land cover maps as land: tiles.rs water_field)
                 if terrain.glo.flat(lat, lon) {
                     continue;
@@ -324,7 +326,14 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                 }
                 // Grass does not stand evenly: thick in clumps and drifts, thin between them
                 // (over ~6 m and ~30 m)
-                let p = if layer == 2 {
+                let p = if arid && (layer == 2 || layer == 0) {
+                    // (a desert's plants stand where there is water under the sand: gathered along
+                    // washes and in hollows, stretches of a hundred metres with none between.
+                    // One every few metres all over was a screen of dots from the air.)
+                    let pk = d * R_EARTH;
+                    let clump = vnoise3(pk / 150.0 + DVec3::splat(29.0)) * 0.5 + vnoise3(pk / 34.0 + DVec3::splat(3.0)) * 0.3 + vnoise3(pk / 7.0 + DVec3::splat(11.0)) * 0.2;
+                    p * 3.2 * smooth(0.46, 0.7, clump)
+                } else if layer == 2 {
                     let pk = d * R_EARTH;
                     let clump = vnoise3(pk / 30.0 + DVec3::splat(3.0)) * 0.55 + vnoise3(pk / 6.0 + DVec3::splat(11.0)) * 0.45;
                     p * (0.3 + 1.0 * smooth(0.3, 0.7, clump))
@@ -376,7 +385,8 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                 let x0 = east * a.cos() + north * a.sin();
                 let x = (x0 - y * x0.dot(y)).normalize();
                 let z = x.cross(y);
-                let sc = 0.7 + 0.6 * r_size;
+                // (a desert's tufts are of every size, from a seedling to an old tussock)
+                let sc = if arid && layer == 2 { 0.4 + 1.3 * r_size * r_size } else { 0.7 + 0.6 * r_size };
                 let (x, y, z) = (x * sc, y * sc, z * sc);
                 // rocks sink into the ground a little (their lowest point is the base)
                 let sink = if layer == 4 { 0.08 + 0.2 * (info.bmax[1] - info.bmin[1]) as f64 * sc } else if layer == 3 { 0.03 + 0.1 * (info.bmax[1] - info.bmin[1]) as f64 * sc } else { 0.03 };
@@ -656,10 +666,13 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
             // (the tree cover of the 30 m round a candidate; a coarser tile's candidates stand for
             // the ground between them, and read land cover of that grain: a far tile does not
             // inflate the 10 m land cover of the whole country it covers)
+            // (read where the ground's own cover is, dem.rs cover_warp: a wood's edge wanders
+            // with the ground under it, not along the land cover's squares)
+            let (wlat, wlon) = super::dem::cover_warp(lat, lon);
             let tree = if spacing <= 30.0 {
-                terrain.cover.fractions(lat, lon, 30.0).map(|f| f[super::landcover::TREE]).unwrap_or(0.0)
+                terrain.cover.fractions(wlat, wlon, 30.0).map(|f| f[super::landcover::TREE]).unwrap_or(0.0)
             } else {
-                terrain.cover.share(lat, lon, spacing, 2, super::landcover::TREE)
+                terrain.cover.share(wlat, wlon, spacing, 2, super::landcover::TREE)
             };
             ns[1] += t0.elapsed().as_nanos() as u64;
             if tree <= 0.0 || r_keep > tree as f64 * 0.95 {

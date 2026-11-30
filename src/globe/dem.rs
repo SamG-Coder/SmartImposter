@@ -436,6 +436,19 @@ fn relief(lat: f64, lon: f64, slope: f32, spacing: f64) -> f32 {
     2.8 * steep * h
 }
 
+/// Where the land cover is read for a place: off it by up to a dozen metres, by a smooth field
+/// fixed to the Earth (wanders 46 m and 13 m long). The land cover is 10 m squares: read
+/// straight, the edge of every wood, moor, scree and snowfield ran along the squares' sides in
+/// steps. Bent this way an edge wanders as it does on the ground.
+pub fn cover_warp(lat: f64, lon: f64) -> (f64, f64) {
+    let (la, lo) = (lat.to_radians(), lon.to_radians());
+    let p = glam::DVec3::new(la.cos() * lo.cos(), la.cos() * lo.sin(), la.sin()) * super::tiles::R_EARTH;
+    let n = |wave: f64, o: f64| noise3(p / wave + glam::DVec3::splat(o)) as f64 - 0.5;
+    let east = 26.0 * n(46.0, 11.3) + 10.0 * n(13.0, 47.1);
+    let north = 26.0 * n(46.0, 91.7) + 10.0 * n(13.0, 5.9);
+    (lat + north / 111_320.0, lon + east / (111_320.0 * la.cos().max(0.05)))
+}
+
 /// All elevation sources.
 pub struct Terrain {
     pub etopo: Etopo,

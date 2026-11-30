@@ -143,11 +143,16 @@ float waterLevel(Verts V, vec2 uv) {
 
 // A smooth step whose edge is broken by Earth-fixed noise: land cover boundaries become organic
 // lines (field and forest edges, clumps) instead of the vertex grid's diamonds.
-float organic(float a, float n, float sharp) {
-    // (half way: fully sharpened, where two covers meet in equal parts the land was a hide of
-    // hard-edged blobs of the one in the other)
-    float e = a + (n - 0.5) * 0.5;
-    return mix(a, smoothstep(0.5 - sharp, 0.5 + sharp, e), 0.45);
+float organic(float a, float n, float sharp, float near) {
+    // (from far half way: fully sharpened, where two covers meet in equal parts the land was a
+    // hide of hard-edged blobs of the one in the other. From near, where the fractions change
+    // over a few tens of metres (tiles.rs), the noise makes the edge: tongues and islands of the
+    // one cover in the other, not a band where the two scans fade through each other)
+    // (the noise keeps close to its middle: to carry an edge some metres either way across
+    // a change of a few tens of metres it has to count for more than it measures. Only where
+    // there is a change: nothing is invented in ground that is all one cover or has none of it.)
+    float e = a + (n - 0.5) * mix(0.5, 2.2 * clamp(min(a, 1.0 - a) * 6.0, 0.0, 1.0), near);
+    return mix(a, smoothstep(0.5 - sharp, 0.5 + sharp, e), mix(0.45, 0.8, near));
 }
 
 // The texture coordinates are metres along the cube face less a multiple of 131 km that is the
@@ -195,14 +200,25 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
         float nG = fbmN((q + gBase) * 0.007 + 23.0, 3) * 0.6 + fbmN((q + gBase) * 0.05 + 6.0, 2) * 0.4;
         float nW = fbmN((q + gBase) * 0.01 + 31.0, 3) * 0.6 + fbmN((q + gBase) * 0.08 + 4.0, 2) * 0.4;
         float nU = fbmN((q + gBase) * 0.009 + 43.0, 3) * 0.6 + fbmN((q + gBase) * 0.07 + 1.0, 2) * 0.4;
-        tree = organic(tree, nT, sharp);
-        shrub = organic(shrub, nS, sharp);
-        grass = organic(grass, nG, sharp);
-        crop = organic(crop, 1.0 - nT, sharp);
-        built = organic(built, nU, sharp);
-        bare = organic(bare, 1.0 - nG, sharp);
-        wet = organic(wet, nW, sharp);
-        moss = organic(moss, 1.0 - nW, sharp);
+        // (and ragged at a step's length too, where that can be seen: no edge is a clean line)
+        float nearE = 1.0 - smoothstep(0.4, 3.0, footprint);
+        // (and a narrow one: a few metres of give and take, not a band a dozen metres wide in
+        // which one ground fades through the other)
+        sharp = mix(sharp, 0.13, nearE);
+        // (tongues and islands 5-10 m across, and a fringe of a metre or two)
+        // (worked out only where two covers meet: most ground is all one)
+        float most = max(max(max(tree, shrub), max(grass, crop)), max(max(built, bare), max(max(wet, moss), snow)));
+        float fine = nearE > 0.0 && most < 0.97 * max(total, snow) ? ((fbmN((q + gBase) * 0.12 + 9.0, 3) - 0.5) * 0.7 + (fbmN(q * 0.4 + 4.0, 2) - 0.5) * 0.14) * nearE : 0.0;
+        tree = organic(tree, nT + fine, sharp, nearE);
+        shrub = organic(shrub, nS - fine, sharp, nearE);
+        grass = organic(grass, nG + fine, sharp, nearE);
+        crop = organic(crop, 1.0 - nT - fine, sharp, nearE);
+        built = organic(built, nU + fine, sharp, nearE);
+        bare = organic(bare, 1.0 - nG - fine, sharp, nearE);
+        wet = organic(wet, nW - fine, sharp, nearE);
+        moss = organic(moss, 1.0 - nW + fine, sharp, nearE);
+        // (a snow patch has an edge: it lies or it does not)
+        snow = organic(snow, nU - fine, sharp, nearE);
         float sum = tree + shrub + grass + crop + built + bare + wet + moss;
         if (sum < 0.05) {
             // every class sharpened away here: keep the smooth fractions
@@ -211,6 +227,13 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
         }
         float k = total / max(sum, 1e-3);
         tree *= k; shrub *= k; grass *= k; crop *= k; built *= k; bare *= k; wet *= k; moss *= k;
+        // (a desert's "grassland" and "shrubland" are sand with a tuft every few metres: the
+        // plants that stand on it show it; painted as a sward it was olive stains on the sand)
+        // (and its "cropland", away from a river, is the map's mistake for dark sand)
+        if (biome == 13) {
+            bare += 0.7 * (grass + shrub) + 0.65 * crop;
+            grass *= 0.3; shrub *= 0.3; crop *= 0.35;
+        }
     }
     // cliffs: rock wherever it is too steep for soil, whatever the land cover says
     // (in the wet tropics forest clings to slopes that are bare rock anywhere else)
@@ -394,6 +417,16 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     // few hundred metres; beyond, the noise fields below.
     const float MACRO = 5.3;
     vec2 qm = mat2(0.8, 0.6, -0.6, 0.8) * (q + (vec2(fbmN((q + gBase) * 0.06 + 5.0, 2), fbmN((q + gBase) * 0.06 + 31.0, 2)) - 0.5) * 9.0) / (GT * MACRO);
+    // (laid as the fine one is, in hexagons each turned its own way: laid plain, its repeat
+    // every 11 m was a quilt of the same bumps over a rock face or a snowfield)
+    // (only for the scans it is used with, below: not the blade scans)
+    bool hard = false;
+    for (int k = 0; k < 3; ++k) {
+        int l = L[k];
+        if (W[k] > 0.0 && !(l == 1 || l == 2 || l == 3 || l == 11 || l == 25)) hard = true;
+    }
+    Hex hm;
+    if (hard) hm = hexTile(qm + 37.0);
     // And a third time, 31 times larger (63 m, turned the other way, bent over a longer reach):
     // its light and dark alone, as the drifts of 5-30 m that the land shows from a hill or the
     // air, where the second laying has shrunk under a pixel in its turn.
@@ -434,7 +467,11 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
             bool blades = l == 1 || l == 2 || l == 3 || l == 11 || l == 25;
             // (blade scans a level and a half blurred: a grass blade five times its size is straw
             // laid with a brush; blurred, the same picture is the sward's clumps and thin places)
-            vec3 macro = textureLod(groundTex[l * 3], qm, max(log2(footprint / (texel * MACRO)), 0.0) + (blades ? 1.5 : 0.0)).rgb / mean;
+            float lodM = max(log2(footprint / (texel * MACRO)), 0.0) + (blades ? 1.5 : 0.0);
+            // (the blade scans, blurred and faint, show no repeat: one sample of theirs)
+            vec3 macro = blades ? textureLod(groundTex[l * 3], qm, lodM).rgb / mean
+                : (textureLod(groundTex[l * 3], hm.uv[0], lodM).rgb * hm.w[0] + textureLod(groundTex[l * 3], hm.uv[1], lodM).rgb * hm.w[1]
+                   + textureLod(groundTex[l * 3], hm.uv[2], lodM).rgb * hm.w[2]) / mean;
             // (its light and dark, its colour shifts at half)
             float ml = dot(macro, vec3(0.3, 0.59, 0.11));
             // (contrast put back that the blur took: a blurred scan is nearly its mean)
