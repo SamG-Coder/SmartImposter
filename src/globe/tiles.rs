@@ -177,17 +177,22 @@ fn water_field(id: TileId, terrain: &Terrain) -> (f32, Vec<f32>, Vec<u8>) {
     let coarse = spacing > 400.0; // ETOPO heights: lake beds, not surfaces
     let mut mapped = vec![false; m * m];
     let mut ll = vec![(0.0, 0.0); m * m];
+    let mut clock = std::time::Instant::now();
     for b in 0..m {
         for a in 0..m {
             let d = face_dir(id.face, u0 + (a as f64 - APRON as f64 + 0.5) * step, v0 + (b as f64 - APRON as f64 + 0.5) * step);
             let (lat, lon) = lat_lon(d);
             ll[b * m + a] = (lat, lon);
+            // (and where the heights have the flat of a water body that the land cover maps as
+            // land: a reservoir drawn down when the land cover was mapped, full in the heights.
+            // Its bed is not in the data: the ground there is the water's surface, so it is water.)
             mapped[b * m + a] = match terrain.cover.water_at(lat, lon, cell_m) {
-                Some(w) => w,
+                Some(w) => w || (!coarse && terrain.glo.flatness(lat, lon) > 0.5),
                 None => terrain.etopo.height(lat, lon) < 0.0,
             };
         }
     }
+    lap(0, &mut clock);
     let lg = LEVEL_GRID;
     let any_mapped = mapped.iter().any(|w| *w);
     let (levels, wet) = if !any_mapped {
@@ -196,7 +201,9 @@ fn water_field(id: TileId, terrain: &Terrain) -> (f32, Vec<f32>, Vec<u8>) {
         (vec![LEVEL_UNKNOWN; lg * lg], mapped)
     } else {
         let h: Vec<f32> = ll.iter().map(|&(lat, lon)| terrain.height_at(lat, lon, spacing)).collect();
+        lap(1, &mut clock);
         let levels = water_levels(&mapped, &h);
+        lap(2, &mut clock);
         // the drawn water: mapped, with the ground below the level (bilinear between the nodes)
         let span = (FIELD / (lg - 1)) as f64;
         let level_at = |a: usize, b: usize| -> f32 {
@@ -218,6 +225,7 @@ fn water_field(id: TileId, terrain: &Terrain) -> (f32, Vec<f32>, Vec<u8>) {
     };
     let any_wet = wet.iter().any(|w| *w);
     let any_dry = wet.iter().any(|w| !*w);
+    clock = std::time::Instant::now();
     let mut out = vec![0u8; FIELD * FIELD];
     if !(any_wet && any_dry) {
         // all land or all water: saturated
@@ -254,11 +262,21 @@ fn water_field(id: TileId, terrain: &Terrain) -> (f32, Vec<f32>, Vec<u8>) {
             out[y * FIELD + x] = (128.0 + sd * FIELD_SCALE).round().clamp(0.0, 255.0) as u8;
         }
     }
+    lap(3, &mut clock);
     (cell_m as f32, levels, out)
 }
 
 /// Mapped water whose ground lies up to this far above the level is still water (DSM noise).
 const WATER_TOL: f32 = 0.3;
+
+/// Thread time by stage of making a terrain tile (ns), for the benchmark's worker line: the
+/// field's places and mapped water, its heights, its water levels, its distances; the mesh's
+/// heights, its land cover.
+pub static STAGE_NS: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+fn lap(stage: usize, t: &mut std::time::Instant) {
+    STAGE_NS[stage].fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+    *t = std::time::Instant::now();
+}
 
 /// Time spent on shoreline fields (ns), for the benchmark's worker line.
 pub static FIELD_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -280,6 +298,7 @@ pub fn build_tile(id: TileId, terrain: &Terrain) -> TileMesh {
     let m = n + 2; // with a one-sample apron
     let mut pos = vec![DVec3::ZERO; m * m];
     let mut elev = vec![0f32; m * m];
+    let mut clock = std::time::Instant::now();
     for j in 0..m {
         for i in 0..m {
             let d = face_dir(id.face, u0 + (i as f64 - 1.0) * step, v0 + (j as f64 - 1.0) * step);
@@ -289,6 +308,7 @@ pub fn build_tile(id: TileId, terrain: &Terrain) -> TileMesh {
             pos[j * m + i] = d * (R_EARTH + e.max(0.0) as f64);
         }
     }
+    lap(4, &mut clock);
     let center = id.center_dir() * R_EARTH;
     // land cover per vertex, averaged over the vertex's footprint
     let cell = id.edge() / (n - 1) as f64;
@@ -298,13 +318,14 @@ pub fn build_tile(id: TileId, terrain: &Terrain) -> TileMesh {
         for i in 1..m - 1 {
             let c = j * m + i;
             let (lat, lon) = lat_lon(pos[c]);
-            if let Some(f) = terrain.cover.fractions(lat, lon, cell) {
+            if let Some(f) = terrain.cover.fractions_k(lat, lon, cell, 3) {
                 // the last byte: the biome number (biomes.rs), picks the ground scans (globe.rchit)
                 let biome = terrain.biome(lat, lon) as f32 / 255.0;
                 cover[c] = [pack(&f[0..4]), pack(&f[4..8]), pack(&[f[8], f[9], 1.0, biome])];
             }
         }
     }
+    lap(5, &mut clock);
     // texture coordinates: arc length along the cube face (m), relative to a multiple of
     // TEX_PERIOD near the tile so they stay small and continuous within the tile
     let arc = std::f64::consts::FRAC_PI_4 * R_EARTH;

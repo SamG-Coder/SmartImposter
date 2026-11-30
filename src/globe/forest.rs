@@ -55,6 +55,34 @@ pub struct Species {
     /// the time of year the plants grow in (snow.rs season: 1 midwinter in the north); None: no
     /// snow, every plant in leaf
     pub winter: Option<f32>,
+    /// per species: how many times its scans' size it grows as a tree (1 where there is none:
+    /// the palms are scans of young plants a man's height, and stand in for grown ones)
+    pub scale: Vec<f32>,
+}
+
+/// A foliage look of its own (shared.glsl foliageLook): the grey-green, olive and blue-grey
+/// crowns of eucalypt country.
+pub const LOOK_EUCALYPT: u32 = 9;
+
+/// Is this Australia's eucalypt country: the mainland and Tasmania, outside its rainforests
+/// and deserts? (No eucalypt has been scanned: birch, aspen, oak and poplar stand in for them,
+/// white and pale trunked, in a eucalypt's colours.)
+pub fn eucalypt(biome: u8, lat: f64, lon: f64) -> bool {
+    (-44.5..-10.0).contains(&lat) && (112.5..154.5).contains(&lon) && matches!(biome, b::TROPICAL_DRY | b::TEMPERATE_BROADLEAF | b::TEMPERATE_CONIFER | b::SAVANNA | b::TEMPERATE_GRASSLAND | b::MONTANE | b::MEDITERRANEAN)
+}
+
+/// Which of BIOME_TREES' lists grows at a place: the biome's own, eucalypt country's, or
+/// (by `r`, a random number of the tree) the palms of a tropical shore and lowland.
+fn tree_list(biome: u8, lat: f64, lon: f64, alt: f32, r: f64) -> usize {
+    if eucalypt(biome, lat, lon) {
+        return LIST_EUCALYPT;
+    }
+    let tropical = matches!(biome, b::TROPICAL_MOIST | b::TROPICAL_DRY | b::SUBTROPICAL_FLOODED) && lat.abs() < 26.0;
+    // (palms: most of the trees along a tropical shore, fewer and fewer up to ~80 m above it)
+    if tropical && r < 0.85 * (1.0 - ((alt as f64 - 8.0) / 70.0).clamp(0.0, 1.0)) {
+        return LIST_PALMS;
+    }
+    biome as usize
 }
 
 /// A plant's winter state where snow lies (rt.glsl plantLook; impostor.rchit / impostor.rint):
@@ -211,6 +239,11 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
         let (la, lo) = lat_lon(id.center_dir());
         super::snow::cover(la, lo, terrain.height(la, lo) + 400.0, *w) > 0.0
     });
+    // (a coral island's beach is bare sand: nothing of the understory within reach of the sea)
+    let strand = {
+        let (la, lo) = lat_lon(id.center_dir());
+        terrain.clear_sea(la, lo) > 0.3
+    };
     // (spacing m, layer): 0 shrubs, 1 ferns, 2 grass, 3 deadwood, 4 rocks
     for (spacing, layer) in [(3.4f64, 0u32), (2.1, 1), (2.3, 2), (6.0, 3), (5.0, 4)] {
         let n = (edge / spacing).ceil() as usize;
@@ -226,6 +259,13 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                 // way one cover thins out into the next over a few metres)
                 let (jn, je) = ((rng.f() - 0.5) * 14.0 / 111_320.0, (rng.f() - 0.5) * 14.0 / (111_320.0 * lat.to_radians().cos().max(0.05)));
                 let Some(g) = terrain.cover.class_group(lat + jn, lon + je) else { continue };
+                // (nothing grows on a water body that the land cover maps as land: tiles.rs water_field)
+                if terrain.glo.flat(lat, lon) {
+                    continue;
+                }
+                if strand && layer <= 3 && terrain.cover.share(lat, lon, 50.0, 3, super::landcover::WATER) > 0.04 {
+                    continue;
+                }
                 use super::landcover as lc;
                 let biome = tree_biome(terrain, lat, lon);
                 // Under snow: grass and ferns are buried, of the shrubs only the tallest twigs
@@ -351,7 +391,8 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                         rec[ri * 4 + ci] = (*v as f32).to_bits();
                     }
                 }
-                let lk = if wintry { if layer == 0 { LOOK_BARE } else { LOOK_WINTER } } else if layer <= 1 { look(biome, true) } else { 0 };
+                // (grass: the sward's own duller green, shared.glsl foliageLook 10, unless a look is asked for)
+                let lk = if wintry { if layer == 0 { LOOK_BARE } else { LOOK_WINTER } } else if layer <= 1 { look(biome, true) } else if layer == 2 && crate::world::foliage().is_none() { 10 } else { 0 };
                 rec[12] = vid as u32 | seed << 8 | dry << 21 | lk << 28;
                 let (bmin, bmax) = (info.bmin, info.bmax);
                 let mut lo = [f32::MAX; 3];
@@ -392,7 +433,7 @@ pub struct TreeTile {
 }
 
 /// How strongly the species fields concentrate a species (e^(+-CONTRAST/2) around its mean share).
-const CONTRAST: f64 = 4.0;
+const CONTRAST: f64 = 2.3;
 
 /// Smooth value noise in 3D (Earth-fixed metres / scale), in [0, 1].
 fn smooth(e0: f64, e1: f64, x: f64) -> f64 {
@@ -444,11 +485,13 @@ impl Rng {
 /// where it belongs as soon as it is in the catalog; where none of a biome's are present, the
 /// temperate list stands in. Stand-ins for species Quixel has no scan of follow docs/EARTH_PLAN.md
 /// section 5 (e.g. birch for eucalyptus, oak for acacia and teak, poplar crowns for rainforest).
-const BIOME_TREES: [&[(&str, f32)]; 16] = [
+const LIST_EUCALYPT: usize = 16;
+const LIST_PALMS: usize = 17;
+const BIOME_TREES: [&[(&str, f32)]; 18] = [
     /* 0 none     */ &[("Silver_Birch", 0.5), ("Norway_Spruce", 0.5)],
     // (broad, rounded crowns stand in for the rainforest canopy; no columnar poplars)
-    /* 1 tropical moist */ &[("English_Oak", 0.3), ("European_Beech", 0.25), ("Norway_Maple", 0.15), ("Black_Alder", 0.12), ("Giant_Bamboo", 0.1), ("Common_Hazel", 0.08)],
-    /* 2 tropical dry   */ &[("English_Oak", 0.45), ("Norway_Maple", 0.2), ("Giant_Bamboo", 0.15), ("Common_Hazel", 0.1), ("Baltic_Pine", 0.1)],
+    /* 1 tropical moist */ &[("English_Oak", 0.28), ("European_Beech", 0.22), ("Norway_Maple", 0.13), ("Black_Alder", 0.1), ("Giant_Bamboo", 0.09), ("Common_Hazel", 0.06), ("Coconut_Palm", 0.1)],
+    /* 2 tropical dry   */ &[("English_Oak", 0.42), ("Norway_Maple", 0.18), ("Giant_Bamboo", 0.13), ("Common_Hazel", 0.1), ("Baltic_Pine", 0.09), ("Coconut_Palm", 0.05)],
     /* 3 tropical conifer */ &[("Baltic_Pine", 0.6), ("English_Oak", 0.4)],
     /* 4 temperate broadleaf */ &[("European_Beech", 0.3), ("English_Oak", 0.22), ("Norway_Maple", 0.1), ("European_Hornbeam", 0.06), ("Silver_Birch", 0.08), ("European_Aspen", 0.07), ("Common_Hazel", 0.07), ("Rowan", 0.04), ("Norway_Spruce", 0.04), ("Elder", 0.02)],
     /* 5 temperate conifer */ &[("Norway_Spruce", 0.4), ("Baltic_Pine", 0.2), ("European_Beech", 0.16), ("Silver_Birch", 0.06), ("European_Aspen", 0.06), ("Rowan", 0.05), ("Norway_Maple", 0.04), ("Dead_Pine", 0.03)],
@@ -466,6 +509,11 @@ const BIOME_TREES: [&[(&str, f32)]; 16] = [
     // (hammocks in the sawgrass: oak for live oak, the tropical palm for the cabbage palm, alder,
     // willow and hazel for the wet hardwoods)
     /* 15 subtropical flooded */ &[("English_Oak", 0.32), ("Black_Alder", 0.2), ("Goat_Willow", 0.18), ("Tropical_Palm", 0.16), ("Common_Hazel", 0.14)],
+    // (eucalypt country: open, spreading, pale-trunked crowns, few of them spires; the pine for
+    // cypress-pine and she-oak, the dead pine for the grey stags that stand in every such forest)
+    /* 16 eucalypt */ &[("Silver_Birch", 0.3), ("English_Oak", 0.28), ("Norway_Maple", 0.12), ("Black_Alder", 0.1), ("European_Beech", 0.08), ("European_Aspen", 0.05), ("Aleppo_Pine", 0.04), ("Dead_Pine", 0.03)],
+    // (a tropical shore: coconut and fan palms, with the odd broad crown and bamboo among them)
+    /* 17 palms */ &[("Coconut_Palm", 0.82), ("English_Oak", 0.09), ("Common_Hazel", 0.05), ("Giant_Bamboo", 0.04)],
 ];
 /// Wet ground (water nearby) favours these, in any biome where they are not out of place.
 const WET_TREES: &[(&str, f32)] = &[("Black_Alder", 2.5), ("Goat_Willow", 1.5), ("Black_Poplar", 0.8)];
@@ -511,10 +559,11 @@ impl Roles {
 
     /// A species for a tree at this site: the biome's mix, conifers higher up in the temperate
     /// and montane biomes, alders / willows / poplars on wet ground. `r` in [0, 1).
-    fn pick(&self, biome: u8, alt: f32, wet: f32, cool: f32, field: &dyn Fn(usize) -> f32, r: f32) -> Option<usize> {
-        let list = self.biome.get(biome as usize).unwrap_or(&self.biome[0]);
+    fn pick(&self, list: usize, biome: u8, alt: f32, wet: f32, cool: f32, field: &dyn Fn(usize) -> f32, r: f32) -> Option<usize> {
+        let list = self.biome.get(list).unwrap_or(&self.biome[0]);
         let lowland = 1.0 - ((alt - 800.0) / 700.0).clamp(0.0, 1.0);
-        let mountains = matches!(biome, b::TEMPERATE_BROADLEAF | b::TEMPERATE_CONIFER | b::MONTANE);
+        // (eucalypt country has no conifer belt: its mountain forests are eucalypts to the treeline)
+        let mountains = matches!(biome, b::TEMPERATE_BROADLEAF | b::TEMPERATE_CONIFER | b::MONTANE) && !std::ptr::eq(list, &self.biome[LIST_EUCALYPT]);
         let mut w: Vec<(usize, f32)> = list
             .iter()
             .map(|&(i, wt, conifer)| {
@@ -523,7 +572,7 @@ impl Roles {
                 (i, wt * alt_k * aspect.max(0.1) * (1.0 - 0.6 * wet) * field(i))
             })
             .collect();
-        if wet > 0.0 && biome != b::DESERT {
+        if wet > 0.0 && biome != b::DESERT && !std::ptr::eq(list, &self.biome[LIST_PALMS]) {
             let tropical = matches!(biome, b::TROPICAL_MOIST | b::TROPICAL_DRY | b::TROPICAL_CONIFER | b::SAVANNA | b::MANGROVES | b::SUBTROPICAL_FLOODED);
             for &(i, wt, temperate) in &self.wet {
                 if tropical && temperate {
@@ -547,6 +596,11 @@ impl Roles {
     }
 }
 
+/// Thread time by stage of growing a tree tile (ns), for the benchmark's worker line: the
+/// tile's grid of heights, the candidates' tree cover, the site of each tree kept (height,
+/// water, slope, species), its record.
+pub static STAGE_NS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
 /// Grow the trees of one tree tile: candidates every SPACING m (jittered), kept with the
 /// probability of the WorldCover tree fraction around them, species from the site (water nearby,
 /// altitude), size class weighted towards mature trees.
@@ -556,6 +610,7 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
     if roles.is_empty() || terrain.cover.is_empty() {
         return tile;
     }
+    let t_start = std::time::Instant::now();
     let (u0, v0, s) = id.uv();
     // same number of candidates on every level: coarser tiles keep 1 / 4^k of the trees
     let spacing = SPACING * (1u64 << (TREE_LEVEL - id.level)) as f64;
@@ -574,6 +629,7 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
         })
         .collect();
     let gstep = id.edge() / (G - 1) as f64;
+    let mut ns = [t_start.elapsed().as_nanos() as u64, 0, 0, 0];
     // The species and age fields vary over 70-260 m: evaluated on the grid (per species, when a
     // tree first asks for it) and interpolated per tree, not ~20 noise lookups for every tree.
     let fields: std::cell::RefCell<Vec<Option<Vec<f32>>>> = std::cell::RefCell::new(vec![None; im.species.len() + 1]);
@@ -594,16 +650,25 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
         for i in 0..n {
             let (fu, fv) = ((i as f64 + rng.f()) / n as f64, (j as f64 + rng.f()) / n as f64);
             let r_keep = rng.f();
+            let t0 = std::time::Instant::now();
             let d = face_dir(id.face, u0 + fu * s, v0 + fv * s);
             let (lat, lon) = lat_lon(d);
-            let Some(f) = terrain.cover.fractions(lat, lon, 30.0) else { continue };
-            let tree = f[super::landcover::TREE];
+            // (the tree cover of the 30 m round a candidate; a coarser tile's candidates stand for
+            // the ground between them, and read land cover of that grain: a far tile does not
+            // inflate the 10 m land cover of the whole country it covers)
+            let tree = if spacing <= 30.0 {
+                terrain.cover.fractions(lat, lon, 30.0).map(|f| f[super::landcover::TREE]).unwrap_or(0.0)
+            } else {
+                terrain.cover.share(lat, lon, spacing, 2, super::landcover::TREE)
+            };
+            ns[1] += t0.elapsed().as_nanos() as u64;
             if tree <= 0.0 || r_keep > tree as f64 * 0.95 {
                 continue;
             }
+            let t0 = std::time::Instant::now();
             let h = terrain.height_at(lat, lon, spacing).max(0.0) as f64;
             // site: wet ground near water, altitude
-            let wet = terrain.cover.fractions(lat, lon, 60.0).map(|g| g[super::landcover::WATER] + g[8]).unwrap_or(0.0);
+            let wet = terrain.wetness(lat, lon, spacing);
             let alt = h as f32;
             // Where species grow: each has a smooth field that runs along the contours, so a
             // species dominates bands of the slope and gives way gradually to its neighbours
@@ -631,17 +696,21 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
             };
             let field = |sp: usize| (CONTRAST as f32 * (field_at(sp, sp as f64, fu, fv) - 0.5)).exp();
             let biome = tree_biome(terrain, lat, lon);
-            let Some(sp) = roles.pick(biome, alt, wet, cool, &field, rng.f() as f32) else { continue };
+            let list = tree_list(biome, lat, lon, alt, rng.f());
+            let Some(sp) = roles.pick(list, biome, alt, wet, cool, &field, rng.f() as f32) else { continue };
             // Where snow lies (snow.rs: the climate here, now) the tree is in its winter state: a
             // conifer loaded with snow (its species' fork), a broadleaf bare. Along the snowline
             // by chance, tree by tree, so the white thins out downhill instead of ending at a line.
             let snowed = im.winter.map(|w| super::snow::cover(lat, lon, alt, w) as f64).unwrap_or(0.0);
             let wintry = snowed > 0.0 && aside(&rng, 0x5EED_51DE) < snowed;
+            ns[2] += t0.elapsed().as_nanos() as u64;
+            let t0 = std::time::Instant::now();
             let winter_look = if roles.evergreen[sp] { LOOK_WINTER } else { LOOK_BARE };
             let sp = if wintry { roles.snow_of[sp].unwrap_or(sp) } else { sp };
             let vars = &im.species[sp].1;
             // variants run from old (large) to young: stands of an age, also as smooth bands
-            let age = (field_at(im.species.len(), 101.0, fu, fv) as f64 * 1.3 - 0.15 + (rng.f() - 0.5) * 0.35).clamp(0.0, 0.999);
+            // (a stand has an age, but not one age: old trees stand among young ones)
+            let age = (field_at(im.species.len(), 101.0, fu, fv) as f64 * 1.3 - 0.15 + (rng.f() - 0.5) * 0.8).clamp(0.0, 0.999);
             let k = ((age.powf(1.7) * vars.len() as f64) as usize).min(vars.len() - 1); // mostly mature
             let vid = vars[k];
             let info = &im.infos[vid];
@@ -666,8 +735,15 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
             let x = east * a.cos() + north * a.sin();
             let x = (x - up * x.dot(up)).normalize();
             let z = x.cross(up);
-            let sc = 0.62 + 0.5 * ((stand - 0.5) * 1.8 + 0.5).clamp(0.0, 1.0) + 0.26 * rng.f();
-            let (x, y, z) = (x * sc, up * sc, z * sc);
+            // (from a half-grown tree to one that overtops the stand)
+            let sc = 0.5 + 0.6 * ((stand - 0.5) * 1.8 + 0.5).clamp(0.0, 1.0) + 0.38 * rng.f();
+            // (and not one build: drawn up or broad by a tenth or so, so two trees of a variant
+            // side by side are not each other's copy)
+            let tall = 0.86 + 0.3 * rng.f();
+            // (a tree in twenty stands over its neighbours; a species grown from a young scan
+            // is as large as the grown tree)
+            let sc = sc * if rng.f() < 0.05 { 1.3 } else { 1.0 } * im.scale.get(sp).copied().unwrap_or(1.0) as f64;
+            let (x, y, z) = (x * sc, up * (sc * tall), z * sc);
             let t = d * (R_EARTH + h - 0.2) - center;
             let rows = [[x.x, y.x, z.x, t.x], [x.y, y.y, z.y, t.y], [x.z, y.z, z.z, t.z]];
             // the tint's two numbers (shared.glsl treeTint: hue in the low 6 bits, brightness in
@@ -682,7 +758,7 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
             }
             // levels coarser than the finest (impostor.rint thins the trees on with distance)
             let k = (TREE_LEVEL - id.level).min(7) as u32;
-            rec[12] = vid as u32 | seed << 8 | dryness(biome) << 21 | k << 25 | (if wintry { winter_look } else { look(biome, false) }) << 28;
+            rec[12] = vid as u32 | seed << 8 | dryness(biome) << 21 | k << 25 | (if wintry { winter_look } else if list == LIST_EUCALYPT && crate::world::foliage().is_none() { LOOK_EUCALYPT } else { look(biome, false) }) << 28;
             // tile-local bounds of the transformed box
             let (bmin, bmax) = (info.bmin, info.bmax);
             let mut lo = [f32::MAX; 3];
@@ -704,7 +780,11 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
             }
             tile.recs.push(rec);
             tile.aabbs.push([lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]]);
+            ns[3] += t0.elapsed().as_nanos() as u64;
         }
+    }
+    for (k, v) in ns.iter().enumerate() {
+        STAGE_NS[k].fetch_add(*v, std::sync::atomic::Ordering::Relaxed);
     }
     tile
 }

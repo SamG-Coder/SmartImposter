@@ -45,13 +45,17 @@ pub const PER_KIND: usize = 3 + 2 * LAYINGS;
 pub const LAYINGS: usize = 4;
 /// How far the squares' zero stands over the globe's ground mesh (m): the relief is within it.
 pub const LIFT: f32 = 0.012;
-/// Squares are laid out to here from the point under the camera (m), fine ones to FINE_REACH.
-pub const REACH: f32 = 1.9;
+/// What lies and grows on the ground is laid out to here from the point under the camera (m):
+/// the blades, the thatch and the litter that a scan of the ground, flat, cannot be from eye
+/// height. The soil's own relief only to SOIL_REACH (beyond, it is under a pixel), fine to
+/// FINE_REACH.
+pub const REACH: f32 = 9.0;
+pub const SOIL_REACH: f32 = 2.2;
 pub const FINE_REACH: f32 = 0.30;
 /// Dew is drawn out to here (m).
 pub const DEW_REACH: f32 = 0.9;
 /// No squares at all with the camera higher than this over the ground (m).
-pub const CEILING: f64 = 4.0;
+pub const CEILING: f64 = REACH as f64;
 
 /// Material bytes (tri.rchit, the micro branch): the engine's material in the low two bits
 /// (0 solid, 1 a thin leaf that passes light, 2 ground), what it is above them, then a shade.
@@ -756,7 +760,12 @@ fn clutter(kind: usize, variant: u32) -> (MeshData, Pile, MeshData) {
                 let mat = byte(SOLID, SEED, rng.f());
                 lump(&mut b, &ball2, &mut rng, Vec3::new(x, y, z), r, Vec3::new(1.0, 0.8, 1.35), 0.12, mat);
             }
-            let leaves = 24;
+            // (the layings differ: a deep drift, a middling cover, a thin one, and nearly bare
+            // humus with sticks: LUSH has them from thin to deep)
+            let leaves = [24, 11, 36, 4][variant as usize % 4];
+            for _ in 0..[0, 3, 1, 6][variant as usize % 4] {
+                twig(&mut b, &mut rng, &mut pile);
+            }
             for k in 0..leaves {
                 dead_leaf(&mut b, &mut rng, &mut pile, 1.0 - k as f32 / leaves as f32, 1.0);
                 if k % 4 == 1 {
@@ -764,12 +773,13 @@ fn clutter(kind: usize, variant: u32) -> (MeshData, Pile, MeshData) {
                 }
             }
             // (and what the litter breaks down into: pieces of leaves, stalks and bud scales)
-            for _ in 0..16 {
+            for _ in 0..[16, 12, 22, 8][variant as usize % 4] {
                 let (age, scale) = (rng.f(), rng.r(0.12, 0.4));
                 dead_leaf(&mut b, &mut rng, &mut pile, age, scale);
             }
-            for _ in 0..30 {
-                let len = rng.r(0.005, 0.02);
+            // (stalks, and strips of shed bark a hand long)
+            for k in 0..[30, 44, 30, 56][variant as usize % 4] {
+                let len = if k % 9 == 0 { rng.r(0.06, 0.14) } else { rng.r(0.005, 0.02) };
                 straw(&mut b, &mut rng, &mut pile, len);
             }
             for _ in 0..0 {
@@ -787,16 +797,18 @@ fn clutter(kind: usize, variant: u32) -> (MeshData, Pile, MeshData) {
         }
         1 => {
             // Grassland: tufts, last year's blades as thatch between them, a pebble or two.
-            for _ in 0..22 {
+            for _ in 0..[22, 28, 18, 36][variant as usize % 4] {
                 let len = rng.r(0.03, 0.11);
                 straw(&mut b, &mut rng, &mut pile, len);
             }
-            let tall = [0.16, 0.11, 0.2, 0.08][variant as usize % 4];
+            // (the layings differ: a sward, a thin one, rank grass, and grazed nearly bare)
+            let tall = [0.16, 0.11, 0.24, 0.07][variant as usize % 4];
             // (grass stands in clumps of tufts, with bare soil between them: lanes at an ant's scale)
             let clumps: Vec<[f32; 2]> = (0..3).map(|_| [rng.r(0.0, TILE), rng.r(0.0, TILE)]).collect();
-            for k in 0..11 {
-                let c = clumps[k % 3];
-                let (r, a) = (0.028 * rng.f().sqrt(), rng.r(0.0, TAU));
+            for k in 0..[15, 7, 26, 3][variant as usize % 4] {
+                // (two in three in the clumps, the rest anywhere: no bare lanes in a rank sward)
+                let c = if k % 3 == 2 { [rng.r(0.0, TILE), rng.r(0.0, TILE)] } else { clumps[k % 3] };
+                let (r, a) = (0.04 * rng.f().sqrt(), rng.r(0.0, TAU));
                 let at = [(c[0] + r * a.cos()).rem_euclid(TILE), (c[1] + r * a.sin()).rem_euclid(TILE)];
                 tuft(&mut b, &mut rng, &mut pile, kind, tall, at);
             }
@@ -946,13 +958,29 @@ pub struct Tile {
     pub z: DVec3,
     pub kind: u8,
     pub hash: u32,
+    /// which laying of its kind lies on it
+    pub lay: u8,
 }
+
+/// A smooth field over the squares' grid (0..1): value noise, a lattice cell `cell` squares.
+fn field(i: i32, j: i32, cell: f32, seed: u32) -> f32 {
+    let (x, y) = (i as f32 / cell, j as f32 / cell);
+    let (ix, iy) = (x.floor(), y.floor());
+    let (fx, fy) = (x - ix, y - iy);
+    let (sx, sy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+    let at = |a: i32, b: i32| unit(hash3(ix as i32 + a, iy as i32 + b, seed));
+    let (a, b, c, d) = (at(0, 0), at(1, 0), at(0, 1), at(1, 1));
+    a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy
+}
+
+/// The layings from thin to rank (clutter's variants: 3 nearly bare, 1 thin, 0 middling, 2 deep).
+const LUSH: [u8; LAYINGS] = [3, 1, 0, 2];
 
 /// The micro ground's state: the frame in use, and what has been worked out in it.
 pub struct Micro {
     frame: Option<Frame>,
     verts: HashMap<(u8, u8, u32, u32), DVec3>,
-    blocks: HashMap<(i32, i32), Option<u8>>,
+    blocks: HashMap<(i32, i32), Option<[f32; 4]>>,
     tiles: HashMap<(i32, i32), Option<Tile>>,
 }
 
@@ -1010,9 +1038,10 @@ impl Micro {
         f
     }
 
-    /// What the ground is in a block of 3 x 3 squares (half a metre): by the land cover's
-    /// shares there, which the blocks take up between them. None: water, snow, a town.
-    fn block(&mut self, terrain: &Terrain, f: &Frame, bi: i32, bj: i32) -> Option<u8> {
+    /// The land cover of a block of 3 x 3 squares (half a metre): the shares of forest floor,
+    /// grassland and bare ground, and how near water it is (0 none .. 1 at the water). None:
+    /// water, snow, a town.
+    fn block(&mut self, terrain: &Terrain, f: &Frame, bi: i32, bj: i32) -> Option<[f32; 4]> {
         if let Some(k) = self.blocks.get(&(bi, bj)) {
             return *k;
         }
@@ -1022,7 +1051,7 @@ impl Micro {
         let kind = (|| {
             let c = terrain.cover.fractions(lat, lon, 10.0)?;
             let elev = terrain.height(lat, lon);
-            if elev <= 0.0 || c[lc::WATER] > 0.35 || c[lc::BUILT] > 0.5 || c[6] > 0.5 {
+            if elev <= 0.0 || c[lc::WATER] > 0.4 || c[lc::BUILT] > 0.5 || c[6] > 0.5 || terrain.glo.flat(lat, lon) {
                 return None;
             }
             if super::snow::season().is_some_and(|w| super::snow::cover(lat, lon, elev, w) > 0.25) {
@@ -1033,8 +1062,7 @@ impl Micro {
             if sum < 0.2 {
                 return None;
             }
-            let r = unit(hash3(bi, bj, 0x00B1_0C4B)) * sum;
-            Some(if r < w[0] { 0 } else if r < w[0] + w[1] { 1 } else { 2 })
+            Some([w[0] / sum, w[1] / sum, w[2] / sum, ((c[lc::WATER] - 0.01) / 0.3).clamp(0.0, 1.0)])
         })();
         self.blocks.insert((bi, bj), kind);
         kind
@@ -1047,7 +1075,17 @@ impl Micro {
         }
         let t = TILE as f64;
         let tile = (|| {
-            let kind = self.block(terrain, f, i.div_euclid(3), j.div_euclid(3))?;
+            let w = self.block(terrain, f, i.div_euclid(3), j.div_euclid(3))?;
+            let hash = hash3(i, j, 0x7135_AB01);
+            // Towards water the cover thins out square by square and stops: no mown edge.
+            if unit(pcg(hash ^ 0x0055_AA11)) < w[3] {
+                return None;
+            }
+            // What the square is: the covers take the ground up between them in stretches of a
+            // metre to a few metres with ragged edges (a smooth field over the squares, and each
+            // square's own chance), not in squares.
+            let r = ((field(i, j, 24.0, 0xB10C) * 0.65 + field(i, j, 7.0, 0xB10D) * 0.35 - 0.5) * 1.7 + 0.5 + (unit(pcg(hash ^ 0x0099_1234)) - 0.5) * 0.3).clamp(0.0, 0.999);
+            let kind: u8 = if r < w[0] { 0 } else if r < w[0] + w[1] { 1 } else { 2 };
             let up = f.dir((i as f64 + 0.5) * t, (j as f64 + 0.5) * t);
             let (p, n) = self.plane(terrain, up);
             // (no micro ground on a cliff)
@@ -1060,7 +1098,12 @@ impl Micro {
                 h - up * (n.dot(h) / n.dot(up))
             };
             let (x, z) = (slope(f.e), slope(f.n));
-            Some(Tile { origin: p - (x + z) * (0.5 * t) + up * LIFT as f64, x, up, z, kind, hash: hash3(i, j, 0x7135_AB01) })
+            // Which laying: ground cover is not even. Rank or deep in stretches of a metre and
+            // of a few metres, thin or bare in others (and thin towards water): a smooth field
+            // again, the squares along a stretch's edge either way.
+            let rank = ((field(i, j, 9.0, 0x1A7) * 0.5 + field(i, j, 31.0, 0x2B9) * 0.5 - 0.5) * 1.8 + 0.5 + (unit(pcg(hash)) - 0.5) * 0.45 - 0.6 * w[3]).clamp(0.0, 0.999);
+            let lay = LUSH[((rank * LAYINGS as f32) as usize).min(LAYINGS - 1)];
+            Some(Tile { origin: p - (x + z) * (0.5 * t) + up * LIFT as f64, x, up, z, kind, hash, lay })
         })();
         self.tiles.insert((i, j), tile);
         tile
@@ -1079,7 +1122,7 @@ impl Micro {
         let tile = self.tile(terrain, &f, i, j)?;
         let (lx, lz) = (x - i as f64 * t, z - j as f64 * t);
         // (the soil, or the litter lying on it: an ant walks on the leaves)
-        let lay = (tile.hash >> 13) as usize % LAYINGS;
+        let lay = tile.lay as usize;
         let h = relief(tile.kind as usize, lx as f32, lz as f32).max(piles()[tile.kind as usize * LAYINGS + lay].lin(lx as f32, lz as f32));
         let q = tile.origin + tile.x * lx + tile.z * lz + tile.up * h as f64;
         Some(q.length())
@@ -1093,7 +1136,7 @@ impl Micro {
         let t = TILE as f64;
         let r = reach as f64;
         // (a frame's cache is kept small: the camera wanders, the squares behind it are dropped)
-        if self.tiles.len() > 6000 {
+        if self.tiles.len() > 60_000 {
             self.tiles.clear();
         }
         for j in ((z - r) / t).floor() as i32..=((z + r) / t).floor() as i32 {

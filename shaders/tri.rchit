@@ -349,7 +349,9 @@ void main() {
     mat3 o2w = mat3(gl_ObjectToWorldEXT);
     vec3 e1 = o2w * (p1 - p0), e2 = o2w * (p2 - p0);
     vec3 ng = normalize(cross(e1, e2));
-    n = normalize(o2w * n);
+    // (by the inverse transpose: an instance may be sheared, as the lawn's and the micro ground's
+    // squares are to their slope)
+    n = normalize(n * mat3(gl_WorldToObjectEXT));
 
     // (a grid mesh is the terrain, all of it: no material buffer)
     uint mbyte = MAT_TERRAIN;

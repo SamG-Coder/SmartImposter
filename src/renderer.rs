@@ -1670,15 +1670,20 @@ impl Renderer {
         match globe {
             Some(terrain) => {
                 let mut species: Vec<(String, Vec<usize>)> = Vec::new();
+                let mut scale: Vec<f32> = Vec::new();
                 for sp in &r.catalog.species {
-                    if sp.kind == crate::catalog::Kind::Tree {
+                    // (the palms are scans of young plants: as trees they grow to a palm's size)
+                    let palm = sp.kind == crate::catalog::Kind::Shrub && sp.name.contains("Palm");
+                    if sp.kind == crate::catalog::Kind::Tree || palm {
                         let mut v: Vec<usize> = sp.variants.clone().collect();
                         v.sort_by(|a, b| r.catalog.variants[*b].height.partial_cmp(&r.catalog.variants[*a].height).unwrap());
+                        let tallest = v.first().map(|k| r.catalog.variants[*k].height).unwrap_or(1.0).max(0.5);
+                        scale.push(if palm { (if sp.name.contains("Alexandra") { 5.0 } else { 4.0 }) / tallest } else { 1.0 });
                         species.push((sp.name.clone(), v));
                     }
                 }
                 // understory variants by kind / name (catalog.rs Kind)
-                let mut sp = crate::globe::forest::Species { infos: r.imp_infos.clone(), species, winter: crate::globe::snow::season(), ..Default::default() };
+                let mut sp = crate::globe::forest::Species { infos: r.imp_infos.clone(), species, scale, winter: crate::globe::snow::season(), ..Default::default() };
                 for s in &r.catalog.species {
                     let v: Vec<usize> = s.variants.clone().collect();
                     let n = s.name.to_ascii_lowercase();
@@ -3131,8 +3136,11 @@ impl Renderer {
                     }) {
                         return;
                     }
-                    let ls = catalog.variants[v].lod_scale;
                     let m = glam::Mat3::from_cols(glam::Vec3::new(f(0), f(4), f(8)), glam::Vec3::new(f(1), f(5), f(9)), glam::Vec3::new(f(2), f(6), f(10)));
+                    // (a plant grown to several times its scan's size is a mesh from as far off as
+                    // a plant of that size)
+                    let grown = m.x_axis.length();
+                    let ls = catalog.variants[v].lod_scale * if grown > 1.8 { grown } else { 1.0 };
                     // plant -> camera frame
                     let tile = glam::Affine3A::from_mat3_translation(rotf, (rot * (tile_c - ecef)).as_vec3());
                     let plant = tile * glam::Affine3A::from_mat3_translation(m, glam::Vec3::new(f(3), f(7), f(11)));
@@ -3174,14 +3182,19 @@ impl Renderer {
             if self.micro_count > 0 {
                 use crate::globe::micro;
                 let terrain = scene.terrain.clone();
-                let alt = ecef.length() - micro::footing(&terrain, ecef);
+                // (the terrain's own height first: the micro ground is only asked about near it)
+                let over = ecef.length() - crate::globe::tiles::ground_radius(&terrain, ecef);
+                let alt = if over < micro::CEILING + 1.0 { ecef.length() - micro::footing(&terrain, ecef) } else { over };
                 if alt < micro::CEILING {
                     let opaque = vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE | vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE;
                     let roads = scene.road_now.clone();
                     let (insts, inst_data, blas, first) = (&mut self.insts, &mut self.inst_data, &self.blas, self.micro_first);
                     let mut laid = 0;
                     micro::with(|m| {
-                        m.near(&terrain, ecef, micro::REACH, |t, d| {
+                        // (as far from the camera as REACH, in every direction: coming down, the
+                        // ground's cover grows in under the camera thing by thing, tri.rahit)
+                        let reach = (micro::REACH * micro::REACH - (alt * alt) as f32).max(0.3).sqrt();
+                        m.near(&terrain, ecef, reach, |t, d| {
                             if roads.as_ref().is_some_and(|b| {
                                 let p = t.origin - b.anchor;
                                 b.on_road(glam::DVec2::new(p.dot(b.east), p.dot(b.north)), 0.3)
@@ -3196,13 +3209,32 @@ impl Renderer {
                                 insts.push(accel::make_instance(&at, mesh as u32 | (t.hash & 0x1FFF) << 11, 1, 0, opaque, blas[mesh].addr));
                                 inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0 });
                             };
-                            put(k + if fine { 0 } else { 1 });
+                            if d < micro::SOIL_REACH {
+                                put(k + if fine { 0 } else { 1 });
+                            }
                             if fine {
                                 put(k + 2);
                             }
                             // (towards the edge what lies on it goes thing by thing: tri.rahit)
-                            let mesh = k + 3 + (t.hash >> 13) as usize % micro::LAYINGS;
-                            if d + micro::TILE > 0.5 * micro::REACH {
+                            let mesh = k + 3 + t.lay as usize;
+                            // (past the soil's own relief a laying need not sit on it to the
+                            // millimetre: turned a quarter, a half or three quarters about the
+                            // square's middle, so no row of squares shows its repeat)
+                            let at = if d >= micro::SOIL_REACH {
+                                let h = 0.5 * micro::TILE;
+                                // (and grown a little taller or shorter than the square beside it)
+                                let grow = 0.75 + 0.6 * ((t.hash >> 19) & 255) as f32 / 255.0;
+                                // (and off its place by up to half a square: the squares' own grid
+                                // does not show as rows)
+                                let off = |s: u32| (((t.hash >> s) & 63) as f32 / 63.0 - 0.5) * micro::TILE;
+                                at * glam::Affine3A::from_translation(glam::Vec3::new(h + off(1), 0.0, h + off(7)))
+                                    * glam::Affine3A::from_rotation_y(((t.hash >> 17) & 3) as f32 * std::f32::consts::FRAC_PI_2)
+                                    * glam::Affine3A::from_scale(glam::Vec3::new(1.0, grow, 1.0))
+                                    * glam::Affine3A::from_translation(glam::Vec3::new(-h, 0.0, -h))
+                            } else {
+                                at
+                            };
+                            if (d * d + (alt * alt) as f32).sqrt() + 2.0 * micro::TILE > 0.6 * micro::REACH {
                                 let thin = vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE | vk::GeometryInstanceFlagsKHR::FORCE_NO_OPAQUE;
                                 insts.push(accel::make_instance(&at, mesh as u32 | (t.hash & 0x1FFF) << 11, 1, 2, thin, blas[mesh].addr));
                                 inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0 });

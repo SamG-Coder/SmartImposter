@@ -626,6 +626,8 @@ impl App {
         // the conifers as well, tools/snow_trees.py)
         let forks = if a.globe { globe::snow::enabled() } else { a.biome.as_deref() == Some("snow") };
         let (pack, cat) = if forks { catalog::add_dir(pack, cat, "assets/species_snow")? } else { (pack, cat) };
+        // (the globe's coconut palms, grown from the scan of a young palm: tools/palm_trees.py)
+        let (pack, cat) = if a.globe { catalog::add_dir(pack, cat, "assets/species_palm")? } else { (pack, cat) };
         let tris: usize = pack.meshes.iter().map(|m| m.tri_count() as usize).sum();
         println!(
             "Catalog: {} species, {} variants, {} unique meshes, {:.1}M unique triangles",
@@ -662,7 +664,8 @@ impl App {
                     let (la, lo) = (lat + (j as f64 + 0.5) * dlat, lon + (i as f64 + 0.5) * dlon);
                     let c = t.cover.fractions(la, lo, cell.max(10.0)).map(|f| {
                         let k = (0..f.len()).max_by(|a, b| f[*a].total_cmp(&f[*b])).unwrap();
-                        ['T', 's', 'g', 'c', 'B', 'b', 'S', 'W', 'w', 'm'][k]
+                        // (F: land by its cover, but the flat of a water body in the heights)
+                        if k != 7 && t.glo.flat(la, lo) { 'F' } else { ['T', 's', 'g', 'c', 'B', 'b', 'S', 'W', 'w', 'm'][k] }
                     });
                     row.push(c.unwrap_or('?'));
                     heights += &format!("{:4.0}", t.height(la, lo));
@@ -671,12 +674,16 @@ impl App {
                 heights.push(10 as char);
             }
             println!("{heights}");
+            println!("biome {} (biomes.rs), clear sea {:.2}, etopo {:.0} m", t.biome(lat, lon), t.clear_sea(lat, lon), t.etopo.height(lat, lon));
             std::process::exit(0);
         }
         let globe_terrain = if a.globe { Some(std::sync::Arc::new(globe::dem::Terrain::load(std::path::Path::new("assets/earth"))?)) } else { None };
         // the globe's clock: given, or 10:30 local solar time on the June solstice at the start
+        // (the first of `--views` if there are any: a view on the other side of the world from
+        // `--at` was shown at whatever hour that made it there, the middle of the night for some)
+        let start_lon = a.views.first().map(|v| v[1] as f64).unwrap_or(a.at[1]);
         let globe_time = a.time.as_deref().and_then(globe::sky::parse_utc).unwrap_or_else(|| {
-            globe::sky::parse_utc("2026-06-21").unwrap() + (10.5 - a.at[1] / 15.0).rem_euclid(24.0) * 3600.0
+            globe::sky::parse_utc("2026-06-21").unwrap() + (10.5 - start_lon / 15.0).rem_euclid(24.0) * 3600.0
         });
         if a.globe {
             // (the time of year the plants grow in: where snow lies now, snow.rs)
@@ -1353,9 +1360,11 @@ impl App {
                 geo.ecef += geo.frame.transpose() * s.cam.pos.as_dvec3();
                 s.cam.pos = Vec3::ZERO;
                 // (down to a few millimetres over the micro soil, where there is any: globe/micro.rs)
-                let ground = match globe::micro::with(|m| m.surface(&scene.terrain, geo.ecef)) {
+                let terrain = globe::tiles::ground_radius(&scene.terrain, geo.ecef);
+                let near = geo.ecef.length() - terrain < globe::micro::CEILING;
+                let ground = match near.then(|| globe::micro::with(|m| m.surface(&scene.terrain, geo.ecef))).flatten() {
                     Some(soil) => soil + 0.003,
-                    None => globe::tiles::ground_radius(&scene.terrain, geo.ecef) + 0.6,
+                    None => terrain + 0.6,
                 };
                 if geo.ecef.length() < ground {
                     geo.ecef = geo.ecef.normalize() * ground;
@@ -1539,7 +1548,15 @@ impl App {
                     }
                     _ => 10.0,
                 };
-                [0.0005 * cine_view.map(|v| v.lens).unwrap_or(self.args.lens[0]), focus, globe::micro::REACH, 0.0]
+                // (w: the sea here is a tropical island's clear water, dem.rs clear_sea)
+                let clear = match (s.geo.as_ref(), s.r.globe.as_ref()) {
+                    (Some(geo), Some(scene)) => {
+                        let (lat, lon) = globe::tiles::lat_lon(geo.ecef);
+                        scene.terrain.clear_sea(lat, lon)
+                    }
+                    _ => 0.0,
+                };
+                [0.0005 * cine_view.map(|v| v.lens).unwrap_or(self.args.lens[0]), focus, globe::micro::REACH, clear]
             },
             optic: match cine_view {
                 Some(v) => [v.optic.compound as u32 as f32, v.optic.bird, v.optic.field.to_radians(), v.optic.ratio],

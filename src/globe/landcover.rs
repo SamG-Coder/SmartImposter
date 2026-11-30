@@ -312,12 +312,39 @@ impl LandCover {
         group(self.class(lat, lon))
     }
 
+    /// The share of one class group in a square of `size` metres around lat / lon, from k x k
+    /// bilinear samples of the level whose pixels are as large as the samples are apart (0 where
+    /// there is no data). A cheaper `fractions` for one group.
+    pub fn share(&self, lat: f64, lon: f64, size: f64, k: usize, group: usize) -> f32 {
+        if self.index.is_empty() {
+            return 0.0;
+        }
+        let level = Self::level_for(size / k as f64);
+        let dlat = size / 111_320.0;
+        let dlon = dlat / lat.to_radians().cos().max(0.05);
+        let mut f = [0f32; GROUPS];
+        let mut n = 0.0;
+        for j in 0..k {
+            for i in 0..k {
+                let (a, b) = ((i as f64 + 0.5) / k as f64 - 0.5, (j as f64 + 0.5) / k as f64 - 0.5);
+                n += self.bilinear(lat + b * dlat, lon + a * dlon, level, 1.0, &mut f);
+            }
+        }
+        if n == 0.0 { 0.0 } else { f[group] / n }
+    }
+
     /// Class fractions over a square of `size` metres around lat / lon (k x k samples).
     pub fn fractions(&self, lat: f64, lon: f64, size: f64) -> Option<[f32; GROUPS]> {
+        self.fractions_k(lat, lon, size, 6)
+    }
+
+    /// `fractions` from at most `most` x `most` samples (each of land cover as coarse as the
+    /// samples are apart).
+    pub fn fractions_k(&self, lat: f64, lon: f64, size: f64, most: usize) -> Option<[f32; GROUPS]> {
         if self.index.is_empty() {
             return None;
         }
-        let k = ((size / 20.0).ceil() as usize).clamp(1, 6);
+        let k = ((size / 20.0).ceil() as usize).clamp(1, most);
         // the coarsest level whose pixels are no larger than the sample spacing; each sample is
         // bilinear between pixel centres (fractions change smoothly, no pixel staircase)
         let level = Self::level_for(size / k as f64);

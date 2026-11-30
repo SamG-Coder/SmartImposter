@@ -1505,12 +1505,16 @@ impl GlobeScene {
             let w = |k: usize, i: usize| WORK[k][i].load(std::sync::atomic::Ordering::Relaxed) as f64;
             format!(
                 "
-globe workers: {} terrain tiles at {:.2} ms ({:.2} ms shoreline field), {} tree tiles at {:.2} ms (thread time each)",
+globe workers: {} terrain tiles at {:.2} ms ({:.2} ms shoreline field; stages {}), {} tree tiles at {:.2} ms (stages {}) (thread time each)",
                 w(0, 1),
                 w(0, 0) / w(0, 1).max(1.0) / 1e6,
                 tiles::FIELD_NS.load(std::sync::atomic::Ordering::Relaxed) as f64 / w(0, 1).max(1.0) / 1e6,
+                // (field: places and mapped water, heights, levels, distances; mesh: heights, land cover)
+                tiles::STAGE_NS.iter().map(|s| format!("{:.2}", s.load(std::sync::atomic::Ordering::Relaxed) as f64 / w(0, 1).max(1.0) / 1e6)).collect::<Vec<_>>().join(" "),
                 w(1, 1),
-                w(1, 0) / w(1, 1).max(1.0) / 1e6
+                w(1, 0) / w(1, 1).max(1.0) / 1e6,
+                // (grid of heights, candidates' tree cover, each kept tree's site, its record)
+                forest::STAGE_NS.iter().map(|s| format!("{:.2}", s.load(std::sync::atomic::Ordering::Relaxed) as f64 / w(1, 1).max(1.0) / 1e6)).collect::<Vec<_>>().join(" ")
             ) + &{
                 let u = |k: usize, i: usize| UNDER[k][i].load(std::sync::atomic::Ordering::Relaxed) as f64;
                 format!(

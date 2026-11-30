@@ -46,7 +46,7 @@ struct Globals {
     vec4 acVel;     //   xyz which way the air goes past the aircraft (model frame, unit), w engine power 0..1
     vec4 wake[32];  //   where the aircraft has been, newest first (the renderer's frame); w age (s)
     vec4 wakeB[32]; //   x condensation trail left there 0..1, y how much the air was stirred there 0..1
-    vec4 micro;     // the lens (--lens): x its radius (m; 0 = a pinhole), y the distance in focus (m); z how far the micro ground is laid from the camera (m)
+    vec4 micro;     // the lens (--lens): x its radius (m; 0 = a pinhole), y the distance in focus (m); z how far the micro ground is laid from the camera (m); w the sea round the camera is a tropical island's clear water 0..1 (dem.rs clear_sea)
     vec4 optic;     // whose eye (optics.glsl): x 1 = a compound eye, y 0 a camera .. 1 a bird's retina, z a bird's: how far from the gaze the side edge looks (rad), w how much finer the retina is at the gaze
     vec4 optic2;
 };

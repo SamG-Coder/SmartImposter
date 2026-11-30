@@ -138,16 +138,33 @@ vec3 dryTint(vec3 alb, float dry) {
 // textures, no re-bake (the atlases hold the plant's natural colour), a few instructions per hit.
 // 0 natural, 1 lush (deep tropical green), 2 mangrove (dark glossy olive-green), 3 boreal (dark
 // blue-green), 4 autumn (each tree gold, orange, red or still green), 5 spring (fresh yellow-green),
-// 6 dusty (sun-bleached grey-olive).
+// 6 dusty (sun-bleached grey-olive), 9 eucalypt (olive, grey-green and blue-grey crowns).
 vec3 foliageLook(vec3 alb, uint look, uint seed) {
     if (look == 0u) return alb;
     // the greens: a filter on the leaf's own colour, so each tree keeps its own shade (treeTint)
     // and each leaf its texture
     // (lush and mangrove: deeper and bluer, not more saturated: yellow-green reads as lime)
-    if (look == 1u) return alb * vec3(0.76, 0.86, 0.84);
+    if (look == 1u) return alb * vec3(0.64, 0.80, 0.78);
     if (look == 2u) return alb * vec3(0.62, 0.74, 0.70);
     if (look == 3u) return alb * vec3(0.82, 0.96, 0.94);
     if (look == 5u) return alb * vec3(1.06, 1.12, 0.74);
+    // open country's grasses (forest.rs LOOK_SWARD): the scans are a watered garden's green;
+    // a paddock's or a clearing's grass is duller, more olive, and a share of it straw
+    if (look == 10u) {
+        float ls = dot(alb, vec3(0.30, 0.59, 0.11));
+        float hs = float(pcg(seed * 977u + 3u) & 0xFFFFu) / 65535.0;
+        return mix(vec3(ls), alb, 0.62) * (hs < 0.25 ? vec3(0.92, 0.80, 0.52) : vec3(0.74, 0.78, 0.56));
+    }
+    if (look == 9u) {
+        // eucalypt country (forest.rs LOOK_EUCALYPT): no two crowns one green. Dull olive, grey
+        // green, blue-grey, the odd dark one and the bronze of new growth, all of them darker
+        // and far less yellow than a northern broadleaf's.
+        float le = dot(alb, vec3(0.30, 0.59, 0.11));
+        float h = float(pcg(seed * 2531u + 7u) & 0xFFFFu) / 65535.0;
+        vec4 te = h < 0.34 ? vec4(1.01, 1.06, 0.64, 0.98) : h < 0.64 ? vec4(0.92, 1.08, 0.81, 0.90)
+                : h < 0.86 ? vec4(0.88, 1.07, 0.90, 0.84) : h < 0.95 ? vec4(0.80, 0.92, 0.62, 0.68) : vec4(1.28, 0.98, 0.62, 0.9);
+        return mix(alb, le * te.rgb, 0.62) * te.a;
+    }
     // the turned leaves: towards a colour at the leaf's own brightness
     float l = dot(alb, vec3(0.30, 0.59, 0.11));
     vec4 t; // rgb: the colour per unit of brightness; a: how far towards it
@@ -181,7 +198,7 @@ vec3 treeTint(uint seed, float leafiness) {
     // globe's stands, forest.rs) or random ones (the forest scenes: every tree its own).
     float h1 = float(seed & 63u) / 63.0;
     float h2 = float((seed >> 6) & 127u) / 127.0;
-    vec3 leafT = mix(vec3(0.80, 1.0, 0.74), vec3(1.20, 1.02, 0.60), h1) * mix(0.72, 1.22, h2);
+    vec3 leafT = mix(vec3(0.76, 1.0, 0.72), vec3(1.25, 1.03, 0.55), h1) * mix(0.64, 1.26, h2);
     return mix(vec3(1.0), leafT, leafiness);
 }
 
