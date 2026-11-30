@@ -582,7 +582,10 @@ fn visit(id: TileId, cam: DVec3, resident: &dyn Fn(TileId) -> bool, terrain: &Te
         return;
     }
     let d = tile_distance(id, cam);
-    let split = d < SPLIT_K * id.edge() && id.level < MAX_LEVEL_FINE && id.level < max_level(id, terrain);
+    // (finer tiles that are all here stay a tenth further out than they are asked for: at the
+    // distance itself a tile and its four changed places with every step back and forth)
+    let near = d < SPLIT_K * id.edge();
+    let split = d < 1.1 * SPLIT_K * id.edge() && id.level < MAX_LEVEL_FINE && id.level < max_level(id, terrain);
     if split {
         let kids = id.children();
         let missing: Vec<TileId> = kids.iter().copied().filter(|k| !resident(*k)).collect();
@@ -592,13 +595,33 @@ fn visit(id: TileId, cam: DVec3, resident: &dyn Fn(TileId) -> bool, terrain: &Te
             }
             return;
         }
-        for k in missing {
-            want.push((tile_distance(k, cam), k));
+        if near {
+            for k in missing {
+                want.push((tile_distance(k, cam), k));
+            }
         }
     }
     if resident(id) {
         draw.push(id);
     } else {
         want.push((d, id));
+        // The ground is never left out while its tile is made: the finer tiles that are here
+        // stand in for it. (Moving off or climbing, a coarser tile is wanted that was given up
+        // while its finer ones were drawn, and until it came back there was a hole in the land.)
+        below(id, resident, draw, 3);
+    }
+}
+
+/// The resident tiles under `id`, the coarsest of them, down to `depth` levels.
+fn below(id: TileId, resident: &dyn Fn(TileId) -> bool, draw: &mut Vec<TileId>, depth: u32) {
+    if id.level >= MAX_LEVEL_FINE {
+        return;
+    }
+    for k in id.children() {
+        if resident(k) {
+            draw.push(k);
+        } else if depth > 1 {
+            below(k, resident, draw, depth - 1);
+        }
     }
 }

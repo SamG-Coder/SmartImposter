@@ -1296,6 +1296,19 @@ impl GlobeScene {
         let r = glam::Mat3::from_cols(rot.x_axis.as_vec3(), rot.y_axis.as_vec3(), rot.z_axis.as_vec3());
         let place = |c: DVec3| glam::Affine3A::from_mat3_translation(r, (rot * (c - cam)).as_vec3());
         let n = draw.len().min(MAX_TERRAIN_TILES);
+        // (the two coarser tiles over each drawn one are kept: they are what is drawn there the
+        // moment the camera moves off or climbs. Given up as stale while their finer ones were
+        // drawn, they had to be made again, and the land was missing until they were.)
+        for id in draw.iter().take(n) {
+            let mut p = id.parent();
+            for _ in 0..2 {
+                let Some(q) = p else { break };
+                if let Some(t) = self.tiles.get_mut(&q) {
+                    t.last_used = self.frame;
+                }
+                p = q.parent();
+            }
+        }
         self.table_cpu.clear();
         for (k, id) in draw.iter().take(n).enumerate() {
             let t = self.tiles.get_mut(id).unwrap();
