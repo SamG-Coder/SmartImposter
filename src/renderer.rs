@@ -3205,31 +3205,40 @@ impl Renderer {
                             let at = glam::Affine3A::from_mat3_translation(glam::Mat3::from_cols(col(t.x), col(t.up), col(t.z)), (rot * (t.origin - ecef)).as_vec3());
                             let k = first + t.kind as usize * micro::PER_KIND;
                             let fine = d < micro::FINE_REACH && alt < 1.0;
-                            let mut put = |mesh: usize| {
-                                insts.push(accel::make_instance(&at, mesh as u32 | (t.hash & 0x1FFF) << 11, 1, 0, opaque, blas[mesh].addr));
+                            let mut put = |mesh: usize, at: &glam::Affine3A| {
+                                insts.push(accel::make_instance(at, mesh as u32 | (t.hash & 0x1FFF) << 11, 1, 0, opaque, blas[mesh].addr));
                                 inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0 });
                             };
                             if d < micro::SOIL_REACH {
-                                put(k + if fine { 0 } else { 1 });
+                                put(k + if fine { 0 } else { 1 }, &at);
                             }
                             if fine {
-                                put(k + 2);
+                                put(k + 2, &at);
                             }
                             // (towards the edge what lies on it goes thing by thing: tri.rahit)
                             let mesh = k + 3 + t.lay as usize;
-                            // (past the soil's own relief a laying need not sit on it to the
-                            // millimetre: turned a quarter, a half or three quarters about the
-                            // square's middle, so no row of squares shows its repeat)
-                            let at = if d >= micro::SOIL_REACH {
+                            // A laying sits on its square's soil to the millimetre only where
+                            // that can be seen: right under an eye that is down among the blades
+                            // (within 0.6 m of it at 15 cm up, nowhere from half a metre up).
+                            // Everywhere else each square's laying is turned any way round, moved
+                            // off its place, and grown wider or taller than its neighbour's (a
+                            // laying spreads a third of a square past its own, micro.rs spot, so
+                            // none of that opens a gap): from standing height the same few layings
+                            // side by side on the squares' grid were rows of the same tuft.
+                            let exact = 0.6 * (1.0 - ((alt as f32 - 0.15) / 0.35).clamp(0.0, 1.0));
+                            // (the soil keeps its place: its squares join edge to edge)
+                            let at = if d >= exact {
                                 let h = 0.5 * micro::TILE;
                                 // (and grown a little taller or shorter than the square beside it)
-                                let grow = 0.75 + 0.6 * ((t.hash >> 19) & 255) as f32 / 255.0;
+                                let grow = 0.7 + 0.7 * ((t.hash >> 19) & 255) as f32 / 255.0;
+                                let wide = 0.85 + 0.4 * ((t.hash >> 25) & 127) as f32 / 127.0;
+                                let turn = (t.hash.wrapping_mul(0x9E37_79B9) >> 16) as f32 / 65536.0 * std::f32::consts::TAU;
                                 // (and off its place by up to half a square: the squares' own grid
                                 // does not show as rows)
                                 let off = |s: u32| (((t.hash >> s) & 63) as f32 / 63.0 - 0.5) * micro::TILE;
                                 at * glam::Affine3A::from_translation(glam::Vec3::new(h + off(1), 0.0, h + off(7)))
-                                    * glam::Affine3A::from_rotation_y(((t.hash >> 17) & 3) as f32 * std::f32::consts::FRAC_PI_2)
-                                    * glam::Affine3A::from_scale(glam::Vec3::new(1.0, grow, 1.0))
+                                    * glam::Affine3A::from_rotation_y(turn)
+                                    * glam::Affine3A::from_scale(glam::Vec3::new(wide, grow, wide))
                                     * glam::Affine3A::from_translation(glam::Vec3::new(-h, 0.0, -h))
                             } else {
                                 at
@@ -3239,7 +3248,7 @@ impl Renderer {
                                 insts.push(accel::make_instance(&at, mesh as u32 | (t.hash & 0x1FFF) << 11, 1, 2, thin, blas[mesh].addr));
                                 inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0 });
                             } else {
-                                put(mesh);
+                                put(mesh, &at);
                             }
                             // its dew: seen by the eye's rays alone (mask 32), a drop casts no shadow
                             if micro::dew() && d < micro::DEW_REACH {

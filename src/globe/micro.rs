@@ -330,6 +330,15 @@ fn lump(b: &mut Build, ball: &(Vec<Vec3>, Vec<[u32; 3]>), rng: &mut Rng, centre:
     }
 }
 
+/// Where on a square something of its laying lies or grows: over the square and a third of
+/// its neighbours all round. A laying reaches into the squares beside it and theirs into it
+/// (the soil's relief repeats, so it rests on theirs as on its own): moved off its place and
+/// turned, as the renderer lays them from standing height, squares overlap and no square has
+/// an edge where its tufts end.
+fn spot(rng: &mut Rng) -> f32 {
+    rng.r(-0.33 * TILE, 1.33 * TILE)
+}
+
 /// How high the litter lies over the square by now: what is laid down rests on what is there.
 struct Pile {
     n: usize,
@@ -461,7 +470,7 @@ fn dead_leaf(b: &mut Build, rng: &mut Rng, pile: &mut Pile, age: f32, scale: f32
             uvs.push([0.5 + 0.5 * s, t]);
         }
     }
-    let at = Vec3::new(rng.r(0.0, TILE), 0.0, rng.r(0.0, TILE));
+    let at = Vec3::new(spot(rng), 0.0, spot(rng));
     // where it would rest stiff, and where it would lie limp: it comes to lie between the two
     let rigid = pts.iter().map(|p| pile.at(at.x + p.x, at.z + p.z) - p.y).fold(f32::MIN, f32::max) + 0.0004;
     let mut fin: Vec<Vec3> = pts
@@ -582,7 +591,7 @@ fn twig(b: &mut Build, rng: &mut Rng, pile: &mut Pile) {
             dir * (len * (t - 0.5)) + across * (len * (b1 * (t - 0.5) * (t - 0.5) + b2 * (t - 0.5).powi(3) * 2.0)) + Vec3::Y * (len * 0.04 * (PI * t * rng.r(0.9, 1.1)).sin())
         })
         .collect();
-    let at = Vec3::new(rng.r(0.0, TILE), 0.0, rng.r(0.0, TILE));
+    let at = Vec3::new(spot(rng), 0.0, spot(rng));
     let y = pile.rest(&line, at, r0, 1);
     let rid = (rng.f() * 128.0).floor();
     let mat = byte(SOLID, TWIG, rng.f());
@@ -690,7 +699,7 @@ fn straw(b: &mut Build, rng: &mut Rng, pile: &mut Pile, len: f32) {
             dir * (len * t) + across * (len * bow * t * t) + Vec3::Y * (len * 0.06 * (0.25 - t * t) * rng.r(0.0, 1.0))
         })
         .collect();
-    let at = Vec3::new(rng.r(0.0, TILE), 0.0, rng.r(0.0, TILE));
+    let at = Vec3::new(spot(rng), 0.0, spot(rng));
     let y = pile.rest(&line, at, 0.0003, 1);
     let rid = (rng.f() * 128.0).floor();
     let mat = byte(THIN, STRAW, rng.f());
@@ -801,15 +810,17 @@ fn clutter(kind: usize, variant: u32) -> (MeshData, Pile, MeshData) {
                 let len = rng.r(0.03, 0.11);
                 straw(&mut b, &mut rng, &mut pile, len);
             }
-            // (the layings differ: a sward, a thin one, rank grass, and grazed nearly bare)
-            let tall = [0.16, 0.11, 0.24, 0.07][variant as usize % 4];
+            // (the layings differ: a sward, a thin one, rank grass, and one grazed short: a
+            // close turf, not a few seedlings on bare soil)
+            let tall = [0.16, 0.11, 0.24, 0.05][variant as usize % 4];
             // (grass stands in clumps of tufts, with bare soil between them: lanes at an ant's scale)
-            let clumps: Vec<[f32; 2]> = (0..3).map(|_| [rng.r(0.0, TILE), rng.r(0.0, TILE)]).collect();
-            for k in 0..[15, 7, 26, 3][variant as usize % 4] {
-                // (two in three in the clumps, the rest anywhere: no bare lanes in a rank sward)
-                let c = if k % 3 == 2 { [rng.r(0.0, TILE), rng.r(0.0, TILE)] } else { clumps[k % 3] };
+            let clumps: Vec<[f32; 2]> = (0..3).map(|_| [spot(&mut rng), spot(&mut rng)]).collect();
+            for k in 0..[15, 10, 26, 34][variant as usize % 4] {
+                // (two in three in the clumps, the rest anywhere: no bare lanes in a rank sward;
+                // a grazed turf is even)
+                let c = if k % 3 == 2 || variant % 4 == 3 { [spot(&mut rng), spot(&mut rng)] } else { clumps[k % 3] };
                 let (r, a) = (0.04 * rng.f().sqrt(), rng.r(0.0, TAU));
-                let at = [(c[0] + r * a.cos()).rem_euclid(TILE), (c[1] + r * a.sin()).rem_euclid(TILE)];
+                let at = [c[0] + r * a.cos(), c[1] + r * a.sin()];
                 tuft(&mut b, &mut rng, &mut pile, kind, tall, at);
             }
             for _ in 0..3 {
