@@ -1071,6 +1071,10 @@ impl Micro {
             if super::snow::season().is_some_and(|w| super::snow::cover(lat, lon, elev, w) > 0.25) {
                 return None;
             }
+            // (a sand sea's dune sand is the terrain's own: its ripples are drawn there)
+            if terrain.biome(lat, lon) == 13 && super::dem::sand_sea(lat, lon)[3] > 0.5 {
+                return None;
+            }
             let w = [c[lc::TREE] + 0.5 * c[lc::SHRUB], c[lc::GRASS] + c[lc::CROP] + c[lc::WETLAND] + c[lc::MOSS] + 0.5 * c[lc::SHRUB], c[lc::BARE]];
             let sum = w[0] + w[1] + w[2];
             if sum < 0.2 {

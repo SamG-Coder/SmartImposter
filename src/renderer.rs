@@ -103,6 +103,8 @@ pub struct Globals {
     /// (rad), w how many times finer the retina is at the gaze than there
     pub optic: [f32; 4],
     pub optic2: [f32; 4],
+    /// The sand sea the camera is in (globe/dem.rs sand_sea): xyz its sand's colour, w 0..1
+    pub sand: [f32; 4],
 }
 
 /// Points of the aircraft's wake kept for the shaders (globals.glsl).

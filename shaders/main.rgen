@@ -410,6 +410,11 @@ void main() {
         // (as far off the surface as its distance allows: an ant's eye sees a millimetre)
         vec3 so = imp ? p + L * (0.05 + pl.t * 2e-4) : p + ng * side * (min(0.003, pl.t * 2e-3) + pl.t * 1.5e-4 + 1.5e-5);
         uint profSkip = uint(g.params.x); // profiling only (SI_PROF_SKIP): 1 = no sun shadow rays, 2 = no AO rays
+        // (dune sand: the ground's mesh is flat triangles under a smooth normal, and under a
+        // low sun the triangles that lean away from it shadowed themselves: a dune's flank in
+        // light and dark facets. The ray starts above them, by what a mesh cell can sag
+        // under the curve it stands for.)
+        if ((pl.flags & FLAG_SAND) != 0u && !imp) so += ng * pl.trans.y * 0.035 * max(pl.t / 160.0, 4.8);
         float sh = (ndl > 0.0 || leaf) ? ((profSkip & 1u) != 0u ? 1.0 : traceShadow(so, L, 1.0e4, pl.shadowMask)) * pl.sunVis : 0.0;
 
         vec3 E = sunColor();
@@ -457,6 +462,40 @@ void main() {
                 snowSpec += E * sh * snowG * glint * 9.0 * smoothstep(0.03, 0.012, fp);
             }
             direct += snowSpec;
+        }
+        // Dune sand (FLAG_SAND: globe.rchit puts how much of the hit is a sand sea's sand in
+        // trans.y). A bed of grains is rough at every scale down to the grain: each grain
+        // shades its neighbours, and what the eye gets is mostly the lit sides turned to it.
+        // So sand is brighter than a smooth matt surface where sun and eye are both low and on
+        // the same side, and a dune's lit flank is nearly one tone from foot to crest: the
+        // soft look (Oren-Nayar, a roughness of 0.5 rad). Looking towards a low sun the grains'
+        // faces throw a broad pale sheen off the slopes; and from near, single grains flash.
+        float sandG = (pl.flags & FLAG_SAND) != 0u && mat == MAT_TERRAIN && !imp && (pl.flags & (FLAG_WATER | FLAG_LAWN)) == 0u ? pl.trans.y : 0.0;
+        if (sandG > 0.0 && ndl > 0.0) {
+            vec3 V = -dir;
+            float ndv = max(dot(nDir, V), 1e-3), nl = max(ndlDir, 1e-3);
+            const float S2 = 0.25;
+            float oa = 1.0 - 0.5 * S2 / (S2 + 0.33), ob = 0.45 * S2 / (S2 + 0.09);
+            vec3 lp = L - nDir * ndlDir, vp = V - nDir * ndv;
+            float cosPhi = max(dot(lp, vp) / max(length(lp) * length(vp), 1e-4), 0.0);
+            float si = sqrt(max(1.0 - nl * nl, 0.0)), sv = sqrt(max(1.0 - ndv * ndv, 0.0));
+            float on = nl * (oa + ob * cosPhi * max(si, sv) * min(si / nl, sv / ndv));
+            direct = mix(direct, alb / PI * E * on * sh, sandG);
+            vec3 H = normalize(L + V);
+            float F = 0.03 + 0.97 * pow(1.0 - max(dot(H, V), 0.0), 5.0);
+            // (broad and faint: sand towards the sun is pale and bright, not wet)
+            vec3 sandSpec = E * sh * sandG * F * pow(max(dot(nDir, H), 0.0), 9.0) * 0.13;
+            float fp = pl.t * g.camFwd.w;
+            if (fp < 0.012) {
+                float cs = max(fp * 1.3, 0.0015);
+                ivec3 c = ivec3(floor(p / cs));
+                uint hsh = pcg(uint(c.x) * 73856093u ^ uint(c.y) * 19349663u ^ uint(c.z) * 83492791u);
+                vec3 r3 = vec3(float(hsh & 1023u), float((hsh >> 10) & 1023u), float((hsh >> 20) & 1023u)) / 1023.0 - 0.5;
+                vec3 nf = normalize(nDir + r3 * 1.8);
+                // (faint: a glint here and there as the eye moves, not a strewing of salt)
+                sandSpec += E * sh * sandG * smoothstep(0.9985, 0.9998, dot(nf, H)) * 0.5 * smoothstep(0.012, 0.004, fp);
+            }
+            direct += sandSpec;
         }
         // Leaf transmission: the foliage texture's translucency map times Unreal's "Translucency Tint"
         // (veins and thick spots transmit less), so back-lit leaves glow with visible veins.
@@ -639,6 +678,11 @@ void main() {
                 landAlb = mix(0.12, 0.7, snowEnv);
                 amb += (landAlb - 0.12) * (E * max(dot(L, up), 0.0) + skyMean * PI) * (0.5 - 0.5 * dot(nDir, up));
             }
+            // A sand sea: the land sends back a third and more of the light on it, and warm.
+            // What faces a sunlit slope across the hollow is lit by it: a dune's shade is a
+            // warm brown-violet, not the blue-black of shade over dark land.
+            vec3 landCol = mix(vec3(landAlb), g.sand.xyz, g.sand.w);
+            if (g.sand.w > 0.0) amb += (landCol - vec3(landAlb)) * (E * max(dot(L, up), 0.0) + skyMean * PI) * (0.5 - 0.5 * dot(nDir, up));
             vec3 ambFar = amb;
             float traceW = 1.0 - smoothstep(1700.0, 2500.0, pl.t);
             // (water: its bed's light hardly shows; far land: the estimate above)
@@ -652,6 +696,16 @@ void main() {
                 vec3 d2 = cosineSample(nDir, rng);
                 float du = dot(d2, up);
                 vec3 Ls;
+                // (dune sand: every sample looks up, and the land's share is added as what it
+                // comes to. A slope's samples fall now on the sky and now on sunlit sand ten
+                // times brighter, and the shade on a dune was left in red and brown blotches.)
+                float landShare = 0.0;
+                if (sandG > 0.0 && du <= 0.0) {
+                    d2 -= 2.0 * du * up;
+                    du = -du + 1e-4;
+                    landShare = 1.0;
+                }
+                if (sandG > 0.0) landShare = 0.5 - 0.5 * dot(nDir, up);
                 if (du > 0.0) {
                     // the clear sky there: the zenith's, paler and brighter towards the horizon
                     // and round the sun (an atmosphere integral per ray costs as much as the clouds)
@@ -664,11 +718,12 @@ void main() {
                         Ls = Ls * cl.a + cl.rgb;
                     }
                 } else {
-                    Ls = (E * max(dot(L, up), 0.0) + skyZ * PI) * (landAlb / PI);
+                    Ls = (E * max(dot(L, up), 0.0) + skyZ * PI) * (landCol / PI);
                 }
                 // (the sky by the sun is many times the zenith's: kept from turning into speckle)
                 float cap = 6.0 * dot(skyZ0, vec3(0.2126, 0.7152, 0.0722)) + 1e-4;
                 Ls *= min(1.0, cap / max(dot(Ls, vec3(0.2126, 0.7152, 0.0722)), 1e-6));
+                if (sandG > 0.0) Ls = mix(Ls, (E * max(dot(L, up), 0.0) + skyZ * PI) * (landCol / PI), landShare);
                 amb = mix(ambFar, Ls * PI, traceW);
             }
         }
@@ -678,6 +733,8 @@ void main() {
         // some 5% of the sun in the green): the shade under trees is deep and green, not ink.
         // (on the ground and what lies on it: a tree's own crown has its shade baked, and went pale)
         vec3 fill = globe() && terrain && !imp ? vec3(0.065, 0.09, 0.04) * Eclear * max(dot(L, normalize(gq)), 0.0) * (1.0 - ao) : vec3(0.0);
+        // (and in a sand sea the slopes all round are sunlit sand: a share of their light)
+        if (globe() && sandG > 0.0) fill += sandG * g.sand.xyz * 0.085 * Eclear * max(dot(L, normalize(gq)), 0.0) * (1.0 - 0.6 * max(dot(nDir, normalize(gq)), 0.0));
         col = direct + alb * (amb * ao + fill);
         if (craftHit && dbg == 0u) {
             // The aircraft's paint and metal (aircraft.rchit: roughness, metal, emission): a GGX

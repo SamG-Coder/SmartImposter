@@ -17,6 +17,7 @@
 #define FLAG_LITTER 131072u // what lies on the ground at an ant's scale (globe/micro.rs): the canopy shades it as it does the ground
 #define FLAG_MICRO 65536u // the soil at an ant's scale (globe/micro.rs): its colour is the ground's under it x trans (main.rgen)
 #define FLAG_SNOW 32768u  // snow lying on a plant (tools/snow_trees.py: triangles of material 3): main.rgen's snow light
+#define FLAG_SAND 524288u // a sand sea's dune sand (globe.rchit): how much of the hit in trans.y; main.rgen's sand light
 #define FLAG_AIRCRAFT 16384u // the aircraft (aircraft.rchit): roughness, metal in the payload's trans, emission in wtan
 #define MAX_VARIANTS 256 // atlas slots (one per plant variant)
 #define MAX_SPECIES 64

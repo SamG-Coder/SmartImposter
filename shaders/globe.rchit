@@ -172,6 +172,10 @@ vec2 faceArc(vec3 d) {
 
 // The sea round the camera is a tropical island's clear water, 0..1 (dem.rs clear_sea).
 float clearSea() { return g.micro.w; }
+// The sand sea the camera is in (dem.rs sand_sea): its sand's colour, and how far in (0..1).
+vec4 sandSea() { return g.sand; }
+// How much of the ground just worked out is a sand sea's dune sand (main.rgen's sand light).
+float gSand = 0.0;
 
 // Ground albedo, ambient occlusion and normal from the land cover fractions.
 // `bed` (0..1): the bottom of a lake, river or the sea; `shore`: the strip of land at the water.
@@ -182,6 +186,10 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     float slope = 1.0 - max(dot(n, up), 0.0);
     vec2 q = uvm;
     float desert = biome == 13 ? 1.0 : 0.0;
+    // A sand sea: its bare ground is dune sand, all of it, clean and of one colour. Not the
+    // gravel, scree, rock and soil that bare desert is elsewhere (a slip face at 33 degrees is
+    // steep enough for the scree rule), and not the map's specks of other cover.
+    float erg = desert * sandSea().w;
     float hot = (biome == 1 || biome == 2 || biome == 7) ? 1.0 : 0.0;
     float med = biome == 12 ? 1.0 : 0.0;
     float arctic = biome == 11 ? 1.0 : 0.0;
@@ -208,7 +216,7 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
         // (tongues and islands 5-10 m across, and a fringe of a metre or two)
         // (worked out only where two covers meet: most ground is all one)
         float most = max(max(max(tree, shrub), max(grass, crop)), max(max(built, bare), max(max(wet, moss), snow)));
-        float fine = nearE > 0.0 && most < 0.97 * max(total, snow) ? ((fbmN((q + gBase) * 0.12 + 9.0, 3) - 0.5) * 0.7 + (fbmN(q * 0.4 + 4.0, 2) - 0.5) * 0.14) * nearE : 0.0;
+        float fine = nearE > 0.0 && most < 0.97 * max(total, snow) ? ((fbmN(q * 0.12 + 9.0, 3) - 0.5) * 0.7 + (fbmN(q * 0.4 + 4.0, 2) - 0.5) * 0.14) * nearE : 0.0;
         tree = organic(tree, nT + fine, sharp, nearE);
         shrub = organic(shrub, nS - fine, sharp, nearE);
         grass = organic(grass, nG + fine, sharp, nearE);
@@ -234,12 +242,16 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
             bare += 0.7 * (grass + shrub) + 0.65 * crop;
             grass *= 0.3; shrub *= 0.3; crop *= 0.35;
         }
+        if (erg > 0.0) {
+            bare += erg * (grass + shrub + crop + wet + moss);
+            grass *= 1.0 - erg; shrub *= 1.0 - erg; crop *= 1.0 - erg; wet *= 1.0 - erg; moss *= 1.0 - erg;
+        }
     }
     // cliffs: rock wherever it is too steep for soil, whatever the land cover says
     // (in the wet tropics forest clings to slopes that are bare rock anywhere else)
     float jungle = biome == 1 ? 0.2 : 0.0;
     float cliff = smoothstep(0.38 + jungle, 0.55 + jungle, slope + (nA - 0.5) * 0.15);
-    float rockBare = bare * smoothstep(0.1, 0.3, slope + (nA - 0.5) * 0.2);
+    float rockBare = bare * smoothstep(0.1, 0.3, slope + (nA - 0.5) * 0.2) * (1.0 - erg);
     float high = smoothstep(1900.0, 2600.0, elev);
     float w[LAYERS];
     for (int l = 12; l < LAYERS; ++l) w[l] = 0.0;
@@ -252,7 +264,7 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     w[6] = snow;                                                                  // snow / ice
     // flat bare ground in the mountains is scree: rock debris and grey gravel
     // (only up in the mountains: lowland bare ground is the biome's soil, sand or gravel below)
-    float scree = 0.5 * max(smoothstep(1400.0, 2400.0, elev), smoothstep(0.08, 0.2, slope)) * (1.0 - 0.6 * desert);
+    float scree = 0.5 * max(smoothstep(1400.0, 2400.0, elev), smoothstep(0.08, 0.2, slope)) * (1.0 - 0.6 * desert) * (1.0 - erg);
     w[4] += (bare - rockBare) * scree * nB;
     w[5] += (bare - rockBare) * scree * (1.0 - nB);
     // built-up land (no buildings yet): the local soil with gravel, and gardens where it is not dry
@@ -335,6 +347,7 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     w[13] = bareFlat * desert * (0.55 + 0.3 * nB);
     w[14] = bareFlat * (desert * (0.45 - 0.3 * nB) + hot * 0.4 + med * 0.8);
     w[15] += bareFlat * hot * 0.5;
+    if (erg > 0.0) { w[13] += w[14] * erg; w[14] *= 1.0 - erg; }
     // (tundra: sedge, moss and dwarf shrubs over most of the ground, lichen and stones in patches)
     w[16] = bareFlat * arctic * 0.55 + moss * 0.08;
     w[17] = bareFlat * arctic * 0.35 + moss * 0.18;                               // lichen
@@ -499,6 +512,13 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
                 float hv = fbmN((q + gBase) * 0.07 + float(l) * 3.1, 3) * 0.55 + fbmN((q + gBase) * 0.0085 + float(l) * 7.7, 3) * 0.45;
                 c *= mix(vec3(1.08, 1.02, 0.86), vec3(0.93, 0.99, 1.02), smoothstep(0.2, 0.8, hv));
             }
+            // Dune sand: grains of one size, sorted by the wind, of one colour. The scan's
+            // pebbles, clods and stains are not in it; only its grain, from very near.
+            if (l == 13 && erg > 0.0) {
+                float grain = clamp(rel, 0.8, 1.2);
+                c = mix(c, sandSea().xyz * mix(1.0, grain, 0.35 * (1.0 - smoothstep(0.003, 0.02, footprint))), erg);
+                nn *= 1.0 - erg; o = mix(o, 1.0, erg); rel = mix(rel, 1.0, erg);
+            }
         }
         cols[k] = c; nrms[k] = nn; aos[k] = o;
         wts[k] = pow(wk * (0.35 + 0.65 * clamp(rel * (0.6 + 0.4 * o), 0.0, 2.0)), sharpP);
@@ -511,13 +531,15 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
         ao += aos[k] * wk;
     }
     // What the three layers are: sward (grass and herbs) or sand.
-    float sward = 0.0, sandW = 0.0;
+    float sward = 0.0, sandW = 0.0, dune = 0.0;
     for (int k = 0; k < 3; ++k) {
         float wk = wts[k] / max(wsum, 1e-9);
         int l = L[k];
         if (l == 1 || l == 2 || l == 3 || l == 11 || l == 24 || l == 25) sward += wk;
         if (l == 12 || l == 13) sandW += wk;
+        if (l == 13) dune += wk * erg;
     }
+    sandW *= 1.0 - dune; // (a dune's sand has its own ripples, below)
     if (sward > 0.02 && bed == 0.0) {
         // Grass beyond its blades. Past ~100 m the scans' blades are smaller than a pixel and
         // the plants that stand on the ground near the camera are no longer drawn: what open
@@ -553,8 +575,9 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
         float close = 1.0 - smoothstep(0.012, 0.04, footprint);
         // (rippled only in fields a few metres across, where the wind has had the sand to
         // itself; their run turns from field to field; trodden and smooth between)
-        float turn = fbmN((q + gBase) * 0.09 + 17.0, 2) * 6.2831853;
-        vec2 run = vec2(cos(turn), sin(turn));
+        // (one of two set runs: a run that turns from spot to spot breaks the ripples up, as
+        // in the dunes below)
+        vec2 run = fbmN((q + gBase) * 0.02 + 17.0, 2) > 0.5 ? vec2(0.83, 0.56) : vec2(-0.37, 0.93);
         float fieldR = smoothstep(0.4, 0.58, fbmN(q * 0.21 + 71.0, 3));
         float ph = dot(q, run) * 46.0 + fbmN(q * 1.3 + 3.0, 2) * 14.0;
         alb *= 1.0 + 0.045 * sin(ph) * close * sandW * fieldR;
@@ -567,8 +590,49 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     // Large-scale variation, so the land is not one flat colour from high up either: lighter and
     // darker over ~20 m and ~125 m (growth, moisture), and broad drifts of ~700 m. Gently: strong
     // brightness noise reads as stains.
+    if (dune > 0.02 && bed == 0.0) {
+        // A dune's surface. The wind lays it in ripples a hand apart, their crests across the
+        // wind, forking and joining; over them, low sand waves a few paces apart. The lee face,
+        // where the sand slides at its angle of rest, is smooth. The wind's quarter turns only
+        // over kilometres.
+        // (three set quarters, one of them over any stretch of some hundred metres: a wave's
+        // phase is its run times a place that is tens of kilometres from where the count
+        // starts, so a run that turned by a hair from one spot to the next threw the phase
+        // round many times over, and the ripples broke into squares)
+        const vec2 RUN[3] = vec2[3](vec2(0.878, 0.479), vec2(0.121, 0.993), vec2(-0.801, 0.598));
+        float pick = fbmN((q + gBase) * 0.004 + 3.0, 2);
+        vec3 wr = vec3(1.0 - smoothstep(0.4, 0.47, pick), 0.0, smoothstep(0.53, 0.6, pick));
+        wr.y = 1.0 - wr.x - wr.z;
+        float lee = 1.0 - smoothstep(0.105, 0.15, slope);
+        // (they go before a pixel holds a third of one: seen along the ground a pixel
+        // holds far more of it than across, and ripples a pixel wide are rings and moire)
+        float fpR = footprint / max(dot(n, -gl_WorldRayDirectionEXT), 0.12);
+        float r1 = 1.0 - smoothstep(0.012, 0.035, fpR);
+        if (r1 > 0.0) {
+            // (from the tile's own coordinates, not the whole Earth's: those are millions of
+            // metres, a float of them times a tenth moves in steps of half a metre, and the
+            // ripples broke along those steps in squares)
+            float bend = fbmN(q * 0.8 + 3.0, 2) * 9.0 + fbmN(q * 0.11 + 7.0, 2) * 22.0;
+            float amp = r1 * lee * dune * (0.55 + 0.9 * fbmN(q * 0.25 + 31.0, 2));
+            for (int i = 0; i < 3; ++i) {
+                if (wr[i] <= 0.0) continue;
+                float ph = dot(q, RUN[i]) * 57.0 + bend;
+                // (a ripple's windward side is long and its lee short)
+                nxy += RUN[i] * (0.2 * (cos(ph) + 0.35 * cos(2.0 * ph + 0.6)) * amp * wr[i]);
+                // (the coarser, darker grains gather on the crests)
+                alb *= 1.0 + 0.03 * sin(ph + 0.8) * amp * wr[i];
+            }
+        }
+        float r2 = smoothstep(0.004, 0.02, footprint) * (1.0 - smoothstep(0.25, 0.75, fpR));
+        if (r2 > 0.0) {
+            float bend = fbmN(q * 0.05 + 11.0, 3) * 16.0;
+            for (int i = 0; i < 3; ++i) if (wr[i] > 0.0) nxy += RUN[i] * (0.035 * cos(dot(q, RUN[i]) * 2.7 + bend) * r2 * lee * dune * wr[i]);
+        }
+    }
+    gSand = bed == 0.0 ? dune : 0.0;
     float nC = fbmN((q + gBase) * 0.0014 + 29.0, 3);
-    alb *= mix(0.87, 1.12, nB) * mix(0.93, 1.07, nA) * mix(0.94, 1.06, nC);
+    // (a dune's sand is of one tone: only a breath of the broadest drift)
+    alb *= mix(mix(0.87, 1.12, nB) * mix(0.93, 1.07, nA) * mix(0.94, 1.06, nC), mix(0.97, 1.03, nC), dune);
     ao = mix(1.0, ao, 0.8);
     // east in Earth axes, into the camera frame the instance is placed in
     vec3 upE = normalize(mat3(gl_WorldToObjectEXT) * up);
@@ -1004,11 +1068,11 @@ void main() {
     pl.ng = ng;
     if (water) snowS = 0.0;
     // (snow: how much of the ground in trans.x, main.rgen's snow light)
-    pl.flags = MAT_TERRAIN | (water ? FLAG_WATER : 0u) | (water && !lake ? FLAG_SEA : 0u) | (snowS > 0.0 ? FLAG_SNOW : 0u);
+    pl.flags = MAT_TERRAIN | (water ? FLAG_WATER : 0u) | (water && !lake ? FLAG_SEA : 0u) | (snowS > 0.0 ? FLAG_SNOW : 0u) | (gSand > 0.0 && !water ? FLAG_SAND : 0u);
     pl.ao = ao;
     pl.sunVis = 1.0;
     pl.shadowMask = 0xFFu;
-    pl.trans = vec3(snowS, 0.0, 0.0);
+    pl.trans = vec3(snowS, water ? 0.0 : gSand * (1.0 - snowS), 0.0);
     pl.wdepth = depth;
     if (water) {
         // Earth-fixed water coordinates for main.rgen's ripples and foam: the texture coordinates

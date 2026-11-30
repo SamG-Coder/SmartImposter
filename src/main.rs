@@ -1494,6 +1494,14 @@ impl App {
             // orbit does (about a stop and a half from ~200 km)
             let alt = geo.ecef.length() - globe::tiles::R_EARTH;
             let target = target * (1.0 - 0.62 * smoothstep(8_000.0, 200_000.0, alt)) as f32;
+            // (and in a sand sea: sunlit sand is three times as bright as green land, and the
+            // eye and the camera stop down for it, the more the higher the sun; exposed as for
+            // a meadow the dunes were white at noon and their colour bleached at any hour)
+            let sand = {
+                let (lat, lon) = globe::tiles::lat_lon(geo.ecef);
+                globe::dem::sand_sea(lat, lon)[3]
+            };
+            let target = target * (1.0 - sand * (0.3 + 0.45 * smoothstep(0.1, 0.75, sun_e.dot(up_e)) as f32));
             geo.adapt = if geo.adapt == 0.0 || geo.rate == 0.0 { target } else { (geo.adapt.ln() + (target.ln() - geo.adapt.ln()) * (1.0 - (-3.0 * dt).exp())).exp() };
             // applied in main.rgen before the 16-bit targets (night radiance would flush to zero)
             sun_true = [ss.x, ss.y, ss.z, geo.adapt];
@@ -1557,6 +1565,13 @@ impl App {
                     _ => 0.0,
                 };
                 [0.0005 * cine_view.map(|v| v.lens).unwrap_or(self.args.lens[0]), focus, globe::micro::REACH, clear]
+            },
+            sand: match s.geo.as_ref() {
+                Some(geo) => {
+                    let (lat, lon) = globe::tiles::lat_lon(geo.ecef);
+                    globe::dem::sand_sea(lat, lon)
+                }
+                None => [0.0; 4],
             },
             optic: match cine_view {
                 Some(v) => [v.optic.compound as u32 as f32, v.optic.bird, v.optic.field.to_radians(), v.optic.ratio],

@@ -280,6 +280,11 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                 // deserts and dry scrub: dry grass only, and far fewer plants (mostly bare ground)
                 let arid = biome == b::DESERT;
                 let dryish = matches!(biome, b::SAVANNA | b::MEDITERRANEAN);
+                // (a sand sea is bare: a tuft of dune grass in a hollow, no shrubs, rocks or logs)
+                let erg = arid && super::dem::sand_sea(lat, lon)[3] > 0.5;
+                if erg && (layer != 2 || r_pick > 0.07) {
+                    continue;
+                }
                 let (p, list): (f64, &Vec<usize>) = match (layer, g) {
                     (2, lc::GRASS) | (2, lc::SHRUB) | (2, lc::BARE) if arid => (0.12, &sp.dry_grass),
                     (2, lc::GRASS) | (2, lc::SHRUB) if dryish => (if g == lc::GRASS { 0.8 } else { 0.4 }, &sp.dry_grass),

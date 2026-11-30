@@ -419,6 +419,11 @@ fn relief(lat: f64, lon: f64, slope: f32, spacing: f64) -> f32 {
     if steep <= 0.0 {
         return 0.0;
     }
+    // (a dune has no gullies or outcrops: the wind keeps its sand a smooth sheet)
+    let steep = steep * (1.0 - sand_sea(lat, lon)[3]);
+    if steep <= 0.0 {
+        return 0.0;
+    }
     let (la, lo) = (lat.to_radians(), lon.to_radians());
     let p = glam::DVec3::new(la.cos() * lo.cos(), la.cos() * lo.sin(), la.sin()) * super::tiles::R_EARTH;
     let mut h = 0.0;
@@ -447,6 +452,49 @@ pub fn cover_warp(lat: f64, lon: f64) -> (f64, f64) {
     let east = 26.0 * n(46.0, 11.3) + 10.0 * n(13.0, 47.1);
     let north = 26.0 * n(46.0, 91.7) + 10.0 * n(13.0, 5.9);
     (lat + north / 111_320.0, lon + east / (111_320.0 * la.cos().max(0.05)))
+}
+
+/// The great sand seas: centre (lat, lon), half-extent (degrees of latitude, of longitude), and
+/// the colour of their sand (linear albedo: a Munsell 2.5YR 5/8 red sand is 0.50, 0.165, 0.058;
+/// figures that look right as screen colours are far too grey as these). The land cover has an erg as "bare", the same as a
+/// gravel plain or a rock plateau; where the dunes are is not in the data, so it is listed.
+const SAND_SEAS: [([f64; 2], [f64; 2], [f32; 3]); 22] = [
+    ([-24.9, 15.3], [2.4, 1.0], [0.50, 0.165, 0.058]),   // Namib Sand Sea: iron-red
+    ([20.0, 50.5], [4.6, 6.2], [0.52, 0.235, 0.088]),    // Rub' al Khali
+    ([28.3, 41.0], [1.4, 2.6], [0.50, 0.20, 0.078]),    // An Nafud
+    ([21.9, 58.8], [0.9, 0.55], [0.50, 0.245, 0.10]),   // Wahiba Sands
+    ([31.0, 7.5], [2.0, 2.6], [0.57, 0.35, 0.155]),     // Grand Erg Oriental
+    ([30.3, 0.8], [1.4, 2.6], [0.57, 0.34, 0.15]),     // Grand Erg Occidental
+    ([26.5, -3.5], [2.0, 3.2], [0.57, 0.35, 0.155]),    // Erg Chech, Erg Iguidi
+    ([31.15, -4.0], [0.2, 0.15], [0.55, 0.25, 0.09]),  // Erg Chebbi
+    ([27.3, 12.0], [0.9, 2.1], [0.56, 0.31, 0.13]),    // Idehan Ubari
+    ([24.8, 13.2], [1.2, 1.4], [0.56, 0.30, 0.125]),    // Idehan Murzuq
+    ([26.5, 26.0], [2.6, 1.4], [0.60, 0.41, 0.21]),    // Great Sand Sea
+    ([18.5, 12.5], [1.9, 2.6], [0.57, 0.35, 0.16]),    // Tenere, Erg of Bilma
+    ([38.9, 82.5], [1.7, 5.2], [0.42, 0.34, 0.22]),    // Taklamakan: pale, grey-yellow
+    ([40.0, 102.3], [0.9, 1.3], [0.48, 0.34, 0.19]),   // Badain Jaran
+    ([30.0, 59.2], [0.8, 0.6], [0.45, 0.30, 0.16]),    // Rig-e Yalan (Lut)
+    ([-25.5, 137.5], [1.6, 1.9], [0.38, 0.09, 0.04]),  // Simpson Desert: red
+    ([32.0, -114.2], [0.45, 0.75], [0.50, 0.36, 0.21]), // Gran Desierto de Altar
+    ([32.95, -115.1], [0.28, 0.28], [0.50, 0.36, 0.21]), // Algodones Dunes
+    ([32.82, -106.28], [0.2, 0.15], [0.72, 0.72, 0.69]), // White Sands: gypsum
+    ([37.75, -105.55], [0.07, 0.08], [0.40, 0.31, 0.21]), // Great Sand Dunes
+    ([36.6, -117.1], [0.04, 0.05], [0.50, 0.40, 0.26]), // Mesquite Flat (Death Valley)
+    ([-2.55, -43.0], [0.25, 0.45], [0.70, 0.68, 0.60]), // Lencois Maranhenses
+];
+
+/// The sand sea a place lies in: its sand's colour, and how far in (0 outside .. 1).
+pub fn sand_sea(lat: f64, lon: f64) -> [f32; 4] {
+    let mut best = [0.0f32; 4];
+    for (c, r, col) in SAND_SEAS {
+        let d = (((lat - c[0]) / r[0]).powi(2) + ((lon - c[1]) / r[1]).powi(2)).sqrt() as f32;
+        let k = ((1.0 - d) / 0.15).clamp(0.0, 1.0);
+        let k = k * k * (3.0 - 2.0 * k);
+        if k > best[3] {
+            best = [col[0], col[1], col[2], k];
+        }
+    }
+    best
 }
 
 /// All elevation sources.
@@ -572,6 +620,13 @@ impl Terrain {
                     return fine;
                 }
                 let fine = fine + relief(lat, lon, slope, spacing);
+                // (a sand sea's dunes have their crests back: `crest`)
+                let fine = if spacing < 90.0 {
+                    let sea = sand_sea(lat, lon)[3];
+                    if sea > 0.0 { fine + sea * (1.0 - ((spacing as f32 - 60.0) / 30.0).clamp(0.0, 1.0)) * self.crest(lat, lon, fine) } else { fine }
+                } else {
+                    fine
+                };
                 // (the cover of the ~120 m around, squared: the radar's 30 m cells only rise to the
                 // canopy over closed forest; a clump in a meadow, or a forest's edge, barely shows
                 // in them, and taking its full height off dug a pit under it)
@@ -583,6 +638,40 @@ impl Terrain {
             }
             _ => coarse,
         }
+    }
+
+    /// How much higher a dune's crest stands than the 30 m heights have it (m). A dune's crest
+    /// is an edge: the windward slope runs up to it and the slip face falls from it at the sand's
+    /// angle of rest. Heights 30 m apart with a curve through them round that edge off over
+    /// 60 m. Either side of the crest the slopes are still there in the data: each is carried on
+    /// in a straight line from 55 m off, north and south and east and west, and where both lines
+    /// from opposite sides pass over the rounded top, the lower of the two is the dune's own
+    /// surface. Only where one of them is steep: on the flats between dunes it leaves the
+    /// heights' own noise alone.
+    fn crest(&self, lat: f64, lon: f64, h0: f32) -> f32 {
+        const R: f64 = 55.0;
+        const D: f64 = 20.0;
+        let m = 1.0 / 111_320.0;
+        let c = lat.to_radians().cos().max(0.05);
+        let at = |dn: f64, de: f64| self.glo.height(lat + dn * m, lon + de * m / c);
+        let mut lift = 0.0f32;
+        for (n, e) in [(1.0, 0.0), (0.0, 1.0)] {
+            let side = |s: f64| -> Option<(f32, f32)> {
+                let a = at(s * R * n, s * R * e)?;
+                let b = at(s * (R + D) * n, s * (R + D) * e)?;
+                Some((a + (a - b) * (R / D) as f32, (a - b).abs() / D as f32))
+            };
+            if let (Some((p, gp)), Some((q, gq))) = (side(1.0), side(-1.0)) {
+                let steep = ((gp.max(gq) - 0.2) / 0.25).clamp(0.0, 1.0);
+                // (the edge rounded over a few metres: the ground's mesh has a vertex every
+                // 5 m, and an edge finer than that it draws as a saw)
+                let k = 5.0f32;
+                let t = (0.5 + 0.5 * (q - p) / k).clamp(0.0, 1.0);
+                let low = q + (p - q) * t - k * t * (1.0 - t);
+                lift = lift.max((low - h0) * steep * steep * (3.0 - 2.0 * steep));
+            }
+        }
+        lift.clamp(0.0, 14.0)
     }
 
     /// Elevation for points `spacing` metres apart: the 30 m data only where the points are close
