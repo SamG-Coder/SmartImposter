@@ -458,7 +458,7 @@ pub fn cover_warp(lat: f64, lon: f64) -> (f64, f64) {
 /// the colour of their sand (linear albedo: a Munsell 2.5YR 5/8 red sand is 0.50, 0.165, 0.058;
 /// figures that look right as screen colours are far too grey as these). The land cover has an erg as "bare", the same as a
 /// gravel plain or a rock plateau; where the dunes are is not in the data, so it is listed.
-const SAND_SEAS: [([f64; 2], [f64; 2], [f32; 3]); 22] = [
+const SAND_SEAS: [([f64; 2], [f64; 2], [f32; 3]); 24] = [
     ([-24.9, 15.3], [2.4, 1.0], [0.50, 0.165, 0.058]),   // Namib Sand Sea: iron-red
     ([20.0, 50.5], [4.6, 6.2], [0.52, 0.235, 0.088]),    // Rub' al Khali
     ([28.3, 41.0], [1.4, 2.6], [0.50, 0.20, 0.078]),    // An Nafud
@@ -481,6 +481,8 @@ const SAND_SEAS: [([f64; 2], [f64; 2], [f32; 3]); 22] = [
     ([37.75, -105.55], [0.07, 0.08], [0.40, 0.31, 0.21]), // Great Sand Dunes
     ([36.6, -117.1], [0.04, 0.05], [0.50, 0.40, 0.26]), // Mesquite Flat (Death Valley)
     ([-2.55, -43.0], [0.25, 0.45], [0.70, 0.68, 0.60]), // Lencois Maranhenses
+    ([-14.3, -75.72], [0.55, 0.22], [0.55, 0.41, 0.25]), // Ica (Huacachina)
+    ([40.0, 93.2], [0.55, 1.7], [0.50, 0.40, 0.27]),    // Kumtag (Dunhuang, Crescent Lake)
 ];
 
 /// The sand sea a place lies in: its sand's colour, and how far in (0 outside .. 1).
@@ -672,6 +674,15 @@ impl Terrain {
             }
         }
         lift.clamp(0.0, 14.0)
+    }
+
+    /// Mapped water in a desert: is it a body of water (an oasis's lake, a reservoir), and not
+    /// the specks that dune shadow and dark rock leave in the map? The 60 m round it, or
+    /// round a place 45 m to any side (so that a lake keeps its shore), is all but all water.
+    pub fn water_body(&self, lat: f64, lon: f64) -> bool {
+        let m = 45.0 / 111_320.0;
+        let c = lat.to_radians().cos().max(0.05);
+        [(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)].iter().any(|(n, e)| self.cover.share(lat + n * m, lon + e * m / c, 60.0, 3, super::landcover::WATER) > 0.8)
     }
 
     /// Is this a dune's crest (sand.rs)? How much `crest` lifts it (m), and the way its slip

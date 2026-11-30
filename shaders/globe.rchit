@@ -240,13 +240,20 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
         // (a desert's "grassland" and "shrubland" are sand with a tuft every few metres: the
         // plants that stand on it show it; painted as a sward it was olive stains on the sand)
         // (and its "cropland", away from a river, is the map's mistake for dark sand)
+        // (and a desert town, until it has its buildings, is the desert's own ground: drawn
+        // as worn grass and garden soil it was yellow blots on the sand)
         if (biome == 13) {
-            bare += 0.7 * (grass + shrub) + 0.65 * crop;
-            grass *= 0.3; shrub *= 0.3; crop *= 0.35;
+            bare += 0.7 * (grass + shrub) + 0.65 * crop + 0.8 * built;
+            grass *= 0.3; shrub *= 0.3; crop *= 0.35; built *= 0.2;
         }
         if (erg > 0.0) {
-            bare += erg * (grass + shrub + crop + wet + moss);
-            grass *= 1.0 - erg; shrub *= 1.0 - erg; crop *= 1.0 - erg; wet *= 1.0 - erg; moss *= 1.0 - erg;
+            // (but not an oasis: where plants cover half the ground and more, or it is wet, they
+            // are there, round a lake or over a spring)
+            // (its edge ragged by the noise that rags every edge: a straight threshold on the
+            // cover, which changes evenly across a triangle, cut it out in polygons)
+            float e2 = erg * (1.0 - smoothstep(0.2, 0.75, tree + shrub + grass + crop + moss + 2.0 * wet + (nT - 0.5) * 0.7 + fine));
+            bare += e2 * (grass + shrub + crop + wet + moss);
+            grass *= 1.0 - e2; shrub *= 1.0 - e2; crop *= 1.0 - e2; wet *= 1.0 - e2; moss *= 1.0 - e2;
         }
     }
     // cliffs: rock wherever it is too steep for soil, whatever the land cover says
@@ -351,6 +358,9 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     w[14] = bareFlat * (desert * (0.45 - 0.3 * nB) + hot * 0.4 + med * 0.8);
     w[15] += bareFlat * hot * 0.5;
     if (erg > 0.0) { w[13] += w[14] * erg; w[14] *= 1.0 - erg; }
+    // (under a desert's trees the ground is still sand, with a little litter: not a forest's
+    // dark floor)
+    if (desert > 0.5) { w[13] += 0.75 * w[0]; w[0] *= 0.25; }
     // (tundra: sedge, moss and dwarf shrubs over most of the ground, lichen and stones in patches)
     w[16] = bareFlat * arctic * 0.55 + moss * 0.08;
     w[17] = bareFlat * arctic * 0.35 + moss * 0.18;                               // lichen
@@ -417,7 +427,9 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
         else if (v > W[1]) { W[2] = W[1]; L[2] = L[1]; W[1] = v; L[1] = l; }
         else if (v > W[2]) { W[2] = v; L[2] = l; }
     }
-    if (W[0] <= 0.0) { W[0] = 1.0; L[0] = 2; } // nothing left: grass, never black
+    // nothing left: grass, never black (in a desert sand: what the map has as water and is
+    // not, tiles.rs water_field, was green squares in the dunes)
+    if (W[0] <= 0.0) { W[0] = 1.0; L[0] = desert > 0.5 ? 13 : 2; }
     float sum = max(W[0], 0.0) + max(W[1], 0.0) + max(W[2], 0.0);
     vec3 alb = vec3(0.0);
     vec2 nxy = vec2(0.0);
