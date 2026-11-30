@@ -260,12 +260,6 @@ impl LandCover {
         v
     }
 
-    /// Is it water (permanent water bodies) at lat / lon, read at a resolution for samples
-    /// `spacing` metres apart? None where there is no land cover data.
-    pub fn water_at(&self, lat: f64, lon: f64, spacing: f64) -> Option<bool> {
-        self.water_frac(lat, lon, spacing).map(|f| f > 0.5)
-    }
-
     /// Water coverage (0..1) at lat / lon, bilinear between the pixel centres of the level for
     /// samples `spacing` metres apart: its 0.5 contour is a smooth line, not the pixel staircase.
     /// None where there is no land cover data.
