@@ -64,21 +64,27 @@ void microShade(uint kind, bool soil, vec3 po, vec2 uv, vec3 dpdu, vec3 dpdv, ui
             float gr = mhash(po / 0.00085 + 7.0);
             k *= gr < 0.07 ? vec3(0.3) : gr > 0.9 ? vec3(1.35, 1.3, 1.25) : vec3(mix(0.85, 1.12, gr));
         }
+        // (a dune's sand: sorted by the wind to grains of one kind and one colour, a dark heavy
+        // one and a clear one among them here and there)
+        if (kind == 3u) {
+            float gr = mhash(po / 0.0008 + 7.0);
+            k = vec3(mix(0.93, 1.06, fine)) * (gr < 0.03 ? vec3(0.32) : gr > 0.94 ? vec3(1.22, 1.2, 1.16) : vec3(mix(0.93, 1.06, gr)));
+        }
         // (under grass the land's colour is the grass's: the soil itself is browner than that)
         if (kind == 1u) k *= vec3(1.1, 0.84, 0.58);
         if (!soil) k *= mix(0.6, 1.15, r1);
-        albedo = (kind == 0u ? vec3(0.045, 0.032, 0.022) : kind == 1u ? vec3(0.07, 0.052, 0.034) : vec3(0.36, 0.29, 0.20)) * k;
+        albedo = (kind == 0u ? vec3(0.045, 0.032, 0.022) : kind == 1u ? vec3(0.07, 0.052, 0.034) : kind == 3u ? vec3(0.5, 0.2, 0.07) : vec3(0.36, 0.29, 0.20)) * k;
         flags = FLAG_MICRO;
         mat = MAT_TERRAIN;
-        rough = kind == 2u ? 0.9 : 0.55;
-        rf = kind == 2u ? 2400.0 : 3500.0;
+        rough = kind >= 2u ? 0.9 : 0.55;
+        rf = kind >= 2u ? 2400.0 : 3500.0;
     } else if (what == 1u) {
         // A grain or a pebble: quartz, feldspar, grey and dark rock, a tan one.
         // (on bare ground they are the sand's own rock: tan, red-brown, cream, a dark one)
-        vec3 c = kind == 2u ? (r1 < 0.35 ? vec3(0.46, 0.36, 0.24) : r1 < 0.55 ? vec3(0.36, 0.22, 0.14) : r1 < 0.75 ? vec3(0.56, 0.48, 0.36) : r1 < 0.87 ? vec3(0.12, 0.10, 0.09) : vec3(0.34, 0.31, 0.27))
+        vec3 c = kind >= 2u ? (r1 < 0.35 ? vec3(0.46, 0.36, 0.24) : r1 < 0.55 ? vec3(0.36, 0.22, 0.14) : r1 < 0.75 ? vec3(0.56, 0.48, 0.36) : r1 < 0.87 ? vec3(0.12, 0.10, 0.09) : vec3(0.34, 0.31, 0.27))
                            : (r1 < 0.3 ? vec3(0.50, 0.47, 0.41) : r1 < 0.5 ? vec3(0.44, 0.33, 0.26) : r1 < 0.75 ? vec3(0.31, 0.29, 0.26) : r1 < 0.88 ? vec3(0.10, 0.09, 0.09) : vec3(0.40, 0.32, 0.22));
         float speck = mnoise(po * 1500.0 + r2 * 50.0), band = mnoise(vec3(po.y * 900.0, r2 * 30.0, 0.0) + po * 200.0);
-        albedo = c * mix(0.7, 1.2, speck) * mix(0.82, 1.1, band) * mix(0.8, 1.1, shade) * (kind == 2u ? 1.0 : 0.6);
+        albedo = c * mix(0.7, 1.2, speck) * mix(0.82, 1.1, band) * mix(0.8, 1.1, shade) * (kind >= 2u ? 1.0 : 0.6);
         mat = MAT_TERRAIN;
         rough = 0.25;
         rf = 2500.0;

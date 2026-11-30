@@ -1453,9 +1453,18 @@ impl App {
         let mut planet = [0.0f32; 4];
         let mut earth = [[0.0f32; 4]; 3];
         let (mut sun_w, mut moon, mut sun_true) = (4.6f32, [0.0f32; 4], [0.0f32, 0.0, 0.0, 1.0]);
+        let mut plume = ([[0.0f32; 4]; globe::sand::PLUMES], [[0.0f32; 4]; globe::sand::PLUMES]);
         if let Some(geo) = s.geo.as_mut() {
             // globe: previous camera and the sun in this frame's coordinates, planet centre
             let rot = geo.frame;
+            // sand blown off the dunes' crests (globe/sand.rs), in the camera's frame
+            if let Some(scene) = s.r.globe.as_ref() {
+                for (k, p) in globe::sand::plumes(&scene.terrain, geo.ecef, s.clock as f64).iter().enumerate() {
+                    let (q, w) = ((rot * (p.p - geo.ecef)).as_vec3(), (rot * p.lee).as_vec3());
+                    plume.0[k] = [q.x, q.y, q.z, p.strength];
+                    plume.1[k] = [w.x, w.y, w.z, p.length];
+                }
+            }
             let rt = rot.transpose();
             for (k, row) in earth.iter_mut().enumerate() {
                 let r = rt.row(k);
@@ -1494,6 +1503,14 @@ impl App {
             // orbit does (about a stop and a half from ~200 km)
             let alt = geo.ecef.length() - globe::tiles::R_EARTH;
             let target = target * (1.0 - 0.62 * smoothstep(8_000.0, 200_000.0, alt)) as f32;
+            // (and in a sand sea: sunlit sand is three times as bright as green land, and the
+            // eye and the camera stop down for it, the more the higher the sun; exposed as for
+            // a meadow the dunes were white at noon and their colour bleached at any hour)
+            let sand = {
+                let (lat, lon) = globe::tiles::lat_lon(geo.ecef);
+                globe::dem::sand_sea(lat, lon)[3]
+            };
+            let target = target * (1.0 - sand * (0.3 + 0.45 * smoothstep(0.1, 0.75, sun_e.dot(up_e)) as f32));
             geo.adapt = if geo.adapt == 0.0 || geo.rate == 0.0 { target } else { (geo.adapt.ln() + (target.ln() - geo.adapt.ln()) * (1.0 - (-3.0 * dt).exp())).exp() };
             // applied in main.rgen before the 16-bit targets (night radiance would flush to zero)
             sun_true = [ss.x, ss.y, ss.z, geo.adapt];
@@ -1557,6 +1574,22 @@ impl App {
                     _ => 0.0,
                 };
                 [0.0005 * cine_view.map(|v| v.lens).unwrap_or(self.args.lens[0]), focus, globe::micro::REACH, clear]
+            },
+            sand_b: match s.geo.as_ref() {
+                Some(geo) => {
+                    let q = globe::micro::in_square(geo.ecef);
+                    [q[0], q[1], 0.0, 0.0]
+                }
+                None => [0.0; 4],
+            },
+            plume: plume.0,
+            plume_b: plume.1,
+            sand: match s.geo.as_ref() {
+                Some(geo) => {
+                    let (lat, lon) = globe::tiles::lat_lon(geo.ecef);
+                    globe::dem::sand_sea(lat, lon)
+                }
+                None => [0.0; 4],
             },
             optic: match cine_view {
                 Some(v) => [v.optic.compound as u32 as f32, v.optic.bird, v.optic.field.to_radians(), v.optic.ratio],

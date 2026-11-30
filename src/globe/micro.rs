@@ -36,8 +36,20 @@ pub const TILE: f32 = 0.16;
 /// Cells a side of the soil close to the camera (0.25 mm) and further out (1 mm).
 pub const FINE: usize = 640;
 pub const COARSE: usize = 160;
-/// What a square can be: forest floor, grassland, bare ground.
-pub const KINDS: usize = 3;
+/// What a square can be: forest floor, grassland, bare ground, a dune's sand.
+pub const KINDS: usize = 4;
+/// A dune's sand has its relief (the wind's ripples, grain by grain) out to here (m): they are
+/// a hand apart and a finger high, and seen from standing height for some metres.
+pub const SAND_SOIL_REACH: f32 = 4.5;
+/// And its grains one by one out to here (the other grounds' FINE_REACH is 0.3 m: there the
+/// change from the fine soil to the coarse is hidden under what lies on it; on bare sand it
+/// showed as an edge a hand from the eye, so it is put where a grain is a pixel).
+pub const SAND_FINE_REACH: f32 = 0.75;
+/// A wind ripple's height, trough to crest (m), and how much of its length is the long windward
+/// side. One ripple to the square along its diagonal (11.3 cm): globe.rchit draws the same
+/// ripples, in step, beyond the squares.
+pub const RIPPLE: f32 = 0.006;
+pub const RIPPLE_STOSS: f32 = 0.72;
 /// Meshes per kind: the soil fine and coarse, the loose crumbs, LAYINGS of what lies on it
 /// (each rests on the soil's relief, so they are not turned: there are several instead), and
 /// each laying's dew (drops of water on its blades, leaves and pebbles).
@@ -165,6 +177,29 @@ fn domes(u: f32, v: f32, n: i32, seed: u32, size: f32, round: f32) -> f32 {
     (1.0 - (d / rad) * (d / rad)).max(0.0).sqrt() * rad * round
 }
 
+/// A dune's sand, laying `variant` of it (u, v across the square, 0..1). The ripples meet the
+/// square's edges at the same places whichever laying lies in it and beside it; inside, each
+/// laying's ripples bend and swell their own way (the first's run straight). So the lines the
+/// wind draws wander from square to square instead of running on as if ruled.
+fn sand(variant: u32, u: f32, v: f32) -> f32 {
+    let mm = 0.001;
+    let inside = ((PI * u).sin() * (PI * v).sin()).powi(2);
+    let (bend, swell) = if variant == 0 {
+        (0.0, 1.0)
+    } else {
+        (0.5 * inside * (vnoise(u, v, 3, 60 + variant) - 0.5), 1.0 + 0.9 * inside * (vnoise(u, v, 2, 70 + variant) - 0.5))
+    };
+    let p = (u + v + 0.035 * (TAU * (u - v)).sin() + bend).rem_euclid(1.0);
+    let s = RIPPLE_STOSS;
+    let prof = if p < s { 0.5 - 0.5 * (PI * p / s).cos() } else { 0.5 + 0.5 * (PI * (p - s) / (1.0 - s)).cos() };
+    // (packed close and low: grains that stand high over deep gaps shade each other, and the
+    // sand near the eye, where they are drawn one by one, was darker than the sand beyond)
+    let g1 = domes(u, v, 200, 52, 0.86, 0.36) * (TILE / mm / 200.0);
+    let (d, r, _) = cells(u, v, 110, 53);
+    let g2 = if r > 0.985 - 0.05 * prof { (1.0 - (d / 0.4) * (d / 0.4)).max(0.0).sqrt() * 0.4 } else { 0.0 };
+    RIPPLE * swell * (prof - 0.5) + (g1 * 0.7 + g2) * mm
+}
+
 /// The soil's surface over the square's zero (m), repeating over the square: `x`, `z` in metres.
 pub fn relief(kind: usize, x: f32, z: f32) -> f32 {
     let (u, v) = ((x / TILE).rem_euclid(1.0), (z / TILE).rem_euclid(1.0));
@@ -189,6 +224,11 @@ pub fn relief(kind: usize, x: f32, z: f32) -> f32 {
             let c2 = domes(u, v, 170, 35, 0.72, 0.5) * (TILE / mm / 170.0);
             (lie + cast + c1 * 0.8 + c2 * 0.7) * mm
         }
+        // A dune's sand: the wind's ripples, one to the square along its diagonal (so they
+        // run on from square to square without end), the windward side long and the lee short
+        // and steep; the grains themselves, packed, sorted by the wind to one size, a coarser
+        // one lying on the crests.
+        3 => sand(0, u, v),
         // Bare ground: sand, its grains packed (0.6 - 1 mm) with a coarser grain among them
         // here and there, in gentle ripples.
         _ => {
@@ -247,12 +287,17 @@ impl Build {
 
 /// The soil of a kind as a grid of n x n cells over the square (a grid mesh: rt.glsl meshTri).
 fn soil(kind: usize, n: usize) -> MeshData {
+    soil_laid(kind, n, 0)
+}
+
+/// `soil`, of a dune's sand laying `variant` (micro.rs sand).
+fn soil_laid(kind: usize, n: usize, variant: u32) -> MeshData {
     let v = n + 1;
     let step = TILE / n as f32;
     let mut h = vec![0f32; n * n];
     for j in 0..n {
         for i in 0..n {
-            h[j * n + i] = relief(kind, i as f32 * step, j as f32 * step);
+            h[j * n + i] = if kind == 3 { sand(variant, i as f32 / n as f32, j as f32 / n as f32) } else { relief(kind, i as f32 * step, j as f32 * step) };
         }
     }
     let at = |i: usize, j: usize| h[(j % n) * n + i % n];
@@ -731,6 +776,8 @@ fn crumbs(kind: usize) -> MeshData {
     let (count, lo, hi, what) = match kind {
         0 => (2600, 0.0004, 0.0021, CRUMB),
         1 => (1700, 0.0003, 0.0016, CRUMB),
+        // (dune sand: loose grains of the sand's own colour, a few of them)
+        3 => (350, 0.0002, 0.00045, CRUMB),
         _ => (3400, 0.0003, 0.0011, STONE),
     };
     for _ in 0..count {
@@ -740,7 +787,7 @@ fn crumbs(kind: usize) -> MeshData {
         let squash = Vec3::new(rng.r(0.75, 1.2), rng.r(0.55, 0.95), rng.r(0.75, 1.2));
         let y = relief(kind, x, z) + r * squash.y * 0.55;
         let mat = byte(GROUND, what, rng.f());
-        lump(&mut b, &ball, &mut rng, Vec3::new(x, y, z), r, squash, if kind == 2 { 0.22 } else { 0.42 }, mat);
+        lump(&mut b, &ball, &mut rng, Vec3::new(x, y, z), r, squash, if kind >= 2 { 0.22 } else { 0.42 }, mat);
     }
     b.finish()
 }
@@ -748,11 +795,17 @@ fn crumbs(kind: usize) -> MeshData {
 /// How high the litter of every kind's layings lies (KINDS x LAYINGS): the camera's footing.
 static PILES: std::sync::OnceLock<Vec<Pile>> = std::sync::OnceLock::new();
 fn piles() -> &'static Vec<Pile> {
-    PILES.get_or_init(|| (0..KINDS * LAYINGS).map(|k| clutter(k / LAYINGS, (k % LAYINGS) as u32).1).collect())
+    // (nothing lies on a dune's sand: its layings are the sand's own)
+    PILES.get_or_init(|| (0..KINDS * LAYINGS).map(|k| if k / LAYINGS == 3 { Pile::new(3) } else { clutter(k / LAYINGS, (k % LAYINGS) as u32).1 }).collect())
 }
 
 /// What lies and grows on a kind's soil: laying `variant` of it; how high it lies; its dew.
 fn clutter(kind: usize, variant: u32) -> (MeshData, Pile, MeshData) {
+    // A dune's sand: its layings are the sand itself (micro.rs sand), coarse and, where the
+    // others have their dew, fine.
+    if kind == 3 {
+        return (soil_laid(kind, COARSE, variant), Pile::new(kind), soil_laid(kind, FINE, variant));
+    }
     let mut b = Build::new(&format!("micro clutter {kind} {variant}"));
     let mut rng = Rng(0x5EED_0000 + kind as u64 * 16 + variant as u64);
     let mut pile = Pile::new(kind);
@@ -832,6 +885,16 @@ fn clutter(kind: usize, variant: u32) -> (MeshData, Pile, MeshData) {
             if variant % 2 == 1 {
                 let (c, r) = ([rng.r(0.03, 0.13), rng.r(0.03, 0.13)], rng.r(0.012, 0.02));
                 moss(&mut b, &mut rng, kind, c, r);
+            }
+        }
+        // A dune's sand: nothing lies on it but a coarse grain or two the wind left behind.
+        3 => {
+            for _ in 0..[2, 1, 4, 1][variant as usize % 4] {
+                let (x, z) = (rng.r(0.0, TILE), rng.r(0.0, TILE));
+                let r = rng.r(0.0006, 0.0014);
+                let mat = byte(GROUND, STONE, rng.f());
+                let squash = Vec3::new(1.0, rng.r(0.6, 0.9), rng.r(0.8, 1.1));
+                lump(&mut b, &ball1, &mut rng, Vec3::new(x, relief(kind, x, z) + r * 0.3, z), r, squash, 0.25, mat);
             }
         }
         _ => {
@@ -1052,7 +1115,7 @@ impl Micro {
     /// The land cover of a block of 3 x 3 squares (half a metre): the shares of forest floor,
     /// grassland and bare ground, and how near water it is (0 none .. 1 at the water). None:
     /// water, snow, a town.
-    /// (and a fifth: 1 in a desert)
+    /// (and a fifth: 1 in a desert, 2 in a sand sea)
     fn block(&mut self, terrain: &Terrain, f: &Frame, bi: i32, bj: i32) -> Option<[f32; 5]> {
         if let Some(k) = self.blocks.get(&(bi, bj)) {
             return *k;
@@ -1076,7 +1139,7 @@ impl Micro {
             if sum < 0.2 {
                 return None;
             }
-            Some([w[0] / sum, w[1] / sum, w[2] / sum, ((c[lc::WATER] - 0.01) / 0.3).clamp(0.0, 1.0), (terrain.biome(lat, lon) == 13) as u32 as f32])
+            Some([w[0] / sum, w[1] / sum, w[2] / sum, ((c[lc::WATER] - 0.01) / 0.3).clamp(0.0, 1.0), if terrain.biome(lat, lon) != 13 { 0.0 } else if super::dem::sand_sea(lat, lon)[3] > 0.5 { 2.0 } else { 1.0 }])
         })();
         self.blocks.insert((bi, bj), kind);
         kind
@@ -1099,11 +1162,13 @@ impl Micro {
             // metre to a few metres with ragged edges (a smooth field over the squares, and each
             // square's own chance), not in squares.
             let r = ((field(i, j, 24.0, 0xB10C) * 0.65 + field(i, j, 7.0, 0xB10D) * 0.35 - 0.5) * 1.7 + 0.5 + (unit(pcg(hash ^ 0x0099_1234)) - 0.5) * 0.3).clamp(0.0, 0.999);
-            let kind: u8 = if r < w[0] { 0 } else if r < w[0] + w[1] { 1 } else { 2 };
+            // (a sand sea is dune sand, all of it)
+            let kind: u8 = if w[4] > 1.5 { 3 } else if r < w[0] { 0 } else if r < w[0] + w[1] { 1 } else { 2 };
             let up = f.dir((i as f64 + 0.5) * t, (j as f64 + 0.5) * t);
             let (p, n) = self.plane(terrain, up);
             // (no micro ground on a cliff)
-            if n.dot(up) < 0.6 {
+            // (nor ripples on a dune's slip face: sand that slides is smooth)
+            if n.dot(up) < if kind == 3 { 0.875 } else { 0.6 } {
                 return None;
             }
             // the square's sides: level directions, sheared onto the ground's slope
@@ -1118,7 +1183,8 @@ impl Micro {
             let rank = ((field(i, j, 9.0, 0x1A7) * 0.5 + field(i, j, 31.0, 0x2B9) * 0.5 - 0.5) * 1.8 + 0.5 + (unit(pcg(hash)) - 0.5) * 0.45 - 0.6 * w[3]).clamp(0.0, 0.999);
             // (a desert's bare ground is sand: a pebble here and there, not a gravel bed)
             let rank = if kind == 2 && w[4] > 0.5 { rank * 0.3 } else { rank };
-            let lay = LUSH[((rank * LAYINGS as f32) as usize).min(LAYINGS - 1)];
+            // (a dune's sand: any of its layings, square by square)
+            let lay = if kind == 3 { ((hash >> 9) & 3) as u8 } else { LUSH[((rank * LAYINGS as f32) as usize).min(LAYINGS - 1)] };
             Some(Tile { origin: p - (x + z) * (0.5 * t) + up * LIFT as f64, x, up, z, kind, hash, lay })
         })();
         self.tiles.insert((i, j), tile);
@@ -1168,6 +1234,13 @@ impl Micro {
             }
         }
     }
+}
+
+/// Where the camera is on the squares' grid, within a square (m east, m north): globe.rchit
+/// draws the dune's ripples beyond the squares in step with them.
+pub fn in_square(cam: DVec3) -> [f32; 2] {
+    let (x, z) = Frame::at(cam).local(cam);
+    [x.rem_euclid(TILE as f64) as f32, z.rem_euclid(TILE as f64) as f32]
 }
 
 /// The ground under a point as the camera stands on it (distance from the Earth's centre): the
@@ -1229,7 +1302,8 @@ mod tests {
             assert_eq!(m.normals.len(), m.positions.len());
             assert_eq!(m.uvs.len(), v * 2);
             assert!(m.positions.iter().all(|p| p.is_finite()) && m.normals.iter().all(|p| p.is_finite()), "{}", m.name);
-            if i % PER_KIND < 2 {
+            // (the soil; and a dune's sand, whose layings are soil too)
+            if i % PER_KIND < 2 || (i / PER_KIND == 3 && i % PER_KIND != 2) {
                 assert_eq!(m.grid as usize * m.grid as usize, v);
             } else {
                 assert!(m.grid == 0 && m.materials.len() >= m.indices.len() / 3 && m.materials.len() % 4 == 0);

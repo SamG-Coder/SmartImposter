@@ -103,6 +103,14 @@ pub struct Globals {
     /// (rad), w how many times finer the retina is at the gaze than there
     pub optic: [f32; 4],
     pub optic2: [f32; 4],
+    /// The sand sea the camera is in (globe/dem.rs sand_sea): xyz its sand's colour, w 0..1
+    pub sand: [f32; 4],
+    /// xy: where the camera is within a square of the micro ground (globe/micro.rs in_square)
+    pub sand_b: [f32; 4],
+    /// Sand blown off the dunes' crests (globe/sand.rs): where each plume leaves the crest
+    /// (camera frame) and its strength 0..1 (0: no more); the way it blows and its length (m)
+    pub plume: [[f32; 4]; crate::globe::sand::PLUMES],
+    pub plume_b: [[f32; 4]; crate::globe::sand::PLUMES],
 }
 
 /// Points of the aircraft's wake kept for the shaders (globals.glsl).
@@ -1036,7 +1044,8 @@ impl Renderer {
                     flags: alpha | if Some(i) == lawn_mesh { MESH_LAWN_BLADE } else { 0 } | if i >= animal_first {
                         MESH_ANIMAL
                     } else if i >= micro_first {
-                        MESH_MICRO | if (i - micro_first) % crate::globe::micro::PER_KIND >= 3 + crate::globe::micro::LAYINGS { MESH_DROP } else { 0 }
+                        // (dew: drops of water. Not a dune's sand, whose meshes there are sand)
+                        MESH_MICRO | if (i - micro_first) % crate::globe::micro::PER_KIND >= 3 + crate::globe::micro::LAYINGS && (i - micro_first) / crate::globe::micro::PER_KIND != 3 { MESH_DROP } else { 0 }
                     } else {
                         0
                     } | grid << 8,
@@ -1282,8 +1291,8 @@ impl Renderer {
             ),
         };
         let ac_parts: Vec<crate::aircraft::Part> = aircraft.map(|a| a.parts).unwrap_or_default();
-        const _: () = assert!(std::mem::size_of::<Globals>() <= 2048);
-        let ubo = gpu.create_buffer(2048, vk::BufferUsageFlags::UNIFORM_BUFFER, MemoryLocation::CpuToGpu, "globals")?;
+        const _: () = assert!(std::mem::size_of::<Globals>() <= 4096);
+        let ubo = gpu.create_buffer(4096, vk::BufferUsageFlags::UNIFORM_BUFFER, MemoryLocation::CpuToGpu, "globals")?;
         let mat_sampler = unsafe {
             gpu.device.create_sampler(
                 &vk::SamplerCreateInfo::default()
@@ -3209,6 +3218,25 @@ impl Renderer {
                                 insts.push(accel::make_instance(at, mesh as u32 | (t.hash & 0x1FFF) << 11, 1, 0, opaque, blas[mesh].addr));
                                 inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0 });
                             };
+                            if t.kind == 3 {
+                                // A dune's sand: one of its layings (micro.rs sand), fine near
+                                // the camera; nothing lies on it but its own loose grains.
+                                let fine = d < micro::SAND_FINE_REACH && alt < 1.0;
+                                if fine && d < micro::FINE_REACH {
+                                    put(k + 2, &at);
+                                }
+                                if d + (alt as f32) < 0.55 * micro::SAND_SOIL_REACH {
+                                    put(k + 3 + t.lay as usize + if fine { micro::LAYINGS } else { 0 }, &at);
+                                } else if d < micro::SAND_SOIL_REACH {
+                                    // (towards its edge it goes pixel by pixel: tri.rahit)
+                                    let mesh = k + 3 + t.lay as usize;
+                                    let thin = vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE | vk::GeometryInstanceFlagsKHR::FORCE_NO_OPAQUE;
+                                    insts.push(accel::make_instance(&at, mesh as u32 | (t.hash & 0x1FFF) << 11, 1, 2, thin, blas[mesh].addr));
+                                    inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0 });
+                                }
+                                laid += 1;
+                                return;
+                            }
                             if d < micro::SOIL_REACH {
                                 put(k + if fine { 0 } else { 1 }, &at);
                             }

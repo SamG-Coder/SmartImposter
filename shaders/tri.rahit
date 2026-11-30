@@ -62,10 +62,19 @@ void main() {
     if ((m.flags & 4u) != 0u) {
         // What lies on the ground at an ant's scale (globe/micro.rs), in the band where it
         // ends: whole leaves, twigs and tufts go, one by one, by how far from the camera.
+        vec3 rel = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT - g.camPos.xyz;
+        if ((m.flags >> 8) != 0u) {
+            // A dune's sand at the edge of its real relief (micro.rs SAND_SOIL_REACH, half of
+            // what g.micro.z has): it gives way to the ground under it, which draws the same
+            // ripples, pixel by pixel over a metre and more. No line where the relief ends.
+            float edge = smoothstep(0.62, 0.97, length(rel) / (0.5 * g.micro.z));
+            uint hp = pcg(gl_LaunchIDEXT.x + 7919u * gl_LaunchIDEXT.y + 104729u * g.iparams.z);
+            if (float(hp) * (1.0 / 4294967296.0) < edge) ignoreIntersectionEXT;
+            return;
+        }
         uvec3 tri = UVec3Ref(m.idx).v[gl_PrimitiveID];
         float rid = floor(Vec2Ref(m.uv).v[tri.x].x * 0.5);
         vec3 up = normalize(g.camPos.xyz - g.planet.xyz);
-        vec3 rel = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT - g.camPos.xyz;
         // (by how far from the camera, whichever way: it thins out round the camera on the
         // ground and under it as the camera climbs)
         float gone = smoothstep(0.6, 0.97, length(rel) / g.micro.z);

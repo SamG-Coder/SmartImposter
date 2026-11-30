@@ -73,9 +73,13 @@ pub fn eucalypt(biome: u8, lat: f64, lon: f64) -> bool {
 
 /// Which of BIOME_TREES' lists grows at a place: the biome's own, eucalypt country's, or
 /// (by `r`, a random number of the tree) the palms of a tropical shore and lowland.
-fn tree_list(biome: u8, lat: f64, lon: f64, alt: f32, r: f64) -> usize {
+fn tree_list(biome: u8, lat: f64, lon: f64, alt: f32, r: f64, oasis: bool) -> usize {
     if eucalypt(biome, lat, lon) {
         return LIST_EUCALYPT;
+    }
+    // (a desert's oasis: palms round the water, most of its trees)
+    if oasis && r < 0.85 {
+        return LIST_PALMS;
     }
     let tropical = matches!(biome, b::TROPICAL_MOIST | b::TROPICAL_DRY | b::SUBTROPICAL_FLOODED) && lat.abs() < 26.0;
     // (palms: most of the trees along a tropical shore, fewer and fewer up to ~80 m above it)
@@ -280,6 +284,12 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                 // deserts and dry scrub: dry grass only, and far fewer plants (mostly bare ground)
                 let arid = biome == b::DESERT;
                 let dryish = matches!(biome, b::SAVANNA | b::MEDITERRANEAN);
+                // (a sand sea is bare: a tuft of dune grass in a hollow, no shrubs, rocks or logs)
+                // (but for an oasis: under its trees and in its marsh the ground has its plants)
+                let erg = arid && !matches!(g, lc::TREE | lc::WETLAND) && super::dem::sand_sea(lat, lon)[3] > 0.5;
+                if erg && (layer != 2 || r_pick > 0.07) {
+                    continue;
+                }
                 let (p, list): (f64, &Vec<usize>) = match (layer, g) {
                     (2, lc::GRASS) | (2, lc::SHRUB) | (2, lc::BARE) if arid => (0.12, &sp.dry_grass),
                     (2, lc::GRASS) | (2, lc::SHRUB) if dryish => (if g == lc::GRASS { 0.8 } else { 0.4 }, &sp.dry_grass),
@@ -709,7 +719,8 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
             };
             let field = |sp: usize| (CONTRAST as f32 * (field_at(sp, sp as f64, fu, fv) - 0.5)).exp();
             let biome = tree_biome(terrain, lat, lon);
-            let list = tree_list(biome, lat, lon, alt, rng.f());
+            let oasis = biome == b::DESERT && lat.abs() < 37.0 && terrain.cover.share(lat, lon, 500.0, 3, super::landcover::WATER) > 0.004;
+            let list = tree_list(biome, lat, lon, alt, rng.f(), oasis);
             let Some(sp) = roles.pick(list, biome, alt, wet, cool, &field, rng.f() as f32) else { continue };
             // Where snow lies (snow.rs: the climate here, now) the tree is in its winter state: a
             // conifer loaded with snow (its species' fork), a broadleaf bare. Along the snowline

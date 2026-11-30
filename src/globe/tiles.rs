@@ -190,9 +190,10 @@ fn water_field(id: TileId, terrain: &Terrain) -> (f32, Vec<f32>, Vec<u8>) {
             // lake in the heights, and was drawn as blue pools in the sand)
             mapped[b * m + a] = match terrain.cover.water_at(lat, lon, cell_m) {
                 // (in a desert the map's small waters are dune shadow and dark rock: only water
-                // that the heights have level too, a lake or a great river, is water there. And
+                // that the heights have level too, or that is a body of some size (an oasis's
+                // lake: dem.rs water_body), is water there. And
                 // a tarn among permanent snow is under it.)
-                Some(true) if !coarse && terrain.etopo.height(lat, lon) > 1.0 && ((terrain.biome(lat, lon) == 13 && !terrain.glo.flat(lat, lon)) || terrain.cover.share(lat, lon, 80.0, 2, 6) > 0.2) => false,
+                Some(true) if !coarse && terrain.etopo.height(lat, lon) > 1.0 && ((terrain.biome(lat, lon) == 13 && !terrain.glo.flat(lat, lon) && !terrain.water_body(lat, lon)) || terrain.cover.share(lat, lon, 80.0, 2, 6) > 0.2) => false,
                 Some(w) => w || (!coarse && terrain.glo.flatness(lat, lon) > 0.5 && terrain.cover.share(lat, lon, 900.0, 3, super::landcover::WATER) > 0.03),
                 None => terrain.etopo.height(lat, lon) < 0.0,
             };
