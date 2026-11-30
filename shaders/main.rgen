@@ -881,6 +881,9 @@ void main() {
             // (a lagoon: as clear as the open sea, and a little green with what lives on the reef:
             // over white sand that is turquoise, not the deep sea's blue)
             SIGMA = mix(SIGMA, vec3(0.38, 0.042, 0.048), clearW * (1.0 - open));
+            // (an oasis's lake in the dunes: still, warm and green with algae, and murky)
+            float oasisW = (globe() && !sea) ? g.sand.w : 0.0;
+            SIGMA = mix(SIGMA, vec3(0.75, 0.30, 0.62), oasisW);
             vec3 Tv = exp(-SIGMA * under);
             vec3 Ts = exp(-SIGMA * sunPath);
             // light scattered back out of deep water (globe: dark blue-green lakes, deep blue sea;
@@ -889,6 +892,7 @@ void main() {
             // (the sunlight in the water is shaded with the bed: trees and banks cast their
             // shadows into it, not only onto the glitter)
             // (the water column under a shadow is lit from the sides: soft, and only partly dark)
+            body = mix(body, vec3(0.010, 0.030, 0.014), oasisW);
             vec3 inscat = body * (E * max(L.y, 0.0) * 0.5 * (0.35 + 0.65 * mix(shBed, sh, 0.5)) + skyUp * 2.0);
             vec3 refr = col * Ts * Tv + inscat * (1.0 - Tv);
             // flowing ripples: two octaves drifting at different speeds and directions, fixed to

@@ -8,6 +8,7 @@ pub mod forest;
 pub mod landcover;
 pub mod micro;
 pub mod ocean;
+pub mod pond;
 pub mod roads;
 pub mod sand;
 pub mod scene;

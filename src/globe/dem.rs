@@ -505,6 +505,8 @@ pub struct Terrain {
     pub glo: Glo30,
     pub cover: LandCover,
     pub biomes: Option<super::biomes::Biomes>,
+    /// Small desert lakes found so far (pond.rs).
+    pub ponds: super::pond::Ponds,
 }
 
 impl Terrain {
@@ -514,6 +516,7 @@ impl Terrain {
             glo: Glo30::load(&root.join("glo30"))?,
             cover: LandCover::load(&root.join("worldcover"))?,
             biomes: super::biomes::Biomes::load(&root.join("ecoregions"))?,
+            ponds: Default::default(),
         })
     }
 
@@ -615,6 +618,20 @@ impl Terrain {
     /// `height` for samples `spacing` metres apart (the canopy is taken off over a piece of
     /// ground that fits the spacing).
     fn height_for(&self, lat: f64, lon: f64, spacing: f64) -> f32 {
+        let h = self.height_land(lat, lon, spacing);
+        // (a small desert lake lies level, and the ground round it eases down to its shore:
+        // pond.rs)
+        if spacing <= 45.0 && h > 0.0 {
+            if let Some((level, d)) = self.pond(lat, lon) {
+                let s = ((d - 4.6) / 46.0).clamp(0.0, 1.0);
+                return level + (h - level) * s * s * (3.0 - 2.0 * s);
+            }
+        }
+        h
+    }
+
+    /// `height_for` as the data have it, before a lake is laid level in it.
+    fn height_land(&self, lat: f64, lon: f64, spacing: f64) -> f32 {
         let coarse = self.etopo.height(lat, lon);
         match self.glo.height_slope(lat, lon) {
             Some((fine, slope)) if !(fine == 0.0 && coarse < 0.0) => {

@@ -286,11 +286,20 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                 let dryish = matches!(biome, b::SAVANNA | b::MEDITERRANEAN);
                 // (a sand sea is bare: a tuft of dune grass in a hollow, no shrubs, rocks or logs)
                 // (but for an oasis: under its trees and in its marsh the ground has its plants)
-                let erg = arid && !matches!(g, lc::TREE | lc::WETLAND) && super::dem::sand_sea(lat, lon)[3] > 0.5;
+                // (round an oasis's lake, pond.rs: reeds at the water's edge, grass and low palms
+                // back from it under the trees; nothing out in the water)
+                let shore = if arid { terrain.pond(lat, lon).map(|p| p.1) } else { None };
+                if shore.is_some_and(|d| d < 12.0) && terrain.pond_shape(lat, lon) > if layer == 2 { 0.62 } else { 0.4 } {
+                    continue;
+                }
+                let erg = arid && !matches!(g, lc::TREE | lc::WETLAND) && super::dem::sand_sea(lat, lon)[3] > 0.5 && !shore.is_some_and(|d| d < 38.0);
                 if erg && (layer != 2 || r_pick > 0.07) {
                     continue;
                 }
                 let (p, list): (f64, &Vec<usize>) = match (layer, g) {
+                    (2, _) if shore.is_some_and(|d| d < 11.0) => (0.8 * (1.0 - smooth(6.0, 11.0, shore.unwrap_or(0.0) as f64)).max(0.2), &sp.wet_grass),
+                    (2, _) if shore.is_some_and(|d| d < 38.0) => (0.3 * (1.0 - smooth(20.0, 38.0, shore.unwrap_or(0.0) as f64)), &sp.dry_grass),
+                    (0, _) if shore.is_some_and(|d| d > 8.0 && d < 38.0) => (0.1, &sp.shrubs),
                     (2, lc::GRASS) | (2, lc::SHRUB) | (2, lc::BARE) if arid => (0.12, &sp.dry_grass),
                     (2, lc::GRASS) | (2, lc::SHRUB) if dryish => (if g == lc::GRASS { 0.8 } else { 0.4 }, &sp.dry_grass),
                     (0, lc::SHRUB) if arid => (0.22, if r_pick < 0.5 && !sp.dry.is_empty() { &sp.dry } else { &sp.shrubs }),
@@ -685,6 +694,17 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
                 terrain.cover.share(wlat, wlon, spacing, 2, super::landcover::TREE)
             };
             ns[1] += t0.elapsed().as_nanos() as u64;
+            // (palms stand round an oasis's lake, close to the water, whatever the map has there)
+            // (and none in it)
+            let tree = if spacing <= 30.0 {
+                match terrain.pond(lat, lon) {
+                    Some((_, d)) if d < 14.0 && terrain.pond_shape(lat, lon) > 0.3 => 0.0,
+                    Some((_, d)) if d > 6.0 => tree.max(0.6 * (1.0 - ((d - 14.0) / 26.0).clamp(0.0, 1.0))),
+                    _ => tree,
+                }
+            } else {
+                tree
+            };
             if tree <= 0.0 || r_keep > tree as f64 * 0.95 {
                 continue;
             }

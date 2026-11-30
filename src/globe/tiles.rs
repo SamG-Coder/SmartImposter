@@ -188,12 +188,18 @@ fn water_field(id: TileId, terrain: &Terrain) -> (f32, Vec<f32>, Vec<u8>) {
             // Its bed is not in the data: the ground there is the water's surface, so it is water.)
             // (only with mapped water near it: a desert pan or a salt flat is as level as a
             // lake in the heights, and was drawn as blue pools in the sand)
-            mapped[b * m + a] = match terrain.cover.water_at(lat, lon, cell_m) {
+            // (a small desert lake has its own shore, a curve: pond.rs)
+            let frac = terrain.cover.water_frac(lat, lon, cell_m);
+            if !coarse && frac.is_some_and(|f| f > 0.03) && terrain.pond(lat, lon).is_some_and(|p| p.1 < 30.0) {
+                mapped[b * m + a] = terrain.pond_shape(lat, lon) > 0.5;
+                continue;
+            }
+            mapped[b * m + a] = match frac.map(|f| f > 0.5) {
                 // (in a desert the map's small waters are dune shadow and dark rock: only water
                 // that the heights have level too, or that is a body of some size (an oasis's
                 // lake: dem.rs water_body), is water there. And
                 // a tarn among permanent snow is under it.)
-                Some(true) if !coarse && terrain.etopo.height(lat, lon) > 1.0 && ((terrain.biome(lat, lon) == 13 && !terrain.glo.flat(lat, lon) && !terrain.water_body(lat, lon)) || terrain.cover.share(lat, lon, 80.0, 2, 6) > 0.2) => false,
+                Some(true) if !coarse && terrain.etopo.height(lat, lon) > 1.0 && ((terrain.biome(lat, lon) == 13 && !terrain.glo.flat(lat, lon) && !terrain.water_body(lat, lon) && !terrain.pond(lat, lon).is_some_and(|p| p.1 < 15.0)) || terrain.cover.share(lat, lon, 80.0, 2, 6) > 0.2) => false,
                 Some(w) => w || (!coarse && terrain.glo.flatness(lat, lon) > 0.5 && terrain.cover.share(lat, lon, 900.0, 3, super::landcover::WATER) > 0.03),
                 None => terrain.etopo.height(lat, lon) < 0.0,
             };
@@ -207,7 +213,21 @@ fn water_field(id: TileId, terrain: &Terrain) -> (f32, Vec<f32>, Vec<u8>) {
     } else if coarse {
         (vec![LEVEL_UNKNOWN; lg * lg], mapped)
     } else {
-        let h: Vec<f32> = ll.iter().map(|&(lat, lon)| terrain.height_at(lat, lon, spacing)).collect();
+        // (a small desert lake is level whatever the heights have under it: pond.rs)
+        let h: Vec<f32> = ll
+            .iter()
+            .zip(&mapped)
+            .map(|(&(lat, lon), w)| {
+                let h = terrain.height_at(lat, lon, spacing);
+                if !*w || h <= 1.0 {
+                    return h;
+                }
+                match terrain.pond(lat, lon) {
+                    Some((level, d)) if d < 15.0 => level,
+                    _ => h,
+                }
+            })
+            .collect();
         // Water does not lie on a slope. The land cover maps a mountain's shadow as water (dark
         // in the satellite's picture, as water is): pools hung on a rock face. Ground that
         // rises more than 1 in 3 over ten metres is not water, whatever the map says.

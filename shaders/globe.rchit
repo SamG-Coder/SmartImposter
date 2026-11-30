@@ -396,7 +396,8 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     // only where the land cover has bare ground at the water, a real beach; a shore of grass,
     // marsh or mangrove runs into the water as wet ground and mud, with no white rim.
     // (a coral island's shore is sand whatever the land cover has at the water)
-    float sandy = max(smoothstep(0.06, 0.3, B.y), sea ? clearSea() : 0.0);
+    // (and a desert lake's: sand to the water, whatever grows by it)
+    float sandy = max(max(smoothstep(0.06, 0.3, B.y), sea ? clearSea() : 0.0), desert);
     float beach = shore * sandy, muddy = shore * (1.0 - sandy);
     for (int l = 0; l < LAYERS; ++l) w[l] *= (1.0 - bed) * (1.0 - beach) * (1.0 - 0.55 * muddy);
     w[20] += 0.55 * muddy;
@@ -406,7 +407,10 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
         w[20] += bed * 0.8 * mudBed;                                              // mud
     } else {
         w[9] += bed * (0.45 + 0.4 * nA);                                          // riverbed
-        w[10] += bed * (0.55 - 0.4 * nA) + beach;                                 // pebbles
+        // (a desert lake's shore is the desert's sand, not a pebble beach: a dark rim round
+        // the water in pale dunes)
+        w[10] += bed * (0.55 - 0.4 * nA) + beach * (1.0 - desert);                // pebbles
+        w[13] += beach * desert;
     }
     // A coral island's beach: clean sand from the water up to where the plants begin, 10-25 m
     // of it, whatever the 10 m land cover makes of so narrow a strip.
@@ -716,7 +720,9 @@ void main() {
     float cellM = V.v[NVERT * 12u];
     float sd = shoreDist(V, tuv);
     // the mapped shoreline is 10 m pixels made smooth: break it with Earth-fixed noise
-    sd += ((fbmN((uvm + gBase) * 0.07, 3) - 0.5) * 4.0 + (fbmN(uvm * 0.4 + 5.0, 2) - 0.5) * 1.2) * min(1.0, 8.0 / max(cellM, 1.0));
+    // (less of it round a desert lake: a still pool in sand has an even shore, and what broke
+    // up a rocky lakeside cut this one into teeth)
+    sd += ((fbmN((uvm + gBase) * 0.07, 3) - 0.5) * 4.0 + (fbmN(uvm * 0.4 + 5.0, 2) - 0.5) * 1.2) * min(1.0, 8.0 / max(cellM, 1.0)) * (abs(biomeF - 13.0) < 0.5 ? 0.3 : 1.0);
     float level = waterLevel(V, tuv);
     bool hasLevel = abs(level) < 1e6;
     // tile-local (Earth axes) -> world (the camera frame: the instance rotates)
@@ -794,6 +800,8 @@ void main() {
         // (both reach full depth within 30 m: the finest tiles' field reaches 37 m, so tiles of
         // every size agree, no seams)
         depth = lake ? min(max(d, 0.0) * 0.6, 18.0) : max(min(max(d, 0.0) * 0.4, 12.0), floorE * smoothstep(15.0, 30.0, d));
+        // (an oasis's lake in the dunes is a few metres of water in a hollow of sand)
+        if (lake && biomeF > 12.5 && biomeF < 13.5) depth = mix(depth, min(max(d, 0.0) * 0.16, 3.5), sandSea().w);
         // (a lagoon shelves gently to its own floor: not the open coast's 12 m in 30 m, which
         // left a strip of turquoise along the beach and deep blue beyond it)
         depth = max(max(depth, -above), 0.02); // (the shallows fade to the shore that is seen)
