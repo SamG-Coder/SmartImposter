@@ -1,0 +1,74 @@
+{
+ "first load seconds": 86.0,
+ "impostor bake seconds": 2.5,
+ "renderer ready seconds": 84.0,
+ "mesh acceleration structures seconds": 4.94,
+ "baked": [
+  [
+   "Tree_Gen_Beech_A",
+   "1626",
+   "1.4",
+   "320",
+   "448",
+   "89.3"
+  ],
+  [
+   "Tree_Gen_Beech_B",
+   "1217",
+   "1.0",
+   "320",
+   "448",
+   "89.3"
+  ],
+  [
+   "Tree_Gen_Beech_C",
+   "606",
+   "0.5",
+   "384",
+   "384",
+   "92.0"
+  ],
+  [
+   "Tree_Gen_Beech_D",
+   "297",
+   "0.3",
+   "160",
+   "352",
+   "35.0"
+  ]
+ ],
+ "gallery frame ms": [
+  2.37,
+  2.5,
+  2.36,
+  2.53,
+  2.45,
+  2.64
+ ],
+ "forest trees": 4867991,
+ "forest frame ms (near, near impostors, mid, far)": [
+  4.72,
+  4.28,
+  4.9,
+  5.86
+ ],
+ "forest instances": [
+  107437,
+  5540,
+  5540,
+  5540
+ ],
+ "mixed trees": 3713731,
+ "mixed frame ms (near, near impostors, mid, far)": [
+  3.69,
+  3.73,
+  4.86,
+  4.85
+ ],
+ "mixed instances": [
+  11556,
+  5521,
+  5521,
+  5521
+ ]
+}

@@ -1,0 +1,23 @@
+{
+ "by": "written by Claude looking at the picture: a cone-shaped clipped boxwood about a man's height, small glossy oval leaves standing all round the twigs; the picture gives no scale and its leaves are a few pixels each",
+ "kind": "shrub",
+ "height": 1.7,
+ "leaf": {
+  "shape": "elliptic",
+  "length": 0.028,
+  "width": 0.015
+ },
+ "bark": {
+  "style": "smooth",
+  "colour": [
+   0.42,
+   0.37,
+   0.29
+  ]
+ },
+ "habit": {
+  "flat": 0.15,
+  "gnarl": 0.3,
+  "branch_angle": 35
+ }
+}

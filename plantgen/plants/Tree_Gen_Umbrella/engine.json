@@ -1,0 +1,74 @@
+{
+ "first load seconds": 32.3,
+ "impostor bake seconds": 0.8,
+ "renderer ready seconds": 30.08,
+ "mesh acceleration structures seconds": 2.34,
+ "baked": [
+  [
+   "Tree_Gen_Umbrella_A",
+   "1087",
+   "5.1",
+   "320",
+   "448",
+   "89.3"
+  ],
+  [
+   "Tree_Gen_Umbrella_B",
+   "696",
+   "3.3",
+   "288",
+   "416",
+   "74.4"
+  ],
+  [
+   "Tree_Gen_Umbrella_C",
+   "622",
+   "2.9",
+   "320",
+   "448",
+   "89.3"
+  ],
+  [
+   "Tree_Gen_Umbrella_D",
+   "239",
+   "1.1",
+   "320",
+   "448",
+   "89.3"
+  ]
+ ],
+ "gallery frame ms": [
+  2.71,
+  2.7,
+  2.61,
+  2.7,
+  2.6,
+  2.8
+ ],
+ "forest trees": 4867991,
+ "forest frame ms (near, near impostors, mid, far)": [
+  3.67,
+  3.81,
+  4.86,
+  5.1
+ ],
+ "forest instances": [
+  6220,
+  5524,
+  5524,
+  5524
+ ],
+ "mixed trees": 4867991,
+ "mixed frame ms (near, near impostors, mid, far)": [
+  3.98,
+  3.74,
+  4.69,
+  5.24
+ ],
+ "mixed instances": [
+  14201,
+  5538,
+  5538,
+  5538
+ ]
+}

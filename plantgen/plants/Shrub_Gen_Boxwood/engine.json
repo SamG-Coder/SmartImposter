@@ -1,0 +1,74 @@
+{
+ "first load seconds": 34.6,
+ "impostor bake seconds": 0.2,
+ "renderer ready seconds": 32.94,
+ "mesh acceleration structures seconds": 2.24,
+ "baked": [
+  [
+   "Shrub_Gen_Boxwood_A",
+   "1273",
+   "0.9",
+   "160",
+   "160",
+   "15.9"
+  ],
+  [
+   "Shrub_Gen_Boxwood_B",
+   "1200",
+   "0.9",
+   "160",
+   "160",
+   "15.9"
+  ],
+  [
+   "Shrub_Gen_Boxwood_C",
+   "1007",
+   "0.7",
+   "128",
+   "128",
+   "10.2"
+  ],
+  [
+   "Shrub_Gen_Boxwood_D",
+   "679",
+   "0.5",
+   "96",
+   "96",
+   "5.7"
+  ]
+ ],
+ "gallery frame ms": [
+  2.62,
+  2.64,
+  2.55,
+  2.75,
+  2.61,
+  2.64
+ ],
+ "forest trees": 0,
+ "forest frame ms (near, near impostors, mid, far)": [
+  2.55,
+  2.3,
+  2.35,
+  2.53
+ ],
+ "forest instances": [
+  1,
+  1,
+  1,
+  1
+ ],
+ "mixed trees": 6247948,
+ "mixed frame ms (near, near impostors, mid, far)": [
+  3.28,
+  3.36,
+  3.93,
+  4.03
+ ],
+ "mixed instances": [
+  22977,
+  5459,
+  5459,
+  5459
+ ]
+}
