@@ -111,6 +111,25 @@ pub struct Globals {
     /// (camera frame) and its strength 0..1 (0: no more); the way it blows and its length (m)
     pub plume: [[f32; 4]; crate::globe::sand::PLUMES],
     pub plume_b: [[f32; 4]; crate::globe::sand::PLUMES],
+    /// The wind near the ground at the camera: the way it blows (camera frame, unit, level) and
+    /// its speed 10 m up (m/s)
+    pub wind: [f32; 4],
+    /// x the weather asked for round the camera (0 the place's own .. 1 a storm), y gustiness,
+    /// z rain drawn close up, w how hard the plants are blown
+    pub weather: [f32; 4],
+    /// xy how far the gusts have travelled (m east and north, modulo 1024), z the sway's clock
+    /// (s, wraps at 1024): wind.glsl
+    pub wind_b: [f32; 4],
+    /// The globe, key Y: how far off its weather map is read (rad east, north), as it stood
+    /// and as it is coming to stand.
+    /// (In the order globals.glsl has them: wind, weather, windB, weatherC, weatherB, weatherD.)
+    pub weather_c: [f32; 4],
+    /// xy the camera's place on the ground (m east and north, modulo 1024), z frame time (s),
+    /// w the camera's height
+    pub weather_b: [f32; 4],
+    /// x how far the globe's weather has come from weather_c's first offset to its second;
+    /// y the forest scenes: how much of the weather asked for holds
+    pub weather_d: [f32; 4],
 }
 
 /// Points of the aircraft's wake kept for the shaders (globals.glsl).
@@ -137,6 +156,9 @@ struct InstInfo {
     center: [f32; 3],
     data: u32, // tree index (24 bits) | variant << 24 (8 bits)
     flags: u32, // bit 0: the tree also has mesh instances (tri.rahit dissolves them); bits 1..4 dryness; from bit 5 the part
+    /// a plant's part: the plant's foot and its height (m; 0: nothing the wind moves): wind.comp
+    base: [f32; 3],
+    hgt: f32,
 }
 
 const INST_HAS_MESH: u32 = 1;
@@ -624,6 +646,12 @@ pub struct Renderer {
     sharpen_layout: vk::PipelineLayout,
     sharpen_pipe: vk::Pipeline,
     sharpen_set: vk::DescriptorSet,
+    /// the wind on the near plants' mesh parts (wind.comp)
+    wind_layout: vk::PipelineLayout,
+    wind_pipe: vk::Pipeline,
+    wind_set: vk::DescriptorSet,
+    /// the top level structure was last built from the instances as the wind has them
+    tlas_blown: bool,
     /// Contrast adaptive sharpening strength (0 = off .. 1).
     pub sharpness: f32,
     /// output brightness for fades (0 black .. 1), applied in the resolve after DLSS / TAA
@@ -723,6 +751,8 @@ pub struct Renderer {
     /// The lawn's real blades around the camera (lawn.rs near_radius): the tile's instances, and
     /// where the camera was when they were placed (they are placed again once it has moved).
     grass_insts: Vec<vk::AccelerationStructureInstanceKHR>,
+    /// their instance info, one each (the wind: wind.comp)
+    grass_data: Vec<InstInfo>,
     grass_at: Vec3,
     grass_radius: f32,
     near_count: usize,
@@ -1419,16 +1449,16 @@ impl Renderer {
 
         let pool_sizes = [
             vk::DescriptorPoolSize { ty: vk::DescriptorType::ACCELERATION_STRUCTURE_KHR, descriptor_count: 2 },
-            vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_IMAGE, descriptor_count: 64 },
-            vk::DescriptorPoolSize { ty: vk::DescriptorType::UNIFORM_BUFFER, descriptor_count: 8 },
-            vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_BUFFER, descriptor_count: 24 },
+            vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_IMAGE, descriptor_count: 72 },
+            vk::DescriptorPoolSize { ty: vk::DescriptorType::UNIFORM_BUFFER, descriptor_count: 16 },
+            vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_BUFFER, descriptor_count: 28 },
             vk::DescriptorPoolSize {
                 ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
-                descriptor_count: 2 * (4 * nvar + (crate::textures::SPECIES_SLOTS * MAX_SPECIES) as u32 + MAX_GROUND_TEX as u32 + 1 + OCEAN_TEX as u32 + 2 + 3),
+                descriptor_count: 2 * (4 * nvar + (crate::textures::SPECIES_SLOTS * MAX_SPECIES) as u32 + MAX_GROUND_TEX as u32 + 1 + OCEAN_TEX as u32 + 2 + 3) + 16,
             },
         ];
         let desc_pool = unsafe {
-            gpu.device.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().pool_sizes(&pool_sizes).max_sets(10), None)?
+            gpu.device.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().pool_sizes(&pool_sizes).max_sets(12), None)?
         };
         let sets = unsafe {
             gpu.device
@@ -1444,7 +1474,12 @@ impl Renderer {
         let bake_pipe = create_rt_pipeline(&gpu, pipe_layout, spv!("bake.rgen"))?;
 
         // ---- supersampling resolve (render resolution HDR -> display resolution)
-        let resolve_bindings: Vec<_> = (0..2).map(|i| b(i, vk::DescriptorType::STORAGE_IMAGE, 1, vk::ShaderStageFlags::COMPUTE)).collect();
+        // (2, 3 and the clouds' textures: the rain close to the eye, resolve.comp)
+        let mut resolve_bindings: Vec<_> = (0..3).map(|i| b(i, vk::DescriptorType::STORAGE_IMAGE, 1, vk::ShaderStageFlags::COMPUTE)).collect();
+        resolve_bindings.push(b(3, vk::DescriptorType::UNIFORM_BUFFER, 1, vk::ShaderStageFlags::COMPUTE));
+        for k in [32, 34, 35, 38] {
+            resolve_bindings.push(b(k, vk::DescriptorType::COMBINED_IMAGE_SAMPLER, 1, vk::ShaderStageFlags::COMPUTE));
+        }
         let resolve_set_layout = unsafe {
             gpu.device.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&resolve_bindings), None)?
         };
@@ -1477,6 +1512,20 @@ impl Renderer {
         let sharpen_set = unsafe {
             gpu.device.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(desc_pool).set_layouts(&[sharpen_set_layout]))?[0]
         };
+        // ---- the wind on the near plants' mesh parts (wind.comp): the instances at rest, the
+        // instances as the wind has them, their plants, the globals
+        let wind_bindings = [
+            b(0, vk::DescriptorType::STORAGE_BUFFER, 1, vk::ShaderStageFlags::COMPUTE),
+            b(1, vk::DescriptorType::STORAGE_BUFFER, 1, vk::ShaderStageFlags::COMPUTE),
+            b(2, vk::DescriptorType::STORAGE_BUFFER, 1, vk::ShaderStageFlags::COMPUTE),
+            b(3, vk::DescriptorType::UNIFORM_BUFFER, 1, vk::ShaderStageFlags::COMPUTE),
+        ];
+        let wind_set_layout = unsafe { gpu.device.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&wind_bindings), None)? };
+        let wind_push = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::COMPUTE).offset(0).size(4)];
+        let wind_layout =
+            unsafe { gpu.device.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&[wind_set_layout]).push_constant_ranges(&wind_push), None)? };
+        let wind_pipe = compute_pipe(spv!("wind.comp"), wind_layout)?;
+        let wind_set = unsafe { gpu.device.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(desc_pool).set_layouts(&[wind_set_layout]))?[0] };
         let [rs0, rs1, rs2]: [vk::DescriptorSet; 3] = unsafe {
             gpu.device
                 .allocate_descriptor_sets(
@@ -1576,6 +1625,10 @@ impl Renderer {
             sharpen_layout,
             sharpen_pipe,
             sharpen_set,
+            wind_layout,
+            wind_pipe,
+            wind_set,
+            tlas_blown: false,
             sharpness: 0.5,
             fade: 1.0,
             hud: None,
@@ -1647,6 +1700,7 @@ impl Renderer {
             upload_pending: false,
             first_update: true,
             grass_insts: Vec::new(),
+            grass_data: Vec::new(),
             grass_at: Vec3::splat(f32::MAX),
             grass_radius: 0.0,
             near_count: 0,
@@ -1744,6 +1798,7 @@ impl Renderer {
         }
         r.write_set(r.main_set, r.tlas.accel.raw, None);
         r.write_resolve_set();
+        r.write_wind_set();
         r.create_dlss_feature()?;
         r.bake_impostors()?;
         // the atlases the bake installed (full ones outside the globe)
@@ -2217,7 +2272,7 @@ impl Renderer {
             };
             let mut tlas = Tlas::new(&self.gpu, insts.len() as u32)?;
             tlas.write(&insts);
-            self.gpu.one_time(|cb| tlas.cmd_build(&self.gpu, cb, insts.len() as u32))?;
+            self.gpu.one_time(|cb| tlas.cmd_build(&self.gpu, cb, insts.len() as u32, false))?;
             self.write_set(self.bake_set, tlas.accel.raw, Some(bake_views));
 
             // what bake.rgen gets (centre and radius of the plant; the lawn: tile edge, blade
@@ -2714,10 +2769,11 @@ impl Renderer {
                 (Some(f), true) => Some(cluster_instance(c.first, f.accel.addr)),
                 _ => c.far,
             }));
+            // (the terrain and the clusters have no per-instance info: tri.rahit never runs on
+            // them; the lawn's squares have theirs for the wind alone, wind.comp)
+            self.inst_data.resize(self.insts.len(), InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0, base: [0.0; 3], hgt: 0.0 });
             self.insts.extend_from_slice(&self.grass_insts);
-            // (the terrain, the clusters and the grass have no per-instance info: tri.rahit never
-            // runs on them)
-            self.inst_data.resize(self.insts.len(), InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0 });
+            self.inst_data.extend_from_slice(&self.grass_data);
             const MAX_INSTANCES: usize = 8_000_000;
             for &pi in &self.active {
                 let i = pi as usize;
@@ -2729,6 +2785,9 @@ impl Renderer {
                 }
                 let seed = ((t.seed as u32) & 0x1FFF) << 11;
                 let center = t.center.to_array();
+                // (the wind: its foot and height; rocks and logs, bmin.w = 2, stand still)
+                let base = Vec3::from(t.xform.translation).to_array();
+                let hgt = if self.imp_infos[t.variant as usize].bmin[3] > 1.5 { 0.0 } else { variant.bmax.y * t.xform.matrix3.y_axis.length() };
                 let rec = self.rec_of[i];
                 let tree = (rec & 0xFF_FFFF) | ((t.variant as u32) << INST_VARIANT_SHIFT);
                 // tri.rahit: dissolve; bits 1..4 the biome's dryness tint, 5..8 the foliage look (tri.rchit)
@@ -2738,7 +2797,7 @@ impl Renderer {
                     let (flags, sbt) = if state == Lod::Mesh && !alpha { (mesh_flags, 0) } else { (band_flags, 2) };
                     let m = t.xform * p.xform;
                     self.insts.push(accel::make_instance(&m, p.mesh | seed, 1, sbt, flags, self.blas[p.mesh as usize].addr));
-                    self.inst_data.push(InstInfo { center, data: tree, flags: band | (pi as u32) << INST_PART_SHIFT });
+                    self.inst_data.push(InstInfo { center, data: tree, flags: band | (pi as u32) << INST_PART_SHIFT, base, hgt });
                 }
             }
             if self.insts.len() > self.tlas.capacity as usize {
@@ -2750,6 +2809,7 @@ impl Renderer {
                 let mut old_info = std::mem::replace(&mut self.inst_info, Self::create_inst_info(&self.gpu, cap)?);
                 self.gpu.destroy_buffer(&mut old_info);
                 self.write_set(self.main_set, self.tlas.accel.raw, None);
+                self.write_wind_set();
             }
             self.profile.cpu_lod_parts[1] += t_states.elapsed().as_secs_f64() * 1000.0;
             self.profile.rebuilds += 1;
@@ -2771,6 +2831,7 @@ impl Renderer {
         let Some(mesh) = self.lawn.as_ref().filter(|_| self.lawn_on && radius > 0.0).map(|l| l.mesh) else {
             let had = !self.grass_insts.is_empty();
             self.grass_insts.clear();
+            self.grass_data.clear();
             self.grass_at = Vec3::splat(f32::MAX);
             return had;
         };
@@ -2782,6 +2843,7 @@ impl Renderer {
         self.grass_radius = radius;
         let before = self.grass_insts.len();
         self.grass_insts.clear();
+        self.grass_data.clear();
         // (well above the ground there are no blades to see: the layer alone)
         if cam.y - self.world.height_at(cam.x, cam.z) > radius {
             return before > 0;
@@ -2820,6 +2882,8 @@ impl Renderer {
                 let m = glam::Affine3A::from_translation(Vec3::new(x, y - 0.004, z)) * shear * turn * glam::Affine3A::from_translation(Vec3::new(-e, 0.0, -e));
                 let (f, sbt) = if band { (thin, 2) } else { (flags, 0) };
                 self.grass_insts.push(accel::make_instance(&m, mesh, 1, sbt, f, addr));
+                // (hgt < 0: a sward, wind.glsl windLeanSward; it leans from the ground it stands on)
+                self.grass_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0, base: [x, y, z], hgt: -1.0 });
             }
         }
         before > 0 || !self.grass_insts.is_empty()
@@ -2870,6 +2934,19 @@ impl Renderer {
         self.render_scale
     }
 
+    /// The wind pass's buffers (again whenever the instance buffers are made anew).
+    fn write_wind_set(&self) {
+        let bufs = [&self.tlas.instances, &self.tlas.blown, &self.inst_info].map(|b| [vk::DescriptorBufferInfo::default().buffer(b.raw).range(vk::WHOLE_SIZE)]);
+        let ubo = [vk::DescriptorBufferInfo::default().buffer(self.ubo.raw).range(vk::WHOLE_SIZE)];
+        let writes = [
+            vk::WriteDescriptorSet::default().dst_set(self.wind_set).dst_binding(0).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&bufs[0]),
+            vk::WriteDescriptorSet::default().dst_set(self.wind_set).dst_binding(1).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&bufs[1]),
+            vk::WriteDescriptorSet::default().dst_set(self.wind_set).dst_binding(2).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&bufs[2]),
+            vk::WriteDescriptorSet::default().dst_set(self.wind_set).dst_binding(3).descriptor_type(vk::DescriptorType::UNIFORM_BUFFER).buffer_info(&ubo),
+        ];
+        unsafe { self.gpu.device.update_descriptor_sets(&writes, &[]) };
+    }
+
     /// TAA set p reads history p and writes history 1-p; resolve set p reads history 1-p.
     fn write_resolve_set(&self) {
         let info = |img: &Image| [vk::DescriptorImageInfo::default().image_view(img.mip_views[0]).image_layout(vk::ImageLayout::GENERAL)];
@@ -2899,6 +2976,29 @@ impl Renderer {
         }
         // DLSS path: tonemap the denoised, upscaled output (already display resolution).
         // a compound eye: straight from this frame's rays
+        // (every resolve set: this frame's depth, the globals and the clouds' textures)
+        {
+            let depth = info(&self.tg.depth);
+            let (globe_weather, globe_elev) = match (&self.globe, &self.globe_dummy) {
+                (Some(g), _) => (g.weather_tex.view, g.elev_tex.view),
+                (None, Some(d)) => (d.2.view, d.2.view),
+                _ => unreachable!("globe bindings without resources"),
+            };
+            let tex = |v: vk::ImageView| [vk::DescriptorImageInfo::default().sampler(self.mat_sampler).image_view(v).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+            let (elev, shape, detail, weather) = (tex(globe_elev), tex(self.cloud_noise[0].view), tex(self.cloud_noise[1].view), tex(globe_weather));
+            for set in [self.resolve_sets[0], self.resolve_sets[1], self.dlss_resolve_set, self.facet_set] {
+                let s = |binding: u32, i: &'_ [vk::DescriptorImageInfo; 1]| vk::WriteDescriptorSet::default().dst_set(set).dst_binding(binding).descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(unsafe { &*(i as *const _) });
+                let writes = [
+                    vk::WriteDescriptorSet::default().dst_set(set).dst_binding(2).descriptor_type(vk::DescriptorType::STORAGE_IMAGE).image_info(&depth),
+                    vk::WriteDescriptorSet::default().dst_set(set).dst_binding(3).descriptor_type(vk::DescriptorType::UNIFORM_BUFFER).buffer_info(&ubo),
+                    s(32, &elev),
+                    s(34, &shape),
+                    s(35, &detail),
+                    s(38, &weather),
+                ];
+                unsafe { self.gpu.device.update_descriptor_sets(&writes, &[]) };
+            }
+        }
         let (fsrc, fdst) = (info(&self.tg.cur), info(&self.out_img));
         let writes = [0u32, 1].map(|bnd| {
             vk::WriteDescriptorSet::default()
@@ -3121,7 +3221,7 @@ impl Renderer {
             let p = scene.prepare(ecef, rot, &mut self.insts);
             self.lod_frame = self.lod_frame.wrapping_add(1);
             self.inst_data.clear();
-            self.inst_data.resize(self.insts.len(), InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0 });
+            self.inst_data.resize(self.insts.len(), InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0, base: [0.0; 3], hgt: 0.0 });
             // Mesh LOD as in the forest scene: trees near the camera get their mesh parts as
             // instances (dissolving against the impostor inside the band).
             let mut states = std::collections::HashMap::new();
@@ -3168,7 +3268,7 @@ impl Renderer {
                         let alpha = catalog.mesh_alpha[p.mesh as usize];
                         let (flags, sbt) = if state == 2 && !alpha && !bare { (mesh_flags, 0) } else { (band_flags, 2) };
                         insts.push(accel::make_instance(&(plant * p.xform), p.mesh | seed, 1, sbt, flags, blas[p.mesh as usize].addr));
-                        inst_data.push(InstInfo { center: center.to_array(), data, flags: iflags | (pi as u32) << INST_PART_SHIFT });
+                        inst_data.push(InstInfo { center: center.to_array(), data, flags: iflags | (pi as u32) << INST_PART_SHIFT, base: Vec3::from(plant.translation).to_array(), hgt: if infos[v].bmin[3] > 1.5 { 0.0 } else { infos[v].bmax[1] * grown } });
                     }
                 });
             }
@@ -3181,7 +3281,7 @@ impl Renderer {
                     let m = pose.xform * pose.part(part);
                     // (mask 4, its own bit: the rays its shock waves bend look past it, main.rgen)
                     self.insts.push(accel::make_instance(&m, mesh as u32, 4, 4, if part.glass { seen_through } else { opaque }, self.blas[mesh].addr));
-                    self.inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0 });
+                    self.inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0, base: [0.0; 3], hgt: 0.0 });
                 }
             }
             // The ground at an ant's scale (globe/micro.rs): its squares round the point under the
@@ -3216,7 +3316,7 @@ impl Renderer {
                             let fine = d < micro::FINE_REACH && alt < 1.0;
                             let mut put = |mesh: usize, at: &glam::Affine3A| {
                                 insts.push(accel::make_instance(at, mesh as u32 | (t.hash & 0x1FFF) << 11, 1, 0, opaque, blas[mesh].addr));
-                                inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0 });
+                                inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0, base: [0.0; 3], hgt: 0.0 });
                             };
                             if t.kind == 3 {
                                 // A dune's sand: one of its layings (micro.rs sand), fine near
@@ -3232,7 +3332,7 @@ impl Renderer {
                                     let mesh = k + 3 + t.lay as usize;
                                     let thin = vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE | vk::GeometryInstanceFlagsKHR::FORCE_NO_OPAQUE;
                                     insts.push(accel::make_instance(&at, mesh as u32 | (t.hash & 0x1FFF) << 11, 1, 2, thin, blas[mesh].addr));
-                                    inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0 });
+                                    inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0, base: [0.0; 3], hgt: 0.0 });
                                 }
                                 laid += 1;
                                 return;
@@ -3274,7 +3374,7 @@ impl Renderer {
                             if (d * d + (alt * alt) as f32).sqrt() + 2.0 * micro::TILE > 0.6 * micro::REACH {
                                 let thin = vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE | vk::GeometryInstanceFlagsKHR::FORCE_NO_OPAQUE;
                                 insts.push(accel::make_instance(&at, mesh as u32 | (t.hash & 0x1FFF) << 11, 1, 2, thin, blas[mesh].addr));
-                                inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0 });
+                                inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0, base: [0.0; 3], hgt: 0.0 });
                             } else {
                                 put(mesh, &at);
                             }
@@ -3282,7 +3382,7 @@ impl Renderer {
                             if micro::dew() && d < micro::DEW_REACH {
                                 let mesh = mesh + micro::LAYINGS;
                                 insts.push(accel::make_instance(&at, mesh as u32 | (t.hash & 0x1FFF) << 11, 32, 0, opaque, blas[mesh].addr));
-                                inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0 });
+                                inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: 0, flags: 0, base: [0.0; 3], hgt: 0.0 });
                             }
                             laid += 1;
                         })
@@ -3298,7 +3398,7 @@ impl Renderer {
                 let opaque = a.alpha > 0.999;
                 let flags = vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE | if opaque { vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE } else { vk::GeometryInstanceFlagsKHR::FORCE_NO_OPAQUE };
                 self.insts.push(accel::make_instance(&a.xform, mesh as u32 | ((k as u32 & 0x1FFF) << 11), if a.hidden { 16 } else { 1 }, if opaque { 0 } else { 2 }, flags, self.blas[mesh].addr));
-                self.inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: (a.alpha.clamp(0.0, 1.0) * 255.0) as u32, flags: 0 });
+                self.inst_data.push(InstInfo { center: [0.0, -1e9, 0.0], data: (a.alpha.clamp(0.0, 1.0) * 255.0) as u32, flags: 0, base: [0.0; 3], hgt: 0.0 });
             }
             globe_cpu = [p[0], p[1], t2.elapsed().as_secs_f64() * 1e3];
             globe_states = states;
@@ -3322,6 +3422,7 @@ impl Renderer {
             let mut old_info = std::mem::replace(&mut self.inst_info, Self::create_inst_info(&self.gpu, cap)?);
             self.gpu.destroy_buffer(&mut old_info);
             self.write_set(self.main_set, self.tlas.accel.raw, None);
+            self.write_wind_set();
         }
         if self.globe.is_some() {
             let (_, h) = self.extent();
@@ -3407,9 +3508,28 @@ impl Renderer {
             }
             self.record_atlas_uploads(cb);
             self.record_near_builds(cb);
-            if self.tlas_dirty {
-                self.tlas.cmd_build(&self.gpu, cb, self.insts.len() as u32);
+            // The wind (wind.comp): the near plants' parts as it has them this frame, and the
+            // structure built from those. In a calm it is built from the instances at rest,
+            // and only when they change.
+            let windy = globals.wind[3] * globals.weather[3] > 0.05 && !self.insts.is_empty() && std::env::var("SI_WIND_MESH").map(|v| v != "0").unwrap_or(true);
+            if windy {
+                self.gpu.memory_barrier(
+                    cb,
+                    vk::PipelineStageFlags2::HOST,
+                    vk::AccessFlags2::HOST_WRITE,
+                    vk::PipelineStageFlags2::COMPUTE_SHADER,
+                    vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE,
+                );
+                let n = self.insts.len() as u32;
+                d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, self.wind_pipe);
+                d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, self.wind_layout, 0, &[self.wind_set], &[]);
+                d.cmd_push_constants(cb, self.wind_layout, vk::ShaderStageFlags::COMPUTE, 0, bytemuck::bytes_of(&n));
+                d.cmd_dispatch(cb, n.div_ceil(64), 1, 1);
+            }
+            if self.tlas_dirty || windy || self.tlas_blown {
+                self.tlas.cmd_build(&self.gpu, cb, self.insts.len() as u32, windy);
                 self.tlas_dirty = false;
+                self.tlas_blown = windy;
             }
             d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::ALL_COMMANDS, qp, 1);
             self.gpu.memory_barrier(
@@ -3744,8 +3864,17 @@ fn cluster_instance(first: u32, blas: u64) -> vk::AccelerationStructureInstanceK
 }
 
 /// The world box of a plant's impostor: the box of its turned bounding box.
+/// How far past its box at rest a plant of height `hgt` (m) reaches when the wind bends it
+/// (wind.glsl: the lean at its most, a tree's boughs besides): its impostor's box is that much
+/// larger, or the bent crown would be cut off where the box ends.
+pub fn wind_pad(hgt: f32) -> f32 {
+    let lean = 0.05f32.max(0.35f32.min(0.22 / hgt.max(0.05)));
+    1.05 * lean * hgt + if hgt >= 3.0 { 0.27 } else { 0.0 } + 0.02
+}
+
 fn plant_box(t: &crate::world::TreeInstance, asset: &crate::asset::TreeAsset) -> [f32; 6] {
-    let (lo, hi) = (asset.bmin - Vec3::splat(0.05), asset.bmax + Vec3::splat(0.05));
+    let pad = wind_pad((asset.bmax.y - asset.bmin.y) * t.xform.matrix3.y_axis.length()) / t.xform.matrix3.y_axis.length().max(1e-3);
+    let (lo, hi) = (asset.bmin - Vec3::splat(0.05) - Vec3::new(pad, 0.0, pad), asset.bmax + Vec3::splat(0.05) + Vec3::new(pad, 0.5 * pad, pad));
     let (mut mn, mut mx) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     for corner in 0..8 {
         let v = Vec3::new(if corner & 1 == 0 { lo.x } else { hi.x }, if corner & 2 == 0 { lo.y } else { hi.y }, if corner & 4 == 0 { lo.z } else { hi.z });

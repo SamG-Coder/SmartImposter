@@ -12,6 +12,7 @@ layout(set = 0, binding = 1, r32f) uniform writeonly image2D depthImg;
 layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D curImg;
 layout(set = 0, binding = 3) uniform GlobalsUBO { Globals g; };
 #include "clouds.glsl"
+#include "wind.glsl"
 #define SNOW_CLIMATE_ONLY
 #include "snow.glsl"
 #include "aircraft.glsl"
@@ -225,6 +226,81 @@ vec3 forestClouds(vec3 col, vec3 from, vec3 dir, float t, int steps, float jitte
     return col * c.a + c.rgb * Ta + behind * (1.0 - Ta) * (1.0 - c.a);
 }
 
+// ---- Rain on the ground (clouds.glsl rainRate, groundWet).
+// Noise that repeats every `per` cells (a power of two): the ground's coordinates wrap every
+// 1024 m (g.weatherB), and what is drawn with them must not jump there.
+float pnoise(vec2 x, int per) { return wnoise(x, per); }
+
+// Where drops strike standing water: each leaves a ring of capillary waves that runs outward at
+// some 0.3 m/s and is gone within a second, a few centimetres from crest to crest. The slope of
+// the water (d/dq) at q for rain of `rate` mm/h, the rings a pixel can show (`pxM`: a pixel's
+// size on the water, m), and in `lost` the slope variance of those it cannot.
+vec2 rainRings(vec2 q, float time, float rate, float pxM, out float lost) {
+    lost = 0.0;
+    if (rate <= 0.0) return vec2(0.0);
+    // (the share of cells struck in a second: a drizzle dots a puddle, a downpour fills it)
+    float dens = clamp(rate / 6.0, 0.06, 1.0);
+    float keep = 1.0 - smoothstep(0.006, 0.02, pxM);
+    lost = 0.0003 * dens * (1.0 - keep * keep);
+    if (keep <= 0.0) return vec2(0.0);
+    vec2 s = vec2(0.0);
+    for (int layer = 0; layer < 2; ++layer) {
+        float cs = layer == 0 ? 0.25 : 0.125;
+        int per = layer == 0 ? 4096 : 8192;
+        vec2 gq = q / cs;
+        ivec2 c0 = ivec2(floor(gq));
+        for (int j = -1; j <= 1; ++j) {
+            for (int i = -1; i <= 1; ++i) {
+                ivec2 c = c0 + ivec2(i, j);
+                uint h = hash2(uvec2(c & (per - 1)) ^ uvec2(uint(layer) * 977u + 31u));
+                float r0 = float(h & 1023u) / 1023.0, r1 = float((h >> 10) & 1023u) / 1023.0, r2 = float((h >> 20) & 1023u) / 1023.0;
+                // (a cell is struck again and again, each at its own pace; of the strikes the
+                // rain's share fall)
+                float period = 0.7 + 0.9 * r2;
+                float ph = time / period + r0 * 7.0;
+                uint strike = pcg(h ^ uint(floor(ph)));
+                if (float(strike & 0xFFFFu) / 65535.0 > dens) continue;
+                ph = fract(ph);
+                vec2 ctr = (vec2(c) + 0.5 + (vec2(float((strike >> 16) & 255u), float(strike >> 24)) / 255.0 - 0.5) * 0.8) * cs;
+                vec2 d = q - ctr;
+                float r = length(d), R = 0.008 + 0.3 * ph * period * (layer == 0 ? 1.0 : 0.55);
+                float x = (r - R) / 0.013;
+                if (abs(x) > 3.0) continue;
+                // (two crests and the trough between them, fading as the ring widens)
+                float fade = (1.0 - ph) * (1.0 - ph) * smoothstep(0.0, 0.05, ph);
+                s += (d / max(r, 1e-4)) * (cos(3.0 * x) * exp(-x * x / 2.2) * fade * (layer == 0 ? 0.1 : 0.065));
+            }
+        }
+    }
+    return s * keep;
+}
+
+// The light of falling rain, seen from ro (from the planet's centre): the cloud base's own, the
+// sunlight it passes down diffused, grey.
+const float SKY_OVERCAST_R = 0.115;
+vec3 rainLight(vec3 ro) {
+    vec3 L = g.sunDir.xyz;
+    float dim = cloudDim(cloudEarth(ro));
+    // (Rain is lit from all round: by the bright cloud above and by the dark land below, and
+    // throws on the mean of the two, some 0.6 of the sky's own brightness. So what it veils is
+    // a shade darker than the sky behind: far hills in rain are grey shapes, one behind the
+    // other. As bright as the sky, they were gone into it.)
+    const float RAIN_LIT = 0.6;
+    if (g.planet.w < 0.5) return vec3(0.30, 0.31, 0.33) * (0.75 * RAIN_LIT * dim) * smoothstep(-0.05, 0.15, L.y);
+    vec3 up = normalize(ro), Tz;
+    vec3 x = up * max(length(ro), R_GROUND + 2.0);
+    vec3 skyZ = atmosphere(x, up, 1e30, L, g.sunDir.w, Tz);
+    return (vec3(g.sunDir.w) * extinction(lightDepth(x, L)) * max(dot(L, up), 0.0) * (SKY_OVERCAST_R / PI) + skyZ * 0.35) * (RAIN_LIT * dim);
+}
+// Falling rain between the eye and what it sees (clouds.glsl rainDepth), over `col`.
+vec3 rainVeil(vec3 col, vec3 ro, vec3 rd, float tmax, float jitter) {
+    if (!cloudsOn() || (uint(g.params.x) & 64u) != 0u) return col;
+    float od = rainDepth(ro, rd, tmax, jitter);
+    if (od < 1e-3) return col;
+    float T = exp(-od);
+    return col * T + rainLight(ro) * (1.0 - T);
+}
+
 float traceShadow(vec3 o, vec3 d, float tmax, uint mask) {
     vis = 0u;
     traceRayEXT(tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT,
@@ -343,6 +419,7 @@ void main() {
     pl.wdepth = 0.0;
     pl.wlevel = 0.0;
     pl.wfloor = 0.0;
+    pl.motion = vec3(0.0);
 #ifdef SER
     // Shader Execution Reordering (RTX 40/50): traverse, then regroup the threads by what they
     // hit (ground, textured leaves, impostors, sky) before running the closest-hit / miss shader,
@@ -430,6 +507,8 @@ void main() {
             traceRayEXT(tlas, gl_RayFlagsNoneEXT, 0xEB, 0, 0, 0, org, 0.02, dir, farRay(), 0);
         }
     }
+    // (what the wind has moved since the last frame: the first thing the eye's ray met)
+    vec3 hitMotion = pl.t >= 0.0 ? pl.motion : vec3(0.0);
     vec3 L = g.sunDir.xyz;
     vec3 col;
     bool craftHit = pl.t >= 0.0 && (pl.flags & FLAG_AIRCRAFT) != 0u; // the aircraft (--test-flight)
@@ -464,6 +543,28 @@ void main() {
         bool leaf = mat == MAT_LEAF;
         vec3 alb = pl.albedo;
         float ao = pl.ao;
+        // Rain on it (clouds.glsl groundWet: where the clouds over it have rained, and when).
+        // What is wet is darker and deeper in colour: water fills the pores, less of the light
+        // comes back out, and what does has gone further through the grains. Soil, bark and
+        // rock by half; a leaf, which takes no water in, hardly.
+        vec2 wetG = vec2(0.0);
+        float rainHere = 0.0;
+        bool wettable = (pl.flags & (FLAG_WATER | FLAG_SNOW | FLAG_AIRCRAFT)) == 0u;
+        if (dbg == 0u && cloudsOn() && (uint(g.params.x) & 64u) == 0u) {
+            vec3 eq = cloudEarth(p - g.planet.xyz);
+            if (rainNear(eq)) {
+                wetG = groundWet(eq);
+                if ((pl.flags & FLAG_WATER) != 0u || wetG.y > 0.0) rainHere = rainRate(eq);
+            }
+        }
+        float wetF = wettable ? wetG.x : 0.0;
+        if (wetF > 0.0) {
+            float porous = leaf ? 0.12 : imp ? 0.22 : 0.5;
+            // (dune sand drinks it: darker still, and never a film)
+            alb = mix(alb, pow(alb, vec3(1.0 + 0.35 * porous)) * (1.0 - 0.3 * porous), wetF);
+            // (and deeper in colour: wet leaves and soil are greener and browner, never greyer)
+            alb = max(mix(vec3(dot(alb, vec3(0.2126, 0.7152, 0.0722))), alb, 1.0 + 0.3 * wetF), vec3(0.0));
+        }
         // Impostor normals arrive shortened to |mean n| (blade / leaf normal spread): Lambert on the
         // shortened normal is the texel's true mean diffuse. Everything else uses the direction.
         float nLen = max(length(n), 1e-4);
@@ -700,6 +801,25 @@ void main() {
             tSurf = pl.t;
             wd = 6.0; // open water: no shallows, no foam
         }
+        // Standing water (groundWet's y): it gathers in the hollows of level ground, first in
+        // the deepest few, and spreads from them as the rain goes on. A puddle is water: it
+        // goes through the water shading below (the ground through it, the sky and the trees
+        // mirrored by Fresnel, the rings of the drops that strike it).
+        bool puddleHit = false;
+        if (wetG.y > 0.0 && wetF > 0.0 && mat == MAT_TERRAIN && !imp && (pl.flags & (FLAG_WATER | FLAG_LAWN | FLAG_SNOW | FLAG_SAND)) == 0u && tSurf < 0.0 && pl.t < 600.0) {
+            vec2 gQ = groundQ(p);
+            // (level by the ground's own lie, not by the grain of its texture: water stands over
+            // the crumbs and pebbles a normal map has)
+            float level = smoothstep(0.97, 0.995, dot(ng, globe() ? normalize(gq) : vec3(0.0, 1.0, 0.0)));
+            float fld = 0.45 * pnoise(gQ / 8.0, 128) + 0.35 * pnoise(gQ / 2.0, 512) + 0.2 * pnoise(gQ * 2.0, 2048);
+            float thr = mix(0.22, 0.47, wetG.y);
+            float pm = smoothstep(thr, thr - 0.008, fld) * level;
+            if (pm > 0.0 && rnd(rng) < pm) {
+                puddleHit = true;
+                tSurf = pl.t;
+                wd = 0.01 + 0.25 * clamp(thr - fld, 0.0, 0.3);
+            }
+        }
         bool water = tSurf > 0.0 && tSurf <= pl.t;
         gbN = nDir;
         gbAlb = alb;
@@ -709,7 +829,9 @@ void main() {
         vec3 skyUp = vec3(0.13, 0.20, 0.36), ground = vec3(0.05, 0.06, 0.035);
         // (in a cloud's shadow the light from above is the cloud's, the sun's diffused through
         // it: grey, and more than the blue sky's)
-        skyUp = mix(vec3(0.30, 0.31, 0.33), skyUp, cloudSun);
+        // (and under a sky closed by deep cloud less of it: clouds.glsl cloudDim)
+        float deepDim = cloudsOn() && cloudSun < 0.999 ? cloudDim(cloudEarth(gq)) : 1.0;
+        skyUp = mix(vec3(0.30, 0.31, 0.33) * deepDim, skyUp, cloudSun);
         // (the snow scene: the land below sends most of the light on it back up, white: the
         // undersides of boughs and the shaded sides of trunks are lit from below)
         if (g.snow.x > 0.5) {
@@ -739,7 +861,7 @@ void main() {
             // cloud passes down diffused (grey-white, and more than a blue sky gives: an overcast
             // day's shade is brighter than a clear day's). As the traced light below averages:
             // the land must not change tone where the tracing ends.
-            vec3 skyMean = mix(skyZ0 * 1.25, Eclear * max(dot(L, up), 0.0) * (SKY_OVERCAST / PI) + skyZ0 * 0.35, cFrac);
+            vec3 skyMean = mix(skyZ0 * 1.25, (Eclear * max(dot(L, up), 0.0) * (SKY_OVERCAST / PI) + skyZ0 * 0.35) * (cFrac > 0.5 ? cloudDim(cloudEarth(gq)) : 1.0), cFrac);
             amb = skyMean * PI * (0.6 + 0.4 * dot(nDir, up));
             // Snow country (snow.glsl: the climate here): the land sends most of the light on it
             // back up, white. What faces down or sideways is lit from below (the undersides of
@@ -809,6 +931,41 @@ void main() {
         // (and in a sand sea the slopes all round are sunlit sand: a share of their light)
         if (globe() && sandG > 0.0) fill += sandG * g.sand.xyz * 0.085 * Eclear * max(dot(L, normalize(gq)), 0.0) * (1.0 - 0.6 * max(dot(nDir, normalize(gq)), 0.0));
         col = direct + alb * (amb * ao + fill);
+        if (wetF > 0.0 && dbg == 0u) {
+            // The film of water on it: it mirrors the sky faintly from above and strongly at a
+            // glance (a wet road towards the light), and the sun where it is out between showers.
+            const float WROUGH = 0.2;
+            vec3 V = -dir;
+            float NdV = max(dot(nDir, V), 1e-3);
+            // (water: F0 0.02, half of specAlbedo's; and it mirrors what it looks at: the sky
+            // where the mirrored ray goes up, the land where it goes along or down)
+            // (the ground is rough at every scale, crumbs and blades and litter: wet, it has a
+            // dull gloss and never the mirror a level film would be at a glance; that is the
+            // puddles'. Rock and leaves are smoother.)
+            float smooth_ = (mat == MAT_TERRAIN && !imp) ? 0.22 : imp ? 0.2 : 0.8;
+            float sa = min(specAlbedo(NdV, WROUGH), 0.2) * wetF * smooth_;
+            vec3 upS = globe() ? normalize(gq) : vec3(0.0, 1.0, 0.0);
+            vec3 skyL = globe() ? skyUp / PI : skyUp;
+            // (what the film mirrors: the sky where the mirrored ray reaches it, the dark of the
+            // trees where they stand in its way; near the eye that is looked for)
+            vec3 Rw = reflect(dir, nDir);
+            float open = mix(0.15, 1.0, smoothstep(-0.05, 0.3, dot(Rw, upS)));
+            if (!imp && pl.t < 40.0 && dot(Rw, ng) > 0.02 && (profSkip & 1u) == 0u) open *= mix(0.12, 1.0, traceShadow(p + ng * 0.01, Rw, 60.0, 0xFFu));
+            col += sa * skyL * open * ao;
+            if (ndlDir > 0.0 && sh > 0.0 && !imp) {
+                vec3 H = normalize(L + V);
+                float NdH = max(dot(nDir, H), 0.0);
+                float a = WROUGH * WROUGH, a2 = a * a;
+                float dd = NdH * NdH * (a2 - 1.0) + 1.0;
+                float D = a2 / (PI * dd * dd);
+                float F = 0.02 + 0.98 * pow(1.0 - max(dot(H, V), 0.0), 5.0);
+                float k = a * 0.5;
+                float G = ndlDir / (ndlDir * (1.0 - k) + k) * NdV / (NdV * (1.0 - k) + k);
+                col += E * (D * F * G / (4.0 * NdV)) * sh * wetF;
+            }
+            gbRough = mix(gbRough, WROUGH, wetF);
+            gbSpec = max(gbSpec, sa);
+        }
         if (craftHit && dbg == 0u) {
             // The aircraft's paint and metal (aircraft.rchit: roughness, metal, emission): a GGX
             // sun highlight, and the sky above and the land below mirrored by how smooth the
@@ -984,9 +1141,15 @@ void main() {
                     gr *= 1.8;
                     lostVar *= 3.2;
                 }
-            } else {
+            } else if (!puddleHit) {
                 float h0 = RIPPLE(q), hx = RIPPLE(q + vec2(e, 0.0)), hz = RIPPLE(q + vec2(0.0, e));
                 gr = vec2(hx - h0, hz - h0) / e;
+            }
+            // (rain on it: the rings of its drops)
+            float ringLost = 0.0;
+            if (rainHere > 0.0) {
+                float pxR = tSurf * 2.0 * g.camUp.w / float(size.y);
+                gr += rainRings(globeWater ? q : groundQ(ps), g.cloud.w, rainHere, pxR, ringLost);
             }
             float foam;
             if (globeWater) {
@@ -1014,7 +1177,7 @@ void main() {
             } else {
                 n = normalize(vec3(-gr.x, 1.0, -gr.y));
                 // foam and white water where it is shallow at the shore
-                foam = smoothstep(0.14, 0.02, wd) * smoothstep(0.35, 0.75, vnoise(q * 2.2 + vec2(0.4, 0.3) * tm) * 0.6 + vnoise(q * 7.0) * 0.4);
+                foam = puddleHit ? 0.0 : smoothstep(0.14, 0.02, wd) * smoothstep(0.35, 0.75, vnoise(q * 2.2 + vec2(0.4, 0.3) * tm) * 0.6 + vnoise(q * 7.0) * 0.4);
             }
             nDir = n;
             p = ps;
@@ -1038,6 +1201,13 @@ void main() {
                 float u1 = max(rnd(rng), 1e-6), u2 = rnd(rng);
                 vec2 gz = sqrt(-2.0 * log(u1)) * vec2(cos(6.2831853 * u2), sin(6.2831853 * u2)) * sqrt(lostVar);
                 nR = normalize(n - wtan * gz.x - wvd * gz.y);
+            }
+            if (ringLost > 0.0) {
+                // (rings smaller than a pixel: far rain-beaten water is matt, not a mirror)
+                float u1 = max(rnd(rng), 1e-6), u2 = rnd(rng);
+                vec2 gz = sqrt(-2.0 * log(u1)) * vec2(cos(6.2831853 * u2), sin(6.2831853 * u2)) * sqrt(ringLost);
+                vec3 ta = normalize(cross(nR, abs(nR.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0)));
+                nR = normalize(nR + ta * gz.x + cross(nR, ta) * gz.y);
             }
             vec3 R = reflect(dir, nR);
             float grazing = 0.0; // how nearly level the mirrored ray leaves (1 level .. 0 above ~12 degrees)
@@ -1084,7 +1254,7 @@ void main() {
                     refl = refl * Tr + hazeColor(R) * (1.0 - Tr);
                 }
             }
-            if (globeWater && cloudsOn() && (profSkip & 16u) == 0u) {
+            if ((globeWater || (puddleHit && globe())) && cloudsOn() && (profSkip & 16u) == 0u) {
                 // the clouds in the reflection (sky or far shore behind them)
                 // (seen steeply the water mirrors a few percent of the sky: its clouds in fewer steps)
                 vec4 cr = cloudMarch(p - g.planet.xyz, R, pl.t < 0.0 ? 1e30 : pl.t, F < 0.06 ? 10 : 20, rnd(rng));
@@ -1114,7 +1284,7 @@ void main() {
             vec3 foamCol = vec3(0.78) * (E * max(L.y, 0.0) / PI * sh + vec3(dot(skyUp, vec3(0.2126, 0.7152, 0.0722))));
             col = mix(col, foamCol, foam * 0.6);
             gbN = n;
-            gbAlb = mix(vec3(0.02, 0.04, 0.04), vec3(0.75), foam);
+            gbAlb = puddleHit ? alb : mix(vec3(0.02, 0.04, 0.04), vec3(0.75), foam);
             gbRough = 0.05;
             gbSpec = F;
             pl.t = tHit;
@@ -1139,6 +1309,22 @@ void main() {
             col = alb * 4.0 * (0.5 + 0.5 * max(ndl, 0.0)); // ground layer codes (tri.rchit)
         } else if (dbg == 10u) {
             col = alb / PI * E * max(ndl, 0.0) * sh + alb * amb * ao; // diffuse only
+        } else if (dbg == 12u) {
+            // The wind (wind.glsl), key 6: how hard it blows where this point stands, from blue
+            // (a lull, still air) through green (the mean wind) to yellow and red (a gust of
+            // twice the mean); and specks that drift downwind at the wind's own speed, the gusts with
+            // them: how it flows.
+            // (against twice the mean wind: the gusts and lulls of any wind use the whole scale;
+            // the title bar has the mean in m/s)
+            vec2 q = groundQ(p);
+            float x = clamp(windSpeed(q) / max(2.0 * g.wind.w * g.weather.w, 0.5), 0.0, 1.0) * 4.0;
+            vec3 heat = x < 1.0 ? mix(vec3(0.03, 0.06, 0.45), vec3(0.0, 0.55, 0.7), x)
+                      : x < 2.0 ? mix(vec3(0.0, 0.55, 0.7), vec3(0.1, 0.7, 0.1), x - 1.0)
+                      : x < 3.0 ? mix(vec3(0.1, 0.7, 0.1), vec3(0.95, 0.85, 0.05), x - 2.0)
+                      : mix(vec3(0.95, 0.85, 0.05), vec3(0.9, 0.08, 0.03), x - 3.0);
+            vec2 a = q - g.windB.xy;
+            float speck = smoothstep(0.86, 0.9, wnoise(a * 1.0, 1024)) + 0.7 * smoothstep(0.88, 0.92, wnoise(a * 4.0 + 3.7, 4096));
+            col = heat * (0.55 + 0.45 * max(ndl, 0.0) * sh) + vec3(0.9) * min(speck, 1.0) * (imp || mat != MAT_TERRAIN ? 0.0 : 1.0);
         }
     }
 
@@ -1172,6 +1358,9 @@ void main() {
         if (od > 1e-3) col = mix(col, vapourLight(), 1.0 - exp(-od));
     }
     // Clouds in front of whatever the ray found (sky or ground), jittered per pixel and frame.
+    // Falling rain: under the clouds. From below it is in front of them, from above behind.
+    bool underCloud = length(g.planet.xyz) - R_GROUND < LOW_BASE + 200.0;
+    if (dbg == 0u && !underCloud) col = rainVeil(col, org - g.planet.xyz, dir, pl.t < 0.0 ? 1e30 : pl.t, rnd(rng));
     if (globe() && dbg == 0u && cloudsOn() && (uint(g.params.x) & 8u) == 0u) {
         vec4 cl = cloudMarch(-g.planet.xyz, dir, pl.t < 0.0 ? 1e30 : pl.t, 40, rnd(rng));
         col = col * cl.a + cl.rgb;
@@ -1184,6 +1373,7 @@ void main() {
         }
         if (cloudsOn()) col = forestClouds(col, org - g.planet.xyz, dir, pl.t, 40, rnd(rng));
     }
+    if (dbg == 0u && underCloud) col = rainVeil(col, org - g.planet.xyz, dir, pl.t < 0.0 ? 1e30 : pl.t, rnd(rng));
     // The afterburner's flame and the vapour round the aircraft, in front of it all.
     if (craftOn() && dbg == 0u) {
         vec4 cv = craftVolumes(org, dir, pl.t < 0.0 ? 1e30 : pl.t, rnd(rng));
@@ -1201,7 +1391,7 @@ void main() {
         vec2 sz = vec2(size);
         vec2 cur = projectPx(X, g.camPos, g.camRight, g.camUp, g.camFwd, sz);
         // (the aircraft moves with the camera, not with the land: where this point of it was)
-        vec4 Xp = craftHit ? vec4(dot(g.acPrev0.xyz, X.xyz) + g.acPrev0.w, dot(g.acPrev1.xyz, X.xyz) + g.acPrev1.w, dot(g.acPrev2.xyz, X.xyz) + g.acPrev2.w, 1.0) : X;
+        vec4 Xp = craftHit ? vec4(dot(g.acPrev0.xyz, X.xyz) + g.acPrev0.w, dot(g.acPrev1.xyz, X.xyz) + g.acPrev1.w, dot(g.acPrev2.xyz, X.xyz) + g.acPrev2.w, 1.0) : X - vec4(hitMotion * X.w, 0.0);
         vec2 prev = projectPx(Xp, g.prevPos, g.prevRight, g.prevUp, g.prevFwd, sz);
         imageStore(motionImg, ivec2(px), vec4(prev - cur, 0.0, 0.0));
         imageStore(viewzImg, ivec2(px), vec4(pl.t < 0.0 ? 10.0 * farRay() : pl.t * dot(dir, g.camFwd.xyz)));

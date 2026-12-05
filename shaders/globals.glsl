@@ -53,6 +53,12 @@ struct Globals {
     vec4 sandB;     //   xy where the camera is within a square of the micro ground (m east, m north: globe/micro.rs in_square)
     vec4 plume[32];  // sand blown off the dunes' crests (globe/sand.rs): xyz where a plume leaves the crest (camera frame), w its strength 0..1 (0: no more)
     vec4 plumeB[32]; //   xyz the way it blows (unit, level), w its length (m)
+    vec4 wind;      // the wind near the ground where the camera is (weather.rs): xyz the way it blows (camera frame, unit, level), w its speed 10 m up (m/s)
+    vec4 weather;   // x the weather asked for round the camera, 0 fair .. 1 a storm (--weather, key Y: the clouds build, and the rain is theirs; weatherC.x: how much of it holds), y gustiness 0..1, z 1 = rain is drawn close up, w how hard the plants are blown 0..1 (--wind-sway)
+    vec4 windB;     //   xy how far the gusts have travelled (m east, m north, modulo 1024), z the sway's clock (s, wraps at 1024), w SI_WIND_DBG (wind.glsl windDbg)
+    vec4 weatherC;  //   the globe, key Y: its weather map is read this far off (rad): xy east and north as it stood, zw as it is coming to stand (weatherD.x)
+    vec4 weatherB;  // xy where the camera is on the ground (m east, m north, each modulo 1024: puddles and ripples are fixed to the ground), z frame time (s), w the camera's height (m over the sea; the scene's y outside the globe)
+    vec4 weatherD;  //   x how far the globe's weather has come from weatherC.xy to .zw (0..1); y the forest scenes: how much of the weather asked for holds (0..1)
 };
 
 // Sub-pixel jitter for TAA / DLSS: Halton(2,3), 32-frame cycle, in [0,1)^2 (mirrored in dlss.rs).

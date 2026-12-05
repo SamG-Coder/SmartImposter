@@ -21,6 +21,7 @@ struct HitPayload {
     vec3 wtan;    // globe water: world direction of the first Earth-fixed coordinate (pl.trans.xy)
     float wlevel; // globe water: height of the water surface above this point (m)
     float wfloor; // globe water: depth of the sea floor (m, ETOPO; coastal vs open-ocean water)
+    vec3 motion;  // how far the hit point has moved since the frame before (world; what the wind moves), else 0
 };
 
 // Impostor hit attributes passed from the intersection to the closest-hit shader.
@@ -88,6 +89,8 @@ struct InstInfo {
     vec3 center;  // tree bounding-sphere centre (world)
     uint data;    // tree index (24 bits) | variant (bits 24..31)
     uint flags;   // bit 0: the tree also has mesh instances (renderer.rs INST_HAS_MESH); bits 1..4: dryness; 5..8: foliage look; from bit 9: which part of the plant
+    vec3 base;    // a plant's part: the plant's foot (world)
+    float hgt;    //   and its height (m; 0: nothing the wind moves): wind.comp
 };
 uint instVariant(uint data) { return data >> 24; }
 

@@ -1249,6 +1249,13 @@ impl Micro {
 
 /// Where the camera is on the squares' grid, within a square (m east, m north): globe.rchit
 /// draws the dune's ripples beyond the squares in step with them.
+/// Where the camera is on the ground: metres east and north in the micro ground's frame, each
+/// modulo 1024 (main.rgen groundQ: puddles and the rings of rain are fixed to the ground).
+pub fn on_ground(cam: DVec3) -> [f32; 2] {
+    let (x, z) = Frame::at(cam).local(cam);
+    [x.rem_euclid(1024.0) as f32, z.rem_euclid(1024.0) as f32]
+}
+
 pub fn in_square(cam: DVec3) -> [f32; 2] {
     let (x, z) = Frame::at(cam).local(cam);
     [x.rem_euclid(TILE as f64) as f32, z.rem_euclid(TILE as f64) as f32]
