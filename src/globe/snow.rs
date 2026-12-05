@@ -53,16 +53,20 @@ pub fn temperature(lat: f64, lon: f64, elev: f32, winter_n: f32) -> (f32, f32) {
     let hemi = (lat / 8.0).clamp(-1.0, 1.0);
     let winter = winter_n * hemi;
     let depth = (2.0 + 14.0 * sl.powf(1.2)) * (0.55 + 0.45 * (hemi * 0.5 + 0.5));
+    let europe = blob(lat, lon, 55.0, 5.0, 16.0, 35.0);
+    let pacific = blob(lat, lon, 50.0, -127.0, 12.0, 8.0);
     let ann = 27.0 - 40.0 * sl.powf(2.2)
-        + 7.0 * blob(lat, lon, 55.0, 5.0, 16.0, 35.0)
+        + 7.0 * europe
         + 12.0 * blob(lat, lon, 33.0, 88.0, 7.0, 16.0)
         + 8.0 * blob(lat, lon, 40.0, -110.0, 9.0, 9.0)
         + 9.0 * blob(lat, lon, -19.0, -67.5, 8.0, 5.0);
-    let dev = 9.0 * blob(lat, lon, 54.0, -2.0, 12.0, 16.0) + 16.0 * blob(lat, lon, 50.0, -127.0, 12.0, 8.0)
+    let dev = 9.0 * blob(lat, lon, 54.0, -2.0, 12.0, 16.0) + 16.0 * pacific
         - 8.0 * blob(lat, lon, 50.0, -98.0, 14.0, 26.0)
         - 10.0 * blob(lat, lon, 62.0, 110.0, 14.0, 40.0);
+    // the northern lands' summer (snow.glsl climateTemp): warmer than the zonal mean
+    let land = 7.0 * smoothstep(48.0, 58.0, lat) * (1.0 - smoothstep(66.0, 74.0, lat)) * (1.0 - europe - pacific).max(0.0);
     let lapse = (0.0056 + 0.0009 * smoothstep(0.2, 0.6, sl)) * elev.max(0.0);
-    (ann - depth * winter + dev * winter.max(0.0) - lapse, ann + depth - lapse)
+    (ann - depth * winter + dev * winter.max(0.0) + land * (-winter).max(0.0) - lapse, ann + depth + land - lapse)
 }
 
 /// How much of the ground lies under snow, 0..1 (snow.glsl snowCover).
@@ -101,5 +105,16 @@ mod tests {
         assert!(cover(33.0, 88.0, 4600.0, jul) < 0.05);
         assert!(cover(-36.5, 148.3, 1900.0, jul) > 0.8);
         assert!(cover(-37.8, 145.0, 30.0, jul) == 0.0);
+        // The Arctic foothills of Alaska (Toolik, 720 m) are green tundra from June to September
+        // and white in winter; the Brooks Range above them keeps its snow from about 2000 m
+        let jun = winter_north(crate::globe::sky::parse_utc("2026-06-21").unwrap());
+        assert!(cover(68.64, -149.57, 720.0, jun) == 0.0);
+        assert!(cover(68.64, -149.57, 720.0, jul) == 0.0);
+        assert!(cover(68.64, -149.57, 720.0, jan) > 0.99);
+        assert!(cover(68.4, -149.5, 2000.0, jul) > 0.9);
+        // the Siberian and Canadian tundra and taiga in July, Greenland's ice in June
+        assert!(cover(69.3, 88.2, 60.0, jul) == 0.0);
+        assert!(cover(68.3, -133.5, 70.0, jul) == 0.0);
+        assert!(cover(72.0, -40.0, 2500.0, jun) > 0.9);
     }
 }
