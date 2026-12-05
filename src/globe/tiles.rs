@@ -387,7 +387,9 @@ pub fn build_tile(id: TileId, terrain: &Terrain) -> TileMesh {
             let (wlat, wlon) = super::dem::cover_warp(lat, lon);
             if let Some(f) = terrain.cover.fractions_k(wlat, wlon, (2.2 * cell).max(24.0), 3) {
                 // the last byte: the biome number (biomes.rs), picks the ground scans (globe.rchit)
-                let biome = terrain.biome(lat, lon) as f32 / 255.0;
+                // (and in its upper four bits the sub-biome, forest.rs SUBS: at most 15 of them.
+                // The byte before it says that there is land cover here at all, and stays 1.)
+                let biome = (terrain.biome(lat, lon) as u32 & 15 | (terrain.sub_biome(lat, lon) as u32 & 15) << 4) as f32 / 255.0;
                 cover[c] = [pack(&f[0..4]), pack(&f[4..8]), pack(&[f[8], f[9], 1.0, biome])];
             }
         }

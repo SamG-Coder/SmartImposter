@@ -1779,11 +1779,15 @@ impl Renderer {
                     sp.heath = sp.shrubs.clone();
                 }
                 sp.biomes = vec![u16::MAX; r.imp_infos.len()];
+                sp.names = vec![String::new(); r.imp_infos.len()];
                 for s in &r.catalog.species {
                     let m = crate::globe::forest::understory_biomes(&s.name);
                     for v in s.variants.clone() {
                         if let Some(b) = sp.biomes.get_mut(v) {
                             *b = m;
+                        }
+                        if let Some(n) = sp.names.get_mut(v) {
+                            *n = s.name.clone();
                         }
                     }
                 }

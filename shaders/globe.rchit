@@ -187,6 +187,13 @@ float gSand = 0.0;
 // `biome`: RESOLVE biome number (biomes.rs); `sea`: the water at the shore / over the bed is sea.
 // `coast` (0..1): within a beach's width of the water (only there is bare ground a beach).
 // `floorM`: the sea floor's depth there (m, ETOPO): the bed of a pond or a sheltered bay is mud.
+// The place's sub-biome (forest.rs SUBS; 0: the biome's own), set in main() before the ground
+// is asked for: 1 wet tropical forest, 2 tropical dry thicket, 3 pine and oak of a dry
+// mountain, 4 European beech forest, 5 dark spire forest of the Pacific mountains, 6 pine and
+// spruce taiga, 7 African bushveld, 8 tallgrass prairie, 9 subtropical marsh, 10 dry puna,
+// 11 tussock tundra, 12 Mediterranean scrub and pine, 13 Sonoran upland, 14 mangrove thicket.
+int gSub = 0;
+
 vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout vec3 n, float footprint, float bed, float shore, float coast, float floorM, int biome, bool sea, out float ao) {
     float slope = 1.0 - max(dot(n, up), 0.0);
     vec2 q = uvm;
@@ -714,7 +721,13 @@ void main() {
     for (int c = 0; c < 3; ++c) {
         uint b = tri[c] * 12u;
         // the biome is a category: the nearest vertex's, not a blend
-        if (w[c] > bw) { bw = w[c]; biomeF = unpackUnorm4x8(floatBitsToUint(V.v[b + 9u])).w * 255.0; }
+        if (w[c] > bw) {
+            bw = w[c];
+            // (one byte: the biome in its lower four bits, the sub-biome in its upper four)
+            int cat = int(unpackUnorm4x8(floatBitsToUint(V.v[b + 9u])).w * 255.0 + 0.5);
+            biomeF = float(cat & 15);
+            gSub = cat >> 4;
+        }
         n += vec3(V.v[b + 3u], V.v[b + 4u], V.v[b + 5u]) * w[c];
         elev += V.v[b + 6u] * w[c];
         A += unpackUnorm4x8(floatBitsToUint(V.v[b + 7u])) * w[c];
@@ -947,6 +960,32 @@ void main() {
         }
         // (under tropical trees no ground shows: ferns, seedlings and vines cover it, dark green)
         if (biome == 1 || biome == 14) alb = mix(alb, vec3(0.028, 0.046, 0.018) * (0.7 + 0.6 * fbmN(uvm * 0.4 + 3.0, 2)), 0.75 * smoothstep(0.25, 0.7, A.x) * (1.0 - snowS));
+        // The sub-biomes' floors (forest.rs SUBS), as the real places have them:
+        // (a dry forest's thicket closes over grey-brown litter: no sand, no bare tan soil)
+        if (gSub == 2) alb = mix(alb, vec3(0.040, 0.042, 0.024) * (0.7 + 0.6 * fbmN(uvm * 0.5 + 9.0, 2)), 0.85 * smoothstep(0.1, 0.45, A.x) * (1.0 - snowS));
+        // (a dry mountain's pines: its meadows are tan by June, and under the pines bare
+        // gravel and needles, no green)
+        if (gSub == 3) alb = mix(alb, dot(alb, vec3(0.3, 0.5, 0.2)) * vec3(1.3, 1.08, 0.72), 0.6 * (1.0 - snowS));
+        // (beech: last year's leaves, copper brown, and next to nothing growing through them)
+        if (gSub == 4) alb = mix(alb, vec3(0.085, 0.048, 0.024) * (0.7 + 0.6 * fbmN(uvm * 0.6 + 4.0, 2)), 0.7 * smoothstep(0.3, 0.7, A.x) * (1.0 - snowS));
+        // (taiga: green to the ground, moss and bilberry; no sand shows between its trees)
+        if (gSub == 6) alb = mix(alb, vec3(0.036, 0.052, 0.022) * (0.7 + 0.6 * fbmN(uvm * 0.5 + 2.0, 2)), 0.7 * smoothstep(0.15, 0.5, A.x) * (1.0 - snowS));
+        // (bushveld: red earth between the tufts)
+        if (gSub == 7) alb = mix(alb, dot(alb, vec3(0.3, 0.5, 0.2)) * vec3(1.45, 0.82, 0.5), 0.55 * (1.0 - snowS));
+        // (tallgrass prairie in June: green, with last year's tan through it)
+        if (gSub == 8) alb = mix(alb, vec3(0.062, 0.082, 0.030) * (0.75 + 0.5 * fbmN(uvm * 0.3 + 6.0, 2)), 0.65 * (1.0 - smoothstep(0.3, 0.7, A.x)) * (1.0 - snowS));
+        // (a marsh: dark wet peat under the sawgrass, never sand)
+        if (gSub == 9) alb = mix(alb, vec3(0.034, 0.038, 0.020) * (0.7 + 0.6 * fbmN(uvm * 0.5 + 8.0, 2)), 0.7 * (1.0 - snowS));
+        // (the puna's dry season: straw and tan, nothing green)
+        if (gSub == 10) alb = mix(alb, dot(alb, vec3(0.3, 0.5, 0.2)) * vec3(1.32, 1.08, 0.66), 0.75 * (1.0 - snowS));
+        // (tundra: olive and brown, a mat of sedge and dwarf shrub, never a lawn)
+        if (gSub == 11) alb = mix(alb, vec3(0.058, 0.062, 0.030) * (0.7 + 0.6 * fbmN(uvm * 0.8 + 1.0, 3)), 0.65 * (1.0 - snowS));
+        // (Mediterranean hills: grey-brown stony ground, no yellow sward, no pink)
+        if (gSub == 12) alb = mix(alb, dot(alb, vec3(0.3, 0.5, 0.2)) * vec3(1.06, 0.96, 0.82), 0.65 * (1.0 - snowS));
+        // (the Sonoran uplands: tan-brown gravel and stones, salmon from the air; no sand sheet)
+        if (gSub == 13) alb = mix(alb, dot(alb, vec3(0.3, 0.5, 0.2)) * vec3(1.12, 0.84, 0.62) * (0.8 + 0.4 * fbmN(uvm * 1.5 + 5.0, 3)), 0.7 * (1.0 - snowS));
+        // (mangroves stand in mud)
+        if (gSub == 14) alb = mix(alb, vec3(0.042, 0.042, 0.028) * (0.7 + 0.6 * fbmN(uvm * 0.5 + 7.0, 2)), 0.7 * (1.0 - snowS));
         float damp = max(smoothstep(1.2 + 0.6 * nW0, 0.0, sd), seaSide ? 0.75 * smoothstep(4.5 + 3.0 * nW0, 0.6, sd) : 0.0);
         // (wet coral sand is a shade darker, not brown)
         // (wet coral sand: darker and warmer by a third where the last wave ran up, drying
@@ -1013,7 +1052,10 @@ void main() {
         float canopy = A.x * 0.85 * (1.0 - kept);
         // (a snowed-in forest from afar: dark crowns loaded with white, bare ones with the white
         // ground showing through)
-        alb = mix(alb, mix(vec3(0.040, 0.062, 0.024), vec3(0.25, 0.27, 0.29), snowClim), canopy);
+        // (the sub-biomes' crowns from far off: the wet tropics and the spire forests are
+        // darker and bluer than a temperate wood, a beech forest a deeper green)
+        vec3 crown = gSub == 1 ? vec3(0.024, 0.047, 0.019) : gSub == 2 ? vec3(0.034, 0.050, 0.020) : gSub == 5 ? vec3(0.018, 0.036, 0.024) : gSub == 4 ? vec3(0.032, 0.056, 0.021) : gSub == 6 ? vec3(0.022, 0.040, 0.024) : gSub == 9 ? vec3(0.026, 0.040, 0.018) : gSub == 14 ? vec3(0.020, 0.040, 0.018) : gSub == 12 ? vec3(0.030, 0.045, 0.022) : vec3(0.040, 0.062, 0.024);
+        alb = mix(alb, mix(crown, vec3(0.25, 0.27, 0.29), snowClim), canopy);
         ao = mix(ao, 0.55, canopy);
         snowS *= 1.0 - canopy;
     }

@@ -520,6 +520,14 @@ impl Terrain {
         })
     }
 
+    /// The sub-biome at lat / lon (forest.rs SUBS; 0: the biome's own).
+    pub fn sub_biome(&self, lat: f64, lon: f64) -> u8 {
+        if std::env::var("SI_NO_SUB").is_ok() {
+            return 0;
+        }
+        self.biomes.as_ref().map(|b| b.sub(lat, lon)).unwrap_or(0)
+    }
+
     /// RESOLVE biome number at lat / lon (biomes.rs; 0 = none or no biome data).
     pub fn biome(&self, lat: f64, lon: f64) -> u8 {
         let b = self.biomes.as_ref().map(|b| b.biome(lat, lon)).unwrap_or(0);

@@ -989,6 +989,17 @@ impl App {
                     geo.frame = globe::scene::frame_at(geo.ecef);
                     geo.prev = None;
                     s.cam.pos = Vec3::ZERO;
+                    // (and the hour: 10:30 by the sun at each view's own place, unless a time is
+                    // given. One clock for views round the world had Spain at dusk in a run
+                    // that began in Alaska.)
+                    if self.args.time.is_none() {
+                        geo.time = globe::sky::parse_utc("2026-06-21").unwrap() + (10.5 - v[1] as f64 / 15.0).rem_euclid(24.0) * 3600.0;
+                    }
+                    // (--weather: that weather of the globe's own is looked for again from the
+                    // new place, below)
+                    s.weather_want = None;
+                    s.weather_note.clear();
+                    s.weather_off = [[0.0; 2]; 2];
                 }
                 _ => s.cam.pos = Vec3::new(v[0], s.r.world.surface_at(v[0], v[2]) + v[1], v[2]),
             }

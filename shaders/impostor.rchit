@@ -43,7 +43,9 @@ void main() {
         vec3 dw = windWarp(xA, wU, wseed, hgtW) - windWarpAt(xA, wU0, wseed, hgtW, windClockPrev());
         if ((windDbg() & 4u) == 0u) pl.motion = fromGround(dl) * yHit + mat3(gl_ObjectToWorldEXT) * ((Mw / wsc) * dw);
     }
-    vec3 n = normalize(mat3(gl_ObjectToWorldEXT) * (plantMatrix(pr) * nP));
+    // (by the inverse transpose: a plant may be drawn up or squat, forest.rs SUBS)
+    mat3 Mn = plantMatrix(pr);
+    vec3 n = normalize(mat3(gl_ObjectToWorldEXT) * (Mn[0] * (nP.x / dot(Mn[0], Mn[0])) + Mn[1] * (nP.y / dot(Mn[1], Mn[1])) + Mn[2] * (nP.z / dot(Mn[2], Mn[2]))));
     // Grass and ferns have no bark (bmin.w = 1): pale / dry blades must not be classified as bark.
     // Otherwise: bark is grey-brown (g/r ~ 0.78); every leaf variant has g/r > 1.
     // Rocks, logs and cacti (bmin.w = 2) are solid: never foliage, however green.

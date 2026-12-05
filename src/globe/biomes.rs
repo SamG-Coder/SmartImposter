@@ -38,6 +38,8 @@ pub struct Biomes {
     grid: Vec<u16>,
     /// ECO_ID -> biome number
     biome_of: Vec<u8>,
+    /// ECO_ID -> sub-biome (forest.rs SUBS; 0: the biome's own)
+    sub_of: Vec<u8>,
 }
 
 impl Biomes {
@@ -60,20 +62,34 @@ impl Biomes {
         let grid: Vec<u16> = bytemuck::pod_collect_to_vec(&raw);
         let table: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("eco_table.json")).context("eco_table.json")?)?;
         let mut biome_of = vec![0u8; 65536];
+        let mut sub_of = vec![0u8; 65536];
+        let mut subs = std::collections::BTreeMap::<u8, usize>::new();
         if let Some(m) = table.as_object() {
             for (k, v) in m {
                 let Ok(id) = k.parse::<usize>() else { continue };
                 biome_of[id] = v.get(0).and_then(|x| x.as_u64()).unwrap_or(0) as u8;
+                // (the table's realm and ecoregion name: which of a biome's sub-biomes this is)
+                let text = |i: usize| v.get(i).and_then(|x| x.as_str()).unwrap_or("");
+                sub_of[id] = super::forest::sub_index(biome_of[id], text(1), text(2));
+                if sub_of[id] != 0 {
+                    *subs.entry(sub_of[id]).or_default() += 1;
+                }
             }
         }
-        println!("Biomes: RESOLVE ecoregions {}x{} grid", w, h);
-        Ok(Some(Biomes { w, h, grid, biome_of }))
+        println!("Biomes: RESOLVE ecoregions {}x{} grid; sub-biomes {}", w, h, subs.iter().map(|(s, n)| format!("{} ({n} ecoregions)", super::forest::SUBS[*s as usize].name)).collect::<Vec<_>>().join(", "));
+        Ok(Some(Biomes { w, h, grid, biome_of, sub_of }))
     }
 
     fn cell(&self, lat: f64, lon: f64) -> (usize, usize) {
         let x = (((lon + 180.0).rem_euclid(360.0)) / 360.0 * self.w as f64) as usize;
         let y = ((90.0 - lat) / 180.0 * self.h as f64) as usize;
         (x.min(self.w - 1), y.min(self.h - 1))
+    }
+
+    /// The sub-biome at lat / lon (forest.rs SUBS; 0: the biome's own): its ecoregion's.
+    pub fn sub(&self, lat: f64, lon: f64) -> u8 {
+        let (x, y) = self.cell(lat, lon);
+        self.sub_of[self.grid[y * self.w + x] as usize]
     }
 
     /// Biome number at lat / lon (0 = none).

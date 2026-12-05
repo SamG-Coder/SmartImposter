@@ -174,7 +174,11 @@ void main() {
     PlantRec pr = plants[tree];
     mat3 M = plantMatrix(pr);
     float s2 = dot(M[0], M[0]); // uniform scale squared
-    mat3 Minv = transpose(M) / s2;
+    // (a plant may be drawn up or squat: a sub-biome's thicket is half as tall as its scan and
+    // as wide, forest.rs SUBS. Its axes stay square to each other, so the inverse is each axis
+    // over its own length squared. One scale for all three bent the rays through any plant
+    // that was not: crowns stretched into the sky.)
+    mat3 Minv = transpose(mat3(M[0] / dot(M[0], M[0]), M[1] / dot(M[1], M[1]), M[2] / dot(M[2], M[2])));
     vec3 po = plantOrigin(pr);
     uint vid = plantVariant(pr); // atlas slot = plant variant
     ImpostorInfo info = imps[vid];
