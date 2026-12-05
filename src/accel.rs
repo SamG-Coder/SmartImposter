@@ -209,6 +209,8 @@ pub const INSTANCE_SIZE: usize = std::mem::size_of::<vk::AccelerationStructureIn
 pub struct Tlas {
     pub accel: Accel,
     pub instances: Buffer,
+    /// the instances as the wind has them this frame (wind.comp writes them from `instances`)
+    pub blown: Buffer,
     scratch: Buffer,
     scratch_addr: u64,
     pub capacity: u32,
@@ -219,9 +221,15 @@ impl Tlas {
         let capacity = capacity.max(16);
         let instances = gpu.create_buffer(
             capacity as u64 * INSTANCE_SIZE as u64,
-            vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR,
+            vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR | vk::BufferUsageFlags::STORAGE_BUFFER,
             MemoryLocation::CpuToGpu,
             "tlas instances",
+        )?;
+        let blown = gpu.create_buffer(
+            capacity as u64 * INSTANCE_SIZE as u64,
+            vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR | vk::BufferUsageFlags::STORAGE_BUFFER,
+            MemoryLocation::GpuOnly,
+            "tlas instances in the wind",
         )?;
         let geom = [Self::geometry(instances.addr)];
         let info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
@@ -238,7 +246,7 @@ impl Tlas {
         let align = gpu.rt.scratch_alignment.max(256);
         let scratch = gpu.create_buffer(size.build_scratch_size + align, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::GpuOnly, "tlas scratch")?;
         let scratch_addr = align_up(scratch.addr, align);
-        Ok(Self { accel, instances, scratch, scratch_addr, capacity })
+        Ok(Self { accel, instances, blown, scratch, scratch_addr, capacity })
     }
 
     fn geometry(addr: u64) -> vk::AccelerationStructureGeometryKHR<'static> {
@@ -260,8 +268,9 @@ impl Tlas {
         }
     }
 
-    pub fn cmd_build(&self, gpu: &Gpu, cb: vk::CommandBuffer, count: u32) {
-        let geom = [Self::geometry(self.instances.addr)];
+    /// `blown`: from the instances as the wind pass has just written them.
+    pub fn cmd_build(&self, gpu: &Gpu, cb: vk::CommandBuffer, count: u32, blown: bool) {
+        let geom = [Self::geometry(if blown { self.blown.addr } else { self.instances.addr })];
         let info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
             .ty(vk::AccelerationStructureTypeKHR::TOP_LEVEL)
             .flags(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE)
@@ -272,8 +281,8 @@ impl Tlas {
         let range = [vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(count)];
         gpu.memory_barrier(
             cb,
-            vk::PipelineStageFlags2::HOST | vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR,
-            vk::AccessFlags2::HOST_WRITE | vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR,
+            vk::PipelineStageFlags2::HOST | vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR | vk::PipelineStageFlags2::COMPUTE_SHADER,
+            vk::AccessFlags2::HOST_WRITE | vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR | vk::AccessFlags2::SHADER_WRITE,
             vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR,
             vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR | vk::AccessFlags2::ACCELERATION_STRUCTURE_WRITE_KHR,
         );
@@ -290,6 +299,7 @@ impl Tlas {
     pub fn destroy(&mut self, gpu: &Gpu) {
         destroy_accel(gpu, &mut self.accel);
         gpu.destroy_buffer(&mut self.instances);
+        gpu.destroy_buffer(&mut self.blown);
         gpu.destroy_buffer(&mut self.scratch);
     }
 }

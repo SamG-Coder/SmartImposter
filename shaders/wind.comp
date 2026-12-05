@@ -1,0 +1,71 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_scalar_block_layout : require
+// The wind on the near plants' meshes. A plant near the camera is its parts as instances of the
+// top level structure (renderer.rs): the body (trunk and limbs) and some hundreds of leafy boughs,
+// each a mesh that grows from its own origin along its own y. Every frame this pass takes the
+// instances as they stand at rest and writes them as the wind has them (wind.glsl, the same
+// functions that bend the plant's impostor, so the two lean alike where one gives way to the
+// other):
+// - the whole plant sheared from its foot by its lean;
+// - each bough turned about the place it grows from, so that its middle is where the boughs'
+//   own motion puts it: the tip moves twice as far, the foot stays on its limb.
+// The structure is then built from what is written here. Nothing comes back to the CPU.
+
+layout(local_size_x = 64) in;
+#include "shared.glsl"
+#include "globals.glsl"
+struct InstInfo { vec3 center; uint data; uint flags; vec3 base; float hgt; };
+// (an instance: 12 floats of its transform by rows, then its index and mask, its hit records and
+// flags, and its structure's address: 16 words)
+layout(set = 0, binding = 0, scalar) readonly buffer Rest { uint rest[]; };
+layout(set = 0, binding = 1, scalar) writeonly buffer Blown { uint blown[]; };
+layout(set = 0, binding = 2, scalar) readonly buffer Insts { InstInfo insts[]; };
+layout(set = 0, binding = 3) uniform GlobalsUBO { Globals g; };
+#include "wind.glsl"
+
+layout(push_constant) uniform PC { uint count; } pc;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.count) return;
+    uint o = i * 16u;
+    for (uint k = 12u; k < 16u; ++k) blown[o + k] = rest[o + k];
+    InstInfo ii = insts[i];
+    // (hgt 0: the ground, rocks, whatever the wind does not move)
+    if (ii.hgt == 0.0) {
+        for (uint k = 0u; k < 12u; ++k) blown[o + k] = rest[o + k];
+        return;
+    }
+    vec4 r0 = vec4(uintBitsToFloat(rest[o]), uintBitsToFloat(rest[o + 1u]), uintBitsToFloat(rest[o + 2u]), uintBitsToFloat(rest[o + 3u]));
+    vec4 r1 = vec4(uintBitsToFloat(rest[o + 4u]), uintBitsToFloat(rest[o + 5u]), uintBitsToFloat(rest[o + 6u]), uintBitsToFloat(rest[o + 7u]));
+    vec4 r2 = vec4(uintBitsToFloat(rest[o + 8u]), uintBitsToFloat(rest[o + 9u]), uintBitsToFloat(rest[o + 10u]), uintBitsToFloat(rest[o + 11u]));
+    mat3 Lm = transpose(mat3(r0.xyz, r1.xyz, r2.xyz)); // columns: where the part's own axes point
+    vec3 t = vec3(r0.w, r1.w, r2.w);
+    // (the plant's seed as impostor.rint has it)
+    uint wseed = ((rest[o + 12u] >> 11) & 0x1FFFu) ^ ((ii.data & 0xFFFFFFu) * 2654435761u);
+    float U = windSpeed(groundQ(ii.base));
+    if ((ii.flags >> 9) > 0u && ii.hgt > 0.0) {
+        vec3 b = Lm[1] * 0.4; // from its foot to its middle
+        float bl = max(length(b), 0.05);
+        vec3 bh = b / bl;
+        vec3 dlt = windWarp(t + b - ii.base, U, wseed, ii.hgt);
+        vec3 perp = dlt - bh * dot(dlt, bh);
+        float ang = length(perp) / bl;
+        if (ang > 1e-5) {
+            vec3 ax = normalize(cross(bh, perp));
+            float c = cos(ang), s = sin(ang);
+            mat3 K = mat3(0.0, ax.z, -ax.y, -ax.z, 0.0, ax.x, ax.y, -ax.x, 0.0);
+            Lm = (mat3(c) + s * K + (1.0 - c) * outerProduct(ax, ax)) * Lm;
+        }
+    }
+    // (hgt < 0: a square of the lawn's blades)
+    vec3 l = fromGround(ii.hgt < 0.0 ? windLeanSward(groundQ(ii.base), U) : windLean(U, wseed, ii.hgt));
+    Lm[0] += l * Lm[0].y;
+    Lm[1] += l * Lm[1].y;
+    Lm[2] += l * Lm[2].y;
+    t += l * (t.y - ii.base.y);
+    blown[o] = floatBitsToUint(Lm[0].x); blown[o + 1u] = floatBitsToUint(Lm[1].x); blown[o + 2u] = floatBitsToUint(Lm[2].x); blown[o + 3u] = floatBitsToUint(t.x);
+    blown[o + 4u] = floatBitsToUint(Lm[0].y); blown[o + 5u] = floatBitsToUint(Lm[1].y); blown[o + 6u] = floatBitsToUint(Lm[2].y); blown[o + 7u] = floatBitsToUint(t.y);
+    blown[o + 8u] = floatBitsToUint(Lm[0].z); blown[o + 9u] = floatBitsToUint(Lm[1].z); blown[o + 10u] = floatBitsToUint(Lm[2].z); blown[o + 11u] = floatBitsToUint(t.z);
+}

@@ -53,7 +53,11 @@ bool cloudsOn() { return g.cloud.y > 0.5; }
 // footprint (no speckle from noise finer than a pixel), and the fine erosion fades out where its
 // billows are smaller than a pixel (from far away, or high above, a cumulus field is its shapes).
 float cFoot = 0.0;
+#ifdef CLOUDS_NO_RT
+float cloudPixAngle() { return 2.0 * g.camUp.w / 1080.0; } // (resolve.comp: the rain's rate at the camera)
+#else
 float cloudPixAngle() { return 2.0 * g.camUp.w / float(gl_LaunchSizeEXT.y); }
+#endif
 // the forest scenes (not the globe)
 bool cloudsLocal() { return g.planet.w < 0.5; }
 // The forest scenes: the share of the light on it that the scene's ground sends back up, onto
@@ -87,13 +91,30 @@ float cremap(float v, float lo, float hi, float nlo, float nhi) { return nlo + (
 
 // Wind (km of drift) and the time axis of the evolving noise: the layers drift with the westerly
 // / trade winds of their latitude (slower aloft for the low layer), and shapes change over minutes.
-float cloudTime() { return g.cloud.w; } // seconds of animation (main.rs State.clock)
+// (cTimeShift: the clouds as they stood that many seconds ago or hence: groundWet asks where the
+// rain has been)
+float cTimeShift = 0.0;
+float cloudTime() { return g.cloud.w + cTimeShift; } // seconds of animation (main.rs State.clock)
 vec3 cloudDrift(vec3 e, float speed) {
     vec3 u = normalize(e);
     vec3 east = normalize(cross(vec3(0.0, 0.0, 1.0), u) + vec3(1e-5, 0.0, 0.0));
     float lat = abs(u.z);
     float dirSign = lat > 0.5 ? 1.0 : -1.0; // westerlies poleward of 30 degrees, easterly trades within
     return east * dirSign * speed * cloudTime() * 1e-3;
+}
+
+// Weather that is asked for (g.weather.x, 0..1: --weather, key Y) on top of what a place has:
+// the cumulus fields thicken and close (to ~0.35), a deep layer of rain cloud with altostratus over
+// it (to ~0.65), and from there towers: showers and thunderstorms. The clouds are what changes;
+// rain, wind and wet ground follow from them (rainRate). `sys`: the fields' own unevenness.
+vec4 weatherForced(vec4 W, float sys, float f) {
+    if (f <= 0.0) return W;
+    float cov = mix(W.x, 0.62 + 0.34 * smoothstep(0.6, 1.0, f), smoothstep(0.0, 0.6, f)) + (sys - 0.5) * (0.08 + 0.3 * f);
+    // (a deep layer: flatter and more even than cumulus; then towers)
+    float type = mix(mix(W.y, 0.3, smoothstep(0.15, 0.5, f)), 1.0, smoothstep(0.6, 0.95, f) * smoothstep(0.2, 0.6, sys + 0.3 * f));
+    float mid = max(W.z, 0.85 * smoothstep(0.25, 0.6, f) * (0.6 + 0.4 * sys));
+    float high = max(W.w, 0.6 * smoothstep(0.1, 0.5, f));
+    return vec4(clamp(cov, 0.0, 1.0), clamp(type, 0.0, 1.0), clamp(mid, 0.0, 1.0), clamp(high, 0.0, 1.0));
 }
 
 // Weather of a column (Earth-fixed unit direction u):
@@ -113,20 +134,35 @@ vec4 weatherAtLod(vec3 e, float lod) {
         vec3 q = e / 40.0 + vec3(0.0, 0.0, cloudTime() / 20000.0);
         float sys = cnoise3(q) * 0.65 + cnoise3(q * 2.3 + 7.7) * 0.35;
         float k = g.cloud.x / 0.45;
-        return vec4(clamp((0.245 + (sys - 0.5) * 0.08) * k, 0.0, 1.0), 0.35,
+        vec4 Wf = vec4(clamp((0.245 + (sys - 0.5) * 0.08) * k, 0.0, 1.0), 0.35,
                     clamp(0.12 * smoothstep(0.6, 0.85, sys) * k, 0.0, 1.0),
                     clamp((0.03 + 0.2 * smoothstep(0.4, 0.75, 1.0 - sys)) * min(k, 1.5), 0.0, 1.0));
+        return weatherForced(Wf, sys, g.weather.x * g.weatherD.y);
     }
     // The globe: the weather map (globe/weather.rs: the climate of cloud cover, cyclones with
     // their fronts, the ITCZ's clusters, tropical storms), drifting with the wind of its latitude
     // (the trades blow west, the westerlies east; metres in a session, not a shear one sees).
+    // Key Y brings other weather of the globe's own over the camera (main.rs: the nearest fair
+    // sky, front or storm the map has): the whole map is read that far off (g.weatherC), and
+    // while it comes the two are mixed, the clouds of the one thinning as the other's form.
     vec3 u = normalize(e);
-    float lat = asin(clamp(u.z, -1.0, 1.0)), lon = atan(u.y, u.x);
+    float lat0 = asin(clamp(u.z, -1.0, 1.0)), lon0 = atan(u.y, u.x);
+    float lat = clamp(lat0 + g.weatherC.y, -1.5607, 1.5607), lon = lon0 + g.weatherC.x;
     float wind = mix(-5.0, 10.0, smoothstep(0.35, 0.7, abs(lat))); // m/s eastward
     lon -= wind * cloudTime() / (6.371e6 * max(cos(lat), 0.05));
     vec4 Wm = textureLod(cloudWeather, vec2(lon / (2.0 * PI) + 0.5, clamp(0.5 - lat / PI, 0.0003, 0.9997)), lod);
+    if (g.weatherD.x > 0.0) {
+        lat = clamp(lat0 + g.weatherC.w, -1.5607, 1.5607);
+        lon = lon0 + g.weatherC.z;
+        wind = mix(-5.0, 10.0, smoothstep(0.35, 0.7, abs(lat)));
+        lon -= wind * cloudTime() / (6.371e6 * max(cos(lat), 0.05));
+        Wm = mix(Wm, textureLod(cloudWeather, vec2(lon / (2.0 * PI) + 0.5, clamp(0.5 - lat / PI, 0.0003, 0.9997)), lod), g.weatherD.x);
+    }
     float k = g.cloud.x / 0.45;
-    return vec4(clamp(Wm.x * k, 0.0, 1.0), Wm.y, clamp(Wm.z * k, 0.0, 1.0), clamp(Wm.w * min(k, 1.5), 0.0, 1.0));
+    vec4 Wg = vec4(clamp(Wm.x * k, 0.0, 1.0), Wm.y, clamp(Wm.z * k, 0.0, 1.0), clamp(Wm.w * min(k, 1.5), 0.0, 1.0));
+    // (the globe's weather is its own: its clouds are the map's, and its rain falls from those
+    // clouds and nowhere else, rainRate)
+    return Wg;
 }
 vec4 weatherAt(vec3 e) { return weatherAtLod(e, 0.0); }
 
@@ -242,6 +278,110 @@ float cloudCover(vec3 e) {
     vec4 W = weatherAt(e);
     float cell = textureLod(cloudShape, (e - cloudDrift(e, 8.0)) / 48.0 + vec3(0.0, 0.0, cloudTime() / 3000.0), 0.0).r;
     return clamp(max(W.x + (cell - 0.5) * 0.8, W.z * 0.6), 0.0, 1.0);
+}
+
+// How much of the daylight the cloud over e passes down, against what the shade of a field of
+// cumulus has (1): a sky closed by a deep layer of rain cloud about half, a thunderstorm a fifth.
+// (Two-stream: 1 / (1 + 0.75 tau (1 - g)) of what falls on the top comes out of the base.)
+float cloudDim(vec3 e) {
+    vec4 W = weatherAt(e);
+    float keep = cFoot;
+    cFoot = 400.0;
+    float cov = lowCover(e, W);
+    cFoot = keep;
+    float tau = SIGMA_LOW * (lowTop(W.y) - LOW_BASE) * 0.4 * cov * smoothstep(0.5, 0.85, cov) + SIGMA_MID * 1500.0 * 0.5 * W.z * smoothstep(0.5, 0.85, cov);
+    // (and where the sky is closed the land's light is the whole bright dome of cloud, more than
+    // twice what the shade of one cumulus under a blue sky has)
+    // (only under a weather that is asked for, key Y: the globe's own weather is lit as it was)
+    return mix(1.0, clamp(3.7 / (1.0 + 0.1125 * tau), 0.18, 1.0) * mix(1.0, 2.2, smoothstep(0.5, 0.85, cov)), g.weatherD.y);
+}
+
+// ---- Rain. It falls from the low clouds and from nowhere else: under a column the rate is what
+// that column of cloud holds, so a shower is under its cloud, stops at the cloud's edge, moves
+// with it and ends when it has rained out or drifted off.
+//
+// Can it rain anywhere round e? (the weather blurred over ~80 km: one lookup, and on a fair day
+// nothing more is asked)
+bool rainNear(vec3 e) { return cloudsOn() && weatherAtLod(e, 3.0).x > 0.2; }
+
+// The rain reaching the ground under e (km, Earth-fixed), mm/h. From the low layer's density at
+// two heights in the column over it (the coarse shape: a shower is a kilometre wide, not a
+// billow): thin and broken cloud gives none, a deep sheet a steady 1-5 mm/h, a tower's core tens.
+float rainRate(vec3 e) {
+    vec4 W = weatherAt(e);
+    if (W.x < 0.15) return 0.0;
+    float keep = cFoot, keepIn = cInner;
+    cFoot = 150.0;
+    float cov = lowCover(e, W);
+    float r = 0.0;
+    if (cov > 0.5) {
+        float top = lowTop(W.y);
+        vec3 u = normalize(e);
+        float h1 = mix(LOW_BASE, top, 0.3), h2 = mix(LOW_BASE, top, 0.55);
+        float d = 0.5 * (lowNearC(u * ((R_GROUND + h1) * 1e-3), h1, W, cov, false) + lowNearC(u * ((R_GROUND + h2) * 1e-3), h2, W, cov, false));
+        // (by the cloud's own thick and thin: under a closed sheet it rains in bands, a
+        // millimetre an hour over most of it and three under its deepest parts, not one
+        // rate from edge to edge)
+        float x = clamp((d - 0.25) / 0.6, 0.0, 1.0) * smoothstep(0.5, 0.62, cov);
+        // (a front's sheet rains a few mm/h, and the hills a few kilometres off still show
+        // through it; towers tens)
+        r = x * sqrt(x) * mix(mix(1.0, 3.0, smoothstep(0.0, 0.45, W.y)), 40.0, smoothstep(0.55, 1.0, W.y));
+        // (and the layer over it, altostratus thickening to nimbostratus: steady rain)
+        r += 1.5 * W.z * smoothstep(0.55, 0.85, cov) * smoothstep(0.1, 0.5, d);
+    }
+    cFoot = keep;
+    cInner = keepIn;
+    return r;
+}
+
+// How wet the ground under e is: x a film of water on it (0..1), y water standing on it (0..1:
+// puddles spread as it rises). Not kept anywhere: the clouds are a function of place and time, so
+// what has rained here is asked of them as they stood a minute and a half, five, thirteen and
+// thirty minutes ago, each time weighed by what has dried since (a film in ten minutes, standing
+// water in the better part of an hour). The ground darkens within a minute of a shower's
+// arrival, puddles gather over the next ten, and both outlast the cloud that made them: wet
+// streets behind a shower, seen from the air as its track.
+vec2 groundWet(vec3 e) {
+    if (!rainNear(e)) return vec2(0.0);
+    const float TAU[5] = float[5](0.0, 90.0, 300.0, 800.0, 1800.0);
+    const float SPAN[5] = float[5](45.0, 150.0, 355.0, 750.0, 1000.0);
+    float film = 0.0, pool = 0.0;
+    for (int i = 0; i < 5; ++i) {
+        cTimeShift = -TAU[i];
+        float mm = rainRate(e) * SPAN[i] / 3600.0;
+        film += mm * exp(-TAU[i] / 600.0);
+        pool += mm * exp(-TAU[i] / 2400.0);
+    }
+    cTimeShift = 0.0;
+    return vec2(1.0 - exp(-film / 0.03), clamp((pool - 0.05) / 0.6, 0.0, 1.0));
+}
+
+// The rain's own shade: what it takes of the light along ro + rd * [0, tmax] (ro from the
+// planet's centre): its optical depth. Falling rain is a thin grey veil (Atlas 1953: 0.365
+// R^0.63 per km, a visibility of ~10 km in 1 mm/h and under 2 km in a cloudburst): the shafts
+// under far showers, the land behind them paler and flatter, the far shore gone in a downpour.
+float rainDepth(vec3 ro, vec3 rd, float tmax, float jitter) {
+    vec3 e0 = cloudEarth(ro);
+    float tFar = min(tmax, 60000.0);
+    if (!rainNear(e0) && !rainNear(cloudEarth(ro + rd * min(tFar, 25000.0)))) return 0.0;
+    float od = 0.0, ta = 0.0;
+    const int N = 10;
+    for (int i = 0; i < N; ++i) {
+        float tb = 40.0 * pow(1500.0, (float(i) + 1.0) / float(N));
+        if (ta >= tFar) break;
+        tb = min(tb, tFar);
+        vec3 x = ro + rd * mix(ta, tb, jitter);
+        float h = length(x) - R_GROUND;
+        if (h < LOW_BASE + 300.0) {
+            float r = rainRate(cloudEarth(x)) * smoothstep(LOW_BASE + 300.0, LOW_BASE - 100.0, h);
+            // (0.21 R^0.67 per km: a visibility of some 7 km in a front's 3 mm/h, the hills
+            // across a lake grey but there, and a kilometre in a cloudburst. Atlas's 0.365
+            // R^0.63 had them gone at a mile in ordinary rain.)
+            od += 0.21e-3 * pow(r, 0.67) * (tb - ta);
+        }
+        ta = tb;
+    }
+    return od;
 }
 
 // The droplet phase function: Jendersie & d'Eon 2023 (HG + Draine, fitted to Mie for droplets
@@ -676,14 +816,23 @@ vec4 cloudScatter(vec3 ro, vec3 rd, float tmax, int steps, float jitter, out flo
             // takes the sun away and leaves the sky. It is dimmed by the sample's own cloud alone
             // (diffN: the first 900 m towards the sun, how deep in its cloud the sample lies).
             float diffN = 1.0 / (1.0 + 0.75 * 0.15 * sigma * odNF.x);
-            vec3 amb = (sky * diffN + bounce * (1.0 - hn) * 0.6) / (4.0 * PI) + ms;
+            // (and under a sheet that closes the sky, by all of the cloud over it: the base of a
+            // deep layer of rain cloud is a dull grey, a thunderstorm's a dark one. Fields of
+            // cumulus, with open sky between them, are as they were.)
+            float deepX = 0.75 * 0.15 * sigma * max(top - h - LIGHT_NEAR, 0.0) * 0.4 * (layer == 0 ? W.x * smoothstep(0.5, 0.85, W.x) : 0.0);
+            // (a closed sky is not one grey: the sheet is deep here and thin there over some
+            // kilometres, darker and lighter bands and bellies as one looks up at it)
+            deepX *= g.weatherD.y;
+            if (deepX > 0.0) deepX *= mix(0.3, 2.0, smoothstep(0.35, 0.85, textureLod(cloudShape, (e - cloudDrift(e, 8.0)) / 14.0 + vec3(0.0, 0.0, cloudTime() / 1500.0), 1.0).r));
+            vec3 skyD = sky * pow(1.0 / (1.0 + deepX), 0.6);
+            vec3 amb = (skyD * diffN + bounce * (1.0 - hn) * 0.6) / (4.0 * PI) + ms;
             // And where the sun is gone, that light is all there is, and the cloud turns it back
             // as it does the sun's: scattered many times, by its albedo R, not once (a cloud in
             // another's shadow is grey, a thick cumulus's base mid grey; lit once only they were
             // a quarter as bright, darker than the sky behind them: smoke). In another cloud's
             // shadow (diffN - diff: shaded, and not by its own cloud) the sky's; in any shade
             // (1 - diff) the light of the surface below, on the base that faces it.
-            amb += (0.75 / PI) * R * (sky * (diffN - diff) + fillUp * (1.0 - diff) * (1.0 - hn));
+            amb += (0.75 / PI) * R * (skyD * (diffN - diff) + fillUp * (1.0 - diff) * (1.0 - hn));
             vec3 Li = Esun * sunS + amb;
             float Ts = exp(-sigma * d * ds);
             S += T * Li * (1.0 - Ts);                  // single-scattering albedo ~1

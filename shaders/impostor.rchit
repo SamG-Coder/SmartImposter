@@ -8,6 +8,7 @@ hitAttributeEXT ImpHit hit;
 layout(set = 0, binding = 3) uniform GlobalsUBO { Globals g; };
 layout(set = 0, binding = 5, scalar) readonly buffer Imps { ImpostorInfo imps[]; };
 layout(set = 0, binding = 23, scalar) readonly buffer Plants { PlantRec plants[]; };
+#include "wind.glsl"
 
 void main() {
     PlantRec pr = plants[gl_InstanceCustomIndexEXT + gl_PrimitiveID];
@@ -15,7 +16,34 @@ void main() {
     vec4 a = unpackUnorm4x8(hit.albedoAo);
     vec3 alb = a.rgb * a.rgb; // atlas stores sqrt(albedo) for precision
     // plant -> instance space -> world (globe tiles rotate into the camera frame; identity in the forest scene)
-    vec3 n = normalize(mat3(gl_ObjectToWorldEXT) * (plantMatrix(pr) * octDecode(unpackSnorm2x16(hit.normal))));
+    vec3 nP = octDecode(unpackSnorm2x16(hit.normal));
+    if (windOn() && imps[vid].bmin.w < 1.5) {
+        // (the plant leans in the wind, impostor.rint: its surfaces turn with it, and so does the
+        // light on them)
+        mat3 Mw = plantMatrix(pr);
+        float wsc = length(Mw[0]);
+        uint tree = gl_InstanceCustomIndexEXT + gl_PrimitiveID;
+        vec3 po = plantOrigin(pr);
+        float wU = windSpeed(groundQ(gl_ObjectToWorldEXT * vec4(po, 1.0)));
+        vec3 lean = (transpose(Mw) / wsc) * (mat3(gl_WorldToObjectEXT) * fromGround(windLean(wU, plantSeed(pr) ^ (tree * 2654435761u), imps[plantVariant(pr)].bmax.y * wsc)));
+        nP.y -= dot(lean.xz, nP.xz);
+        // (and where this point of it was a frame ago: its lean then, its bough's place then;
+        // the ray in the plant's space at rest, as impostor.rint has it)
+        mat3 Mi = transpose(Mw) / (wsc * wsc);
+        vec3 oP = Mi * (gl_ObjectRayOriginEXT - po), dP = Mi * gl_ObjectRayDirectionEXT;
+        oP -= lean * oP.y;
+        dP -= lean * dP.y;
+        vec3 xA = windAim(oP, dP, imps[plantVariant(pr)].centerRadius.xyz) * wsc;
+        float yHit = (oP.y + dP.y * gl_HitTEXT) * wsc; // the hit's height over the plant's foot, m
+        uint wseed = plantSeed(pr) ^ (tree * 2654435761u);
+        float hgtW = imps[plantVariant(pr)].bmax.y * wsc;
+        vec2 q0 = groundQ(gl_ObjectToWorldEXT * vec4(po, 1.0));
+        float wU0 = windSpeedAt(q0, windRunPrev());
+        vec2 dl = windLean(wU, wseed, hgtW) - windLeanAt(wU0, wseed, hgtW, windClockPrev());
+        vec3 dw = windWarp(xA, wU, wseed, hgtW) - windWarpAt(xA, wU0, wseed, hgtW, windClockPrev());
+        if ((windDbg() & 4u) == 0u) pl.motion = fromGround(dl) * yHit + mat3(gl_ObjectToWorldEXT) * ((Mw / wsc) * dw);
+    }
+    vec3 n = normalize(mat3(gl_ObjectToWorldEXT) * (plantMatrix(pr) * nP));
     // Grass and ferns have no bark (bmin.w = 1): pale / dry blades must not be classified as bark.
     // Otherwise: bark is grey-brown (g/r ~ 0.78); every leaf variant has g/r > 1.
     // Rocks, logs and cacti (bmin.w = 2) are solid: never foliage, however green.

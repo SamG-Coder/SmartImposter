@@ -129,6 +129,13 @@ struct Args {
     /// `--cover-map lat,lon,span m[,cells]`: print the land cover round a place and exit
     cover_map: Option<Vec<f64>>,
     cloud_cover: f32,
+    /// `--weather fair|cloudy|rain|showers|storm` or 0..1 (key Y): weather on top of what the
+    /// place has. The clouds build; rain, wet ground and wind follow from them.
+    weather: Option<f32>,
+    /// `--wind m/s` (key I): the wind 10 m over the ground, in place of the weather's own
+    wind: Option<f32>,
+    /// `--rain off`: no rain drawn close up (the clouds, the veils and the wet ground stay)
+    rain: bool,
     /// globe: thin distant trees smoothly with distance (no density step at tree tile edges,
     /// ~0.3-0.5 ms) instead of one density per tile (`--tree-thinning smooth|stepped`, key N)
     smooth_thin: bool,
@@ -199,6 +206,9 @@ fn parse_args() -> Args {
         ev: 0.0,
         cover_map: None,
         cloud_cover: 0.45,
+        weather: None,
+        wind: None,
+        rain: true,
         dlss: Some(1),
         sharpen: 0.5,
         test_flight: false,
@@ -347,6 +357,20 @@ fn parse_args() -> Args {
                 a.lens = [v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(0.0)];
             }
             "--cloud-cover" => a.cloud_cover = next.parse().unwrap_or(0.45),
+            "--weather" => {
+                // (own: the globe's own weather where the camera is, the default)
+                a.weather = match next.as_str() {
+                    "own" => None,
+                    "fair" => Some(0.0),
+                    "cloudy" => Some(0.35),
+                    "rain" => Some(0.6),
+                    "showers" => Some(0.8),
+                    "storm" => Some(1.0),
+                    v => v.parse::<f32>().ok().map(|x| x.clamp(0.0, 1.0)),
+                }
+            }
+            "--wind" => a.wind = next.parse().ok(),
+            "--rain" => a.rain = next != "off",
             "--fullscreen" => {
                 a.fullscreen = true;
                 i -= 1;
@@ -455,6 +479,28 @@ struct State {
     exposure: f32,
     smooth_thin: bool,
     clouds: bool,
+    /// the weather asked for (0..1) as it stands now, and what it is on its way to (key Y)
+    weather: f32,
+    weather_to: f32,
+    /// whether a weather is asked for (key Y, --weather) or the globe's own holds, and how
+    /// far that has come on (0 the globe's own .. 1)
+    weather_set: bool,
+    weather_mix: f32,
+    /// the globe's weather map (weather.rs) and what it has where the camera is, as a weather
+    /// of the same scale (0 fair .. 1 a storm)
+    weather_map: Option<Vec<u8>>,
+    weather_own: f32,
+    /// the globe, key Y: the kind of weather brought over the camera (None: its own there), how
+    /// far off the map is read for it (degrees east, north: as it stood, as it is coming to
+    /// stand), how far that has come (0..1), and what the title says of it
+    weather_want: Option<usize>,
+    weather_off: [[f64; 2]; 2],
+    weather_shift: f32,
+    weather_note: String,
+    /// how far the wind's gusts have travelled (m east, north; wind.glsl)
+    gust_run: [f64; 2],
+    /// the wind's mean speed where the camera is (m/s; the window's title)
+    wind_now: f32,
     fps_time: Instant,
     fps_frames: u32,
     shot_counter: u32,
@@ -794,6 +840,19 @@ impl App {
             exposure: 2.2 * bp.exposure * 2f32.powf(a.ev),
             smooth_thin: a.smooth_thin,
             clouds: a.clouds,
+            weather: a.weather.unwrap_or(0.0),
+            weather_to: a.weather.unwrap_or(0.0),
+            // (the globe has its own weather: none is set over it)
+            weather_set: a.weather.is_some() && !a.globe,
+            weather_mix: (a.weather.is_some() && !a.globe) as u32 as f32,
+            weather_map: if a.globe { std::fs::read("assets/cache/weather_map.bin").ok().filter(|b| b.len() == 8 + globe::weather::W * globe::weather::H * 4) } else { None },
+            weather_own: 0.0,
+            weather_want: None,
+            weather_off: [[0.0; 2]; 2],
+            weather_shift: 1.0,
+            weather_note: String::new(),
+            gust_run: [0.0; 2],
+            wind_now: 0.0,
             fps_time: Instant::now(),
             fps_frames: 0,
             shot_counter: 0,
@@ -976,7 +1035,8 @@ impl App {
         let now = Instant::now();
         let raw_dt = (now - s.last).as_secs_f32();
         // a tour steps a fixed 1/60 s per frame (smooth motion in the recording however long a frame takes)
-        let dt = if s.tour.is_some() || s.cine.is_some() { 1.0 / 60.0 } else { raw_dt.min(0.1) };
+        // (SI_SEQ: a sequence of frames is being saved; a fixed sixtieth of a second each)
+        let dt = if s.tour.is_some() || s.cine.is_some() || std::env::var("SI_SEQ").is_ok() { 1.0 / 60.0 } else { raw_dt.min(0.1) };
         s.last = now;
         if s.rendered >= 5 {
             s.frame_times.push(raw_dt * 1000.0);
@@ -986,6 +1046,56 @@ impl App {
         }
 
         s.clock += dt as f64;
+        // (weather that is asked for comes on over a minute or two, as the clouds build)
+        // (it comes on over some twenty seconds, as the clouds build; from the globe's own
+        // weather straight to the one asked for, not by way of the ones between)
+        if s.weather_mix < 0.02 {
+            s.weather = s.weather_to;
+        }
+        s.weather += (s.weather_to - s.weather) * (1.0 - (-dt / 6.0).exp());
+        s.weather_mix += (s.weather_set as u32 as f32 - s.weather_mix) * (1.0 - (-dt / 6.0).exp());
+        // (gone is gone: no trace of it left in the globe's own weather)
+        if !s.weather_set && s.weather_mix < 0.01 {
+            s.weather_mix = 0.0;
+        }
+        // The globe's own weather where the camera is (weather.rs: the map the clouds are drawn
+        // from, drifting as clouds.glsl has it): what the window's title names, and the wind
+        // that goes with it.
+        // (the globe, --weather rain: that weather of the globe's own is over the camera from the start)
+        if let (Some(v), Some(geo), Some(map), true) = (self.args.weather, s.geo.as_ref(), s.weather_map.as_ref(), s.weather_want.is_none() && s.weather_note.is_empty()) {
+            const KINDS: [&str; 5] = ["fair", "cloudy", "rain", "showers", "storm"];
+            let name = weather_name(v);
+            let (lat, lon) = globe::tiles::lat_lon(geo.ecef);
+            match find_weather(map, lat, lon, s.clock, self.args.cloud_cover / 0.45, name) {
+                Some((off, km)) => {
+                    s.weather_off = [off, off];
+                    s.weather_want = KINDS.iter().position(|n| *n == name);
+                    s.weather_note = format!("{name} from {km:.0} km away");
+                }
+                None => s.weather_note = format!("no {name} anywhere near this latitude"),
+            }
+            println!("weather: {}", s.weather_note);
+        }
+        // (the globe: key Y's weather comes over the camera in some twenty seconds)
+        if s.weather_shift < 1.0 {
+            s.weather_shift = (s.weather_shift + dt / 20.0).min(1.0);
+            if s.weather_shift >= 1.0 {
+                s.weather_off[0] = s.weather_off[1];
+            }
+        }
+        s.weather_own = match (s.weather_map.as_ref(), s.geo.as_ref()) {
+            (Some(map), Some(geo)) => {
+                let (lat, lon) = globe::tiles::lat_lon(geo.ecef);
+                let scale = self.args.cloud_cover / 0.45;
+                let at = |off: [f64; 2]| {
+                    let (c, k) = map_weather(map, lat + off[1], lon + off[0], s.clock, scale);
+                    weather_value(c, k)
+                };
+                let t = s.weather_shift.min(1.0);
+                at(s.weather_off[0]) * (1.0 - t) + at(s.weather_off[1]) * t
+            }
+            _ => 0.0,
+        };
 
         // ---- scripted tour: the camera, the clock and the fade come from the shot list
         let mut tour_reset = false;
@@ -1536,7 +1646,22 @@ impl App {
             cam_up: cam_now[2],
             cam_fwd: cam_now[3],
             sun_dir: [sun.x, sun.y, sun.z, sun_w],
-            params: [0.0, 0.0, s.exposure, 4.0], // x and y are set by the renderer
+            // (the forest scenes under weather that is asked for: the eye opens up to a sky of
+            // cloud, as it does to an overcast day, a little over a stop)
+            params: [
+                0.0,
+                0.0,
+                s.exposure
+                    * if s.geo.is_none() {
+                        // (and further in a storm's gloom)
+                        let w = s.weather * s.weather_mix;
+                        let u = ((w - 0.7) / 0.3).clamp(0.0, 1.0);
+                        1.0 + 0.5 * ((w - 0.15) / 0.45).clamp(0.0, 1.0) + 1.6 * u * u * (3.0 - 2.0 * u)
+                    } else {
+                        1.0
+                    },
+                4.0,
+            ], // x and y are set by the renderer
             iparams: [s.accum, s.debug, s.frame, s.ao_rays],
             lod_params: [self.args.lod_band, s.lod2, self.args.lod2_band, 0.0],
             prev_pos: prev[0],
@@ -1584,6 +1709,49 @@ impl App {
             },
             plume: plume.0,
             plume_b: plume.1,
+            wind: {
+                // The wind near the ground: on the globe the climate's for the place (ocean.rs
+                // wind_at: trades, westerlies, weather systems), in the forest scenes a breeze
+                // the way their clouds drift (east); and it freshens as weather builds.
+                let (speed, dir) = match s.geo.as_ref() {
+                    Some(geo) => {
+                        let (lat, lon) = globe::tiles::lat_lon(geo.ecef);
+                        let (v, d) = globe::ocean::wind_at(lat, lon);
+                        // (camera frame: east, up, south)
+                        (0.7 * v, [d[0], 0.0, -d[1]])
+                    }
+                    None => (3.0, [0.966, 0.0, 0.259]),
+                };
+                // (the weather that holds: the globe's own there, or the one asked for)
+                let now = s.weather_own + (s.weather - s.weather_own) * s.weather_mix;
+                let speed = self.args.wind.unwrap_or(speed + 11.0 * now * now);
+                // (the gusts run downwind at the wind's speed; ground axes: east, north)
+                let north = if s.geo.is_some() { -dir[2] } else { dir[2] };
+                s.wind_now = speed;
+                s.gust_run = [(s.gust_run[0] + (dir[0] * speed * dt) as f64).rem_euclid(1024.0), (s.gust_run[1] + (north * speed * dt) as f64).rem_euclid(1024.0)];
+                [dir[0], dir[1], dir[2], speed]
+            },
+            wind_b: [s.gust_run[0] as f32, s.gust_run[1] as f32, (s.clock % 1024.0) as f32, std::env::var("SI_WIND_DBG").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0) as f32],
+            weather: [s.weather.max(0.02), 0.3 + 0.5 * (s.weather_own + (s.weather - s.weather_own) * s.weather_mix), self.args.rain as u32 as f32, 1.0],
+            weather_c: [
+                s.weather_off[0][0].to_radians() as f32,
+                s.weather_off[0][1].to_radians() as f32,
+                s.weather_off[1][0].to_radians() as f32,
+                s.weather_off[1][1].to_radians() as f32,
+            ],
+            weather_d: [if s.weather_shift < 1.0 { let t = s.weather_shift; t * t * (3.0 - 2.0 * t) } else { 0.0 }, s.weather_mix, 0.0, 0.0],
+            weather_b: {
+                let q = match s.geo.as_ref() {
+                    Some(geo) => globe::micro::on_ground(geo.ecef),
+                    None => [0.0, 0.0],
+                };
+                // (w: the camera's height, the rain's third coordinate, resolve.comp)
+                let h = match s.geo.as_ref() {
+                    Some(geo) => (geo.ecef.length() - globe::tiles::R_EARTH) as f32,
+                    None => cam_now[0][1],
+                };
+                [q[0], q[1], dt, h]
+            },
             sand: match s.geo.as_ref() {
                 Some(geo) => {
                     let (lat, lon) = globe::tiles::lat_lon(geo.ecef);
@@ -1613,6 +1781,17 @@ impl App {
         }
         let last_view = views.is_empty() || view + 1 >= views.len();
         let shot_due = shot.is_some() && s.cine.is_none() && if views.is_empty() { s.rendered + 1 >= shot_frames } else { (s.rendered + 1) % shot_frames == 0 };
+        // SI_SEQ=n,every (with --shot): the n frames before the shot too, one in `every`, as
+        // <shot>_seqK.png: what moves is seen in them (wind, rain), which no single frame shows.
+        if let (Some(p), Ok(seq), true) = (shot.as_ref(), std::env::var("SI_SEQ"), views.is_empty() && !shot_due) {
+            let v: Vec<u32> = seq.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            let (n, every) = (v.first().copied().unwrap_or(0), v.get(1).copied().unwrap_or(1).max(1));
+            let left = shot_frames.saturating_sub(s.rendered + 1);
+            if left % every == 0 && left / every <= n && left > 0 {
+                s.capture_next = true;
+                s.shot_name = Some(format!("{}_seq{:02}.png", p.trim_end_matches(".png"), n - left / every));
+            }
+        }
         let capture = shot_due || s.capture_next;
         // globe: a view is only captured once its terrain and trees have streamed in
         let settling = self.args.bench_move == 0.0 && s.tour.is_none() && s.cine.is_none() && s.pilot.is_none() && s.r.globe.as_ref().map(|g| g.busy()).unwrap_or(false) && s.settle < 2000;
@@ -1734,7 +1913,7 @@ impl App {
             s.fps_frames = 0;
         } else if el_t > 0.5 {
             let fps = s.fps_frames as f32 / el_t;
-            let mode = ["lit", "LOD view", "normals", "albedo", "AO", "sun visibility"][s.debug.min(5) as usize];
+            let mode = if s.debug == 12 { "wind view (6)" } else { ["lit", "LOD view", "normals", "albedo", "AO", "sun visibility"][s.debug.min(5) as usize] };
             let cam_mode = if let Some(geo) = &s.geo {
                 let rate = match geo.rate {
                     0.0 => "stopped".to_string(),
@@ -1752,7 +1931,18 @@ impl App {
                 format!("manual {:.0} m/s{}{}", s.base_speed, if s.cinematic { ", cinematic" } else { "" }, if s.captured { "" } else { ", click to look" })
             };
             s.window.set_title(&format!(
-                "SmartImposter | {:.0} fps ({:.2} ms) | {} | sharpen {:.2} (H) | {} | {} near plants (mesh) / {} total | {} TLAS instances | mesh < {:.0} m ([ ]) | {}",
+                "SmartImposter | WEATHER: {} | wind {:.0} m/s (I changes it, 6 shows it) | {:.0} fps ({:.2} ms) | {} | sharpen {:.2} (H) | {} | {} near plants (mesh) / {} total | {} TLAS instances | mesh < {:.0} m ([ ]) | {}",
+                match (s.weather_set, s.geo.is_some()) {
+                    (true, _) => format!("{} (set with Y{}; Y again for the next)", weather_name(s.weather_to).to_uppercase(), if (s.weather_mix - 1.0).abs() > 0.05 || (s.weather - s.weather_to).abs() > 0.03 { ", coming on" } else { "" }),
+                    (false, true) => format!(
+                        "{} here ({}{}) | Y brings other weather of the globe's",
+                        weather_name(s.weather_own).to_uppercase(),
+                        if s.weather_note.is_empty() { "the globe's own weather here" } else { &s.weather_note },
+                        if s.weather_shift < 1.0 { ", coming over" } else { "" }
+                    ),
+                    (false, false) => "FAIR (the scene's own; Y sets another)".to_string(),
+                },
+                s.wind_now,
                 fps,
                 1000.0 / fps,
                 match s.r.dlss_mode() {
@@ -1829,6 +2019,60 @@ impl App {
                 s.clouds = !s.clouds;
                 println!("clouds: {}", if s.clouds { "on" } else { "off" });
             }
+            KeyCode::KeyY => {
+                // weather: fair, cloudy, rain, showers, storm
+                // The forest scenes: their own fair day, then fair, cloudy, rain, showers, storm,
+                // and round again. The globe's weather is its own (weather.rs): its clouds are
+                // where they are, and it rains where they rain.
+                if let (Some(geo), Some(map)) = (s.geo.as_ref(), s.weather_map.as_ref()) {
+                    // The globe: the nearest weather of that kind its own map has is brought
+                    // over the camera (the whole map is read that far off). Its own weather
+                    // here, then fair, cloudy, rain, showers, storm, and round again.
+                    const KINDS: [&str; 5] = ["fair", "cloudy", "rain", "showers", "storm"];
+                    let (lat, lon) = globe::tiles::lat_lon(geo.ecef);
+                    let next = match s.weather_want {
+                        None => Some(0),
+                        Some(k) if k + 1 < KINDS.len() => Some(k + 1),
+                        Some(_) => None,
+                    };
+                    let from = if s.weather_shift >= 0.5 { s.weather_off[1] } else { s.weather_off[0] };
+                    let (to, note) = match next {
+                        None => ([0.0, 0.0], "the globe's own weather here".to_string()),
+                        Some(k) => match find_weather(map, lat, lon, s.clock, self.args.cloud_cover / 0.45, KINDS[k]) {
+                            Some((off, km)) => (off, format!("{} from {km:.0} km away", KINDS[k])),
+                            None => (from, format!("no {} anywhere near this latitude", KINDS[k])),
+                        },
+                    };
+                    s.weather_want = next;
+                    s.weather_note = note.clone();
+                    s.weather_off = [from, to];
+                    s.weather_shift = 0.0;
+                    println!("weather: {note}");
+                    return;
+                }
+                if s.geo.is_some() {
+                    return;
+                }
+                const STEPS: [f32; 5] = [0.0, 0.35, 0.6, 0.8, 1.0];
+                match (s.weather_set, STEPS.iter().position(|v| *v > s.weather_to + 0.01)) {
+                    (false, _) => {
+                        s.weather_set = true;
+                        s.weather_to = STEPS[0];
+                    }
+                    (true, Some(k)) => s.weather_to = STEPS[k],
+                    (true, None) => s.weather_set = false,
+                }
+                println!("weather: {}", if s.weather_set { weather_name(s.weather_to) } else { "the globe's own" });
+            }
+            KeyCode::KeyI => {
+                // wind: the weather's own, or 0, 4, 8, 14, 22 m/s
+                const STEPS: [f32; 5] = [0.0, 4.0, 8.0, 14.0, 22.0];
+                self.args.wind = match self.args.wind {
+                    None => Some(STEPS[0]),
+                    Some(v) => STEPS.iter().copied().find(|x| *x > v + 0.01),
+                };
+                println!("wind: {}", self.args.wind.map(|v| format!("{v} m/s")).unwrap_or("the weather's own".into()));
+            }
             KeyCode::KeyN => {
                 s.smooth_thin = !s.smooth_thin;
                 println!("tree thinning: {}", if s.smooth_thin { "smooth" } else { "stepped (per tile)" });
@@ -1867,6 +2111,8 @@ impl App {
             KeyCode::Digit3 => s.debug = 3,
             KeyCode::Digit4 => s.debug = 4,
             KeyCode::Digit5 => s.debug = 5,
+            // (the wind: its speed as colours, and how it flows)
+            KeyCode::Digit6 => s.debug = if s.debug == 12 { 0 } else { 12 },
             KeyCode::BracketLeft => s.lod = (s.lod - 10.0).max(0.0),
             KeyCode::BracketRight => s.lod = (s.lod + 10.0).min(300.0),
             KeyCode::Semicolon => s.lod2 = (s.lod2 - 10.0).max(0.0),
@@ -2074,6 +2320,85 @@ impl ApplicationHandler for App {
         if let Some(s) = self.state.as_ref() {
             s.window.request_redraw();
         }
+    }
+}
+
+/// What the globe's weather map (weather.rs: RGBA, row 0 at 90 N, column 0 at 180 W) has at a
+/// place at `clock` seconds, drifting as clouds.glsl weatherAtLod has it: (low cloud cover, its
+/// kind: 0 a sheet .. 1 towers).
+fn map_weather(map: &[u8], lat: f64, lon: f64, clock: f64, scale: f32) -> (f32, f32) {
+    let (w, h) = (globe::weather::W, globe::weather::H);
+    let lat = lat.clamp(-89.4, 89.4);
+    let k = ((lat.abs().to_radians() - 0.35) / 0.35).clamp(0.0, 1.0);
+    let wind = -5.0 + 15.0 * k * k * (3.0 - 2.0 * k);
+    let lon = lon - (wind * clock / (6.371e6 * lat.to_radians().cos().max(0.05))).to_degrees();
+    let x = ((lon + 180.0).rem_euclid(360.0) / 360.0 * w as f64) as usize % w;
+    let y = (((90.0 - lat) / 180.0 * h as f64) as usize).min(h - 1);
+    let px = &map[8 + (y * w + x) * 4..][..4];
+    ((px[0] as f32 / 255.0 * scale).min(1.0), px[1] as f32 / 255.0)
+}
+
+/// A place's weather on the scale 0 fair .. 1 a storm, from its cloud cover and kind (clouds.glsl:
+/// a third of the sky is cloud at a cover of 0.2, it is closed from 0.4, rain needs a deep closed
+/// sheet, showers and storms towers).
+fn weather_value(cover: f32, kind: f32) -> f32 {
+    if cover < 0.2 {
+        0.8 * cover
+    } else if cover < 0.48 {
+        0.2 + 0.26 * (cover - 0.2) / 0.28
+    } else if kind < 0.6 {
+        0.5 + 0.19 * ((cover - 0.48) / 0.2).min(1.0)
+    } else {
+        0.7 + 0.3 * ((kind - 0.6) / 0.35).min(1.0)
+    }
+}
+
+/// The nearest place whose weather on the globe's own map is of the kind `want` (weather_name),
+/// and so is the land for some 80 km round it: how far off the map has to be read to have it
+/// over (lat, lon) (degrees east, north), and how far away it is (km). Places of the same
+/// latitude first: a front brought from 15 degrees further north is not this climate's.
+fn find_weather(map: &[u8], lat: f64, lon: f64, clock: f64, scale: f32, want: &str) -> Option<([f64; 2], f64)> {
+    let step = 360.0 / globe::weather::W as f64 * 3.0;
+    let is = |la: f64, lo: f64| {
+        let (c, k) = map_weather(map, la, lo, clock, scale);
+        // (rain that rains: the sheet well closed)
+        weather_name(weather_value(c, k)) == want && (want != "rain" || c > 0.62) && (want != "fair" || c > 0.06)
+    };
+    let mut best: Option<([f64; 2], f64)> = None;
+    let rows = (22.0 / step) as i32;
+    let cols = (180.0 / step) as i32;
+    for j in -rows..=rows {
+        let la = lat + j as f64 * step;
+        if la.abs() > 80.0 {
+            continue;
+        }
+        for i in -cols..=cols {
+            let lo = lon + i as f64 * step;
+            let (dx, dy) = (i as f64 * step * la.to_radians().cos(), j as f64 * step);
+            let cost = (dx * dx + 9.0 * dy * dy).sqrt();
+            if best.as_ref().is_some_and(|b| cost >= b.1) || !is(la, lo) {
+                continue;
+            }
+            let r = 0.7; // degrees: some 80 km
+            if is(la + r, lo) && is(la - r, lo) && is(la, lo + r / la.to_radians().cos().max(0.2)) && is(la, lo - r / la.to_radians().cos().max(0.2)) {
+                best = Some(([i as f64 * step, j as f64 * step], cost));
+            }
+        }
+    }
+    best.map(|(off, _)| {
+        let (dx, dy) = (off[0] * (lat + off[1]).to_radians().cos(), off[1]);
+        (off, (dx * dx + dy * dy).sqrt() * 111.2)
+    })
+}
+
+/// The name of a weather on the scale 0 fair .. 1 a storm (--weather, key Y).
+fn weather_name(v: f32) -> &'static str {
+    match v {
+        v if v < 0.17 => "fair",
+        v if v < 0.47 => "cloudy",
+        v if v < 0.7 => "rain",
+        v if v < 0.9 => "showers",
+        _ => "storm",
     }
 }
 

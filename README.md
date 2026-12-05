@@ -689,6 +689,35 @@ so far:
       brighter. About 0.3 to 0.6 ms at 1080p; `--clouds off` (key U) brings the painted sky back.
 
       ![Clouds over the park and the forest](docs/images/forest_clouds.jpg)
+    - **Weather from the clouds** (`shaders/clouds.glsl` `rainRate`, `groundWet`; `shaders/wind.glsl`;
+      `shaders/resolve.comp`). First pass: it runs, and independent reviews of its pictures do not
+      yet pass it as real (see the list at the end of this item).
+      - Rain falls from the low clouds and from nowhere else: under a column the rate is what that
+        column of cloud holds (thin or broken cloud none, a front's sheet 1-3 mm/h in bands,
+        towers tens). Far rain is a grey veil lit a shade darker than the sky; near the eye it is
+        streaks drawn after the denoiser, in columns fixed to the ground.
+      - The ground is wet where the clouds have rained: asked of the clouds as they stood up to
+        half an hour ago, so it darkens within a minute of a shower, puddles gather and mirror the
+        trees, and both outlast the cloud. Nothing is stored.
+      - Wind: gusts of ~60 m and ~16 m travel downwind. Every plant leans and sways at its own
+        pace. Far trees bend inside the impostor's ray march (their shadows with them); near
+        trees have every bough turned about its foot by a compute pass (`shaders/wind.comp`)
+        that rewrites the instance transforms on the GPU each frame. Rocks stand still.
+        Key 6: the wind as colours, with specks that drift downwind.
+      - On the globe the weather is the globe's own (`src/globe/weather.rs`). The title bar names
+        it; key Y brings the nearest fair sky, front or storm of the globe's own map over the
+        camera (`--weather fair|cloudy|rain|showers|storm`); the clouds are the same system, read
+        further off. In the forest scenes, which have no map, Y thickens their own clouds.
+        Key I or `--wind m/s` sets the wind.
+      - Cost in the forest scene at 1600x900 (RTX 5080, single runs): fair and calm 6.1 ms, a
+        10 m/s wind 6.7 ms, rain 9.0 ms. With no wind and no rain cloud about, nothing is added.
+      - Known faults: anything that moves is softer through DLSS Ray Reconstruction (crown detail
+        42 still, 26 in a 10 m/s wind; the engine loses as much under a slowly moving camera);
+        streaks read as fine scratches and are too few in a downpour; a storm's sky is a flat
+        grey; hill tops in cloud show a pale line against veiled sky in rain on the globe; the
+        lawn's marched layer and the ant-scale ground do not move.
+
+      ![Showers in the forest scene: puddles mirror the trees](docs/images/weather/forest_showers_puddles.jpg)
   - Atmosphere: ozone absorption, and samples packed towards the eye with each one dimmed only to
     its own middle, so the horizon is pale and hazy rather than a brown band.
   - The sea (`src/globe/ocean.rs`, `shaders/main.rgen`), built the way film and game oceans are

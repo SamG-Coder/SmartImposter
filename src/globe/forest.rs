@@ -474,6 +474,15 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                     return tile;
                 }
                 tile.recs.push(rec);
+                // (the wind bends it: renderer.rs wind_pad)
+                {
+                    let sc = (rows[0][1] * rows[0][1] + rows[1][1] * rows[1][1] + rows[2][1] * rows[2][1]).sqrt() as f32;
+                    let pad = crate::renderer::wind_pad((bmax[1] - bmin[1]) * sc);
+                    for k in 0..3 {
+                        lo[k] -= pad;
+                        hi[k] += pad;
+                    }
+                }
                 tile.aabbs.push([lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]]);
             }
         }
@@ -855,6 +864,15 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
                 break;
             }
             tile.recs.push(rec);
+            // (the wind bends it: renderer.rs wind_pad)
+            {
+                let sc = (rows[0][1] * rows[0][1] + rows[1][1] * rows[1][1] + rows[2][1] * rows[2][1]).sqrt() as f32;
+                let pad = crate::renderer::wind_pad((bmax[1] - bmin[1]) * sc);
+                for k in 0..3 {
+                    lo[k] -= pad;
+                    hi[k] += pad;
+                }
+            }
             tile.aabbs.push([lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]]);
             ns[3] += t0.elapsed().as_nanos() as u64;
         }

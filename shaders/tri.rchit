@@ -34,6 +34,7 @@ layout(set = 0, binding = 6) uniform sampler2D albedoAtlas[MAX_VARIANTS];
 layout(set = 0, binding = 11) uniform sampler2D visAtlas[MAX_VARIANTS];
 #include "lawn.glsl"
 #include "lawnh.glsl"
+#include "wind.glsl"
 const float GROUND_TILE = 2.2; // metres per texture repeat
 // The scans' mean albedos differ ~10x (moss 0.02 .. dried grass 0.19); bring them to 0.05..0.1.
 // Mountain scans: neutral until calibrated.
@@ -377,6 +378,24 @@ void main() {
     // order, and no tint (impostor.rchit applies the plant's own).
     bool bake = g.lodParams.z < -0.5;
     InstInfo inst = insts[bake ? 0 : gl_InstanceID];
+    if (!bake && inst.hgt > 0.0 && windOn() && (windDbg() & 4u) == 0u) {
+        // (a plant's part in the wind, wind.comp: how far its lean has carried this point since
+        // the frame before, for the denoiser)
+        uint wseed = ((uint(gl_InstanceCustomIndexEXT) >> 11) & 0x1FFFu) ^ ((inst.data & 0xFFFFFFu) * 2654435761u);
+        vec2 wq = groundQ(inst.base);
+        float wU1 = windSpeed(wq), wU0 = windSpeedAt(wq, windRunPrev());
+        vec2 dl = windLean(wU1, wseed, inst.hgt) - windLeanAt(wU0, wseed, inst.hgt, windClockPrev());
+        pl.motion = fromGround(dl) * (gl_WorldRayOriginEXT.y + gl_WorldRayDirectionEXT.y * gl_HitTEXT - inst.base.y);
+        if ((inst.flags >> 9) > 0u) {
+            // (a bough, turned about its foot: its middle has moved as the boughs' own motion
+            // has, a point further out by as much more; the middle at rest is where it is now
+            // less how far it has been moved)
+            vec3 c = gl_ObjectToWorldEXT[3] + gl_ObjectToWorldEXT[1] * 0.4 - inst.base;
+            c -= windWarp(c, wU1, wseed, inst.hgt);
+            vec3 dw = windWarp(c, wU1, wseed, inst.hgt) - windWarpAt(c, wU0, wseed, inst.hgt, windClockPrev());
+            pl.motion += dw * ((gl_ObjectRayOriginEXT.y + gl_ObjectRayDirectionEXT.y * gl_HitTEXT) / 0.4);
+        }
+    }
     uint instId = bake ? uint(gl_InstanceID) : (inst.flags >> 9) + (inst.data & 0xFFFFFFu) * 2053u;
     float instDry = bake ? 0.0 : float((inst.flags >> 1) & 15u) / 15.0;
     uint instLook = bake ? 0u : (inst.flags >> 5) & 15u;
