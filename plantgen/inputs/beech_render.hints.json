@@ -1,0 +1,15 @@
+{
+ "by": "written by Claude, knowing the picture is a European beech: a picture of a whole tree does not show the leaf's shape or the bark's kind; the height is the rendered tree's (26.2 m)",
+ "kind": "tree",
+ "height": 26.2,
+ "leaf": {
+  "shape": "ovate"
+ },
+ "bark": {
+  "style": "smooth"
+ },
+ "habit": {
+  "flat": 0.9,
+  "gnarl": 0.3
+ }
+}
