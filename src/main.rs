@@ -26,6 +26,7 @@ mod animals;
 mod cine;
 mod walk;
 mod gpu;
+mod mesh_mask;
 mod renderer;
 mod world;
 
@@ -61,8 +62,8 @@ struct Args {
     /// Several cameras in one run (`--views`): x, height above ground, z, yaw, pitch.
     views: Vec<[f32; 7]>, // + optional mesh LOD distance and debug mode (-1 = unchanged)
     /// --view-opts "k=v,k=v;...": per view of --views, settings that otherwise hold for the whole
-    /// run (weather, wind, move: the --bench-move walk, ser and march: the ray tracing pipeline,
-    /// seq: frames saved, reset: the view as at a run's start), so that one engine
+    /// run (weather, wind, move: the --bench-move walk, mask: SI_MESH_MASK, ser and march: the ray
+    /// tracing pipeline, seq: frames saved, reset: the view as at a run's start), so that one engine
     /// run can show one view several ways
     view_opts: Vec<Vec<(String, String)>>,
     frames: u32,
@@ -1049,6 +1050,7 @@ impl App {
                     }
                     "wind" => self.args.wind = v.parse().ok(),
                     "move" => self.args.bench_move = v.parse().unwrap_or(0.0),
+                    "mask" => s.r.set_mesh_mask(v != "0"),
                     "ser" => s.r.set_pipeline(match v.as_str() { "0" => 0, "hint" => 2, _ => 1 }, s.r.pipe_key().1)?,
                     "march" => s.r.set_pipeline(s.r.pipe_key().0, match v.as_str() { "full" => 1, "ref8" => 2, "ref16" => 3, _ => 0 })?,
                     "seq" => s.seq_view = v.parse().unwrap_or(0),

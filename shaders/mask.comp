@@ -1,0 +1,40 @@
+#version 460
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+// The impostor boxes of the plants whose mesh draws them (renderer.rs mesh_mask.rs): such a
+// plant's impostor never answers a ray (impostor.rint returns at once when its plant state has
+// bit 2, whatever the ray), so its box is folded to a point and the ray tracing hardware no
+// longer stops at it. Every other box is copied as it is. The structure is then refitted from
+// what is written here.
+
+layout(local_size_x = 64) in;
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer States { uint v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer BoxesIn { float v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) writeonly buffer BoxesOut { float v[]; };
+layout(push_constant, scalar) uniform Push {
+    uint64_t state; // plant state per record (impostor.rint plantState)
+    uint64_t src;   // the cluster's boxes (6 floats each, its records first..first + count)
+    uint64_t dst;
+    uint first;
+    uint count;
+} p;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= p.count) return;
+    BoxesIn s = BoxesIn(p.src);
+    BoxesOut d = BoxesOut(p.dst);
+    vec3 lo = vec3(s.v[6u * i], s.v[6u * i + 1u], s.v[6u * i + 2u]);
+    vec3 hi = vec3(s.v[6u * i + 3u], s.v[6u * i + 4u], s.v[6u * i + 5u]);
+    // (the same test as impostor.rint's first line)
+    if ((States(p.state).v[p.first + i] & 2u) != 0u) {
+        lo = hi = 0.5 * (lo + hi);
+    }
+    d.v[6u * i] = lo.x;
+    d.v[6u * i + 1u] = lo.y;
+    d.v[6u * i + 2u] = lo.z;
+    d.v[6u * i + 3u] = hi.x;
+    d.v[6u * i + 4u] = hi.y;
+    d.v[6u * i + 5u] = hi.z;
+}
