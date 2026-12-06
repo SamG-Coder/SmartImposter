@@ -962,37 +962,41 @@ void main() {
         if (biome == 1 || biome == 14) alb = mix(alb, vec3(0.028, 0.046, 0.018) * (0.7 + 0.6 * fbmN(uvm * 0.4 + 3.0, 2)), 0.75 * smoothstep(0.25, 0.7, A.x) * (1.0 - snowS));
         // The sub-biomes' floors (forest.rs SUBS), as the real places have them:
         // (a dry forest's thicket closes over grey-brown litter: no sand, no bare tan soil)
+        // (a rainforest's floor: dark litter, seedlings and fern, no lawn showing anywhere under it)
+        if (gSub == 1) alb = mix(alb, vec3(0.028, 0.034, 0.017) * (0.7 + 0.6 * fbmN(uvm * 0.5 + 1.0, 2)), 0.85 * (1.0 - snowS));
         if (gSub == 2) alb = mix(alb, vec3(0.040, 0.042, 0.024) * (0.7 + 0.6 * fbmN(uvm * 0.5 + 9.0, 2)), 0.85 * smoothstep(0.1, 0.45, A.x) * (1.0 - snowS));
         // (a dry mountain's pines: its meadows are tan by June, and under the pines bare
         // gravel and needles, no green)
         // (the second review: the floor read as tan sand; it is pinkish-grey gravel with dry tan grass)
-        if (gSub == 3) alb = mix(alb, mix(vec3(0.150, 0.125, 0.110), vec3(0.165, 0.135, 0.085), smoothstep(0.4, 0.7, fbmN(uvm * 0.08 + 3.0, 2))) * (0.75 + 0.5 * fbmN(uvm * 1.3 + 2.0, 3)), 0.7 * (1.0 - snowS));
+        if (gSub == 3) alb = mix(alb, mix(vec3(0.105, 0.088, 0.078), vec3(0.120, 0.095, 0.060), smoothstep(0.4, 0.7, fbmN(uvm * 0.08 + 3.0, 2))) * (0.75 + 0.5 * fbmN(uvm * 1.3 + 2.0, 3)), 0.9 * (1.0 - snowS));
         // (beech: last year's leaves, copper brown, and next to nothing growing through them)
         if (gSub == 4) alb = mix(alb, vec3(0.072, 0.040, 0.021) * (0.65 + 0.7 * fbmN(uvm * 0.9 + 4.0, 3)), 0.88 * smoothstep(0.2, 0.6, A.x) * (1.0 - snowS));
         // (taiga: green to the ground, moss and bilberry; no sand shows between its trees)
         if (gSub == 6) alb = mix(alb, vec3(0.036, 0.052, 0.022) * (0.7 + 0.6 * fbmN(uvm * 0.5 + 2.0, 2)), 0.7 * smoothstep(0.15, 0.5, A.x) * (1.0 - snowS));
         // (bushveld: red earth between the tufts)
         // (the second review: pale yellow-tan; the soil is orange-red, rust from the air)
-        if (gSub == 7) alb = mix(alb, vec3(0.175, 0.090, 0.050) * (0.75 + 0.5 * fbmN(uvm * 0.7 + 7.0, 3)), 0.7 * (1.0 - snowS));
+        if (gSub == 7) alb = mix(alb, vec3(0.150, 0.066, 0.034) * (0.75 + 0.5 * fbmN(uvm * 0.7 + 7.0, 3)), 0.9 * (1.0 - snowS));
         // (tallgrass prairie in June: green, with last year's tan through it)
         // (from the air the prairie was still yellow: the sward's green holds all over it)
         if (gSub == 8) alb = mix(alb, mix(vec3(0.056, 0.078, 0.030), vec3(0.085, 0.078, 0.044), 0.3 * fbmN(uvm * 0.05 + 2.0, 2)) * (0.8 + 0.4 * fbmN(uvm * 0.3 + 6.0, 2)), 0.88 * (1.0 - smoothstep(0.3, 0.7, A.x)) * (1.0 - snowS));
         // (the Cascades' openings: a shrub layer to the waist, dark green-brown, not lawn)
-        if (gSub == 5) alb = mix(alb, vec3(0.040, 0.050, 0.026) * (0.7 + 0.6 * fbmN(uvm * 0.4 + 1.5, 2)), 0.6 * (1.0 - snowS));
+        if (gSub == 5) alb = mix(alb, mix(vec3(0.036, 0.046, 0.024), vec3(0.090, 0.088, 0.082), smoothstep(0.62, 0.8, fbmN(uvm * 0.15 + 1.5, 3))) * (0.7 + 0.6 * fbmN(uvm * 0.4 + 1.5, 2)), 0.85 * (1.0 - snowS));
         // (a marsh: dark wet peat under the sawgrass, never sand)
         // (sawgrass from above: an olive sheet with rusty heads, the wet sloughs dark through it)
-        if (gSub == 9) alb = mix(alb, mix(vec3(0.074, 0.068, 0.034), vec3(0.030, 0.034, 0.020), smoothstep(0.55, 0.75, fbmN(uvm * 0.012 + 8.0, 3))) * (0.8 + 0.4 * fbmN(uvm * 0.5 + 8.0, 2)), 0.8 * (1.0 - snowS));
+        if (gSub == 9) alb = mix(alb, mix(vec3(0.056, 0.058, 0.030), vec3(0.026, 0.030, 0.018), smoothstep(0.55, 0.75, fbmN(uvm * 0.012 + 8.0, 3))) * (0.8 + 0.4 * fbmN(uvm * 0.5 + 8.0, 2)), 0.8 * (1.0 - snowS));
         // (the puna's dry season: straw and tan, nothing green)
-        if (gSub == 10) alb = mix(alb, dot(alb, vec3(0.3, 0.5, 0.2)) * vec3(1.32, 1.08, 0.66), 0.75 * (1.0 - snowS));
+        if (gSub == 10) alb = mix(alb, dot(alb, vec3(0.3, 0.5, 0.2)) * vec3(1.32, 1.08, 0.66), 0.92 * (1.0 - snowS));
         // (tundra: olive and brown, a mat of sedge and dwarf shrub, never a lawn)
-        if (gSub == 11) alb = mix(alb, vec3(0.058, 0.062, 0.030) * (0.7 + 0.6 * fbmN(uvm * 0.8 + 1.0, 3)), 0.65 * (1.0 - snowS));
+        if (gSub == 11) alb = mix(alb, mix(vec3(0.060, 0.062, 0.030), vec3(0.075, 0.058, 0.034), smoothstep(0.45, 0.7, fbmN(uvm * 0.2 + 4.0, 3))) * (0.7 + 0.6 * fbmN(uvm * 0.8 + 1.0, 3)), 0.8 * (1.0 - snowS));
         // (Mediterranean hills: grey-brown stony ground, no yellow sward, no pink)
         // (the second review: cream-white like chalk; the ground is grey-brown and rocky)
         if (gSub == 12) alb = mix(alb, vec3(0.105, 0.092, 0.074) * (0.7 + 0.6 * fbmN(uvm * 1.1 + 12.0, 3)), 0.8 * (1.0 - snowS));
         // (the Sonoran uplands: tan-brown gravel and stones, salmon from the air; no sand sheet)
-        if (gSub == 13) alb = mix(alb, dot(alb, vec3(0.3, 0.5, 0.2)) * vec3(1.12, 0.84, 0.62) * (0.8 + 0.4 * fbmN(uvm * 1.5 + 5.0, 3)), 0.7 * (1.0 - snowS));
+        // (stepped back and toward red-brown: the desert ground itself is another branch's, globe.rchit's stony desert)
+        if (gSub == 13) alb = mix(alb, vec3(0.130, 0.078, 0.052) * (0.8 + 0.4 * fbmN(uvm * 1.5 + 5.0, 3)), 0.45 * (1.0 - snowS));
         // (mangroves stand in mud)
-        if (gSub == 14) alb = mix(alb, vec3(0.042, 0.042, 0.028) * (0.7 + 0.6 * fbmN(uvm * 0.5 + 7.0, 2)), 0.7 * (1.0 - snowS));
+        // (Card Sound from the air: tan to olive-brown flats between the mangrove clumps, mud at the water)
+        if (gSub == 14) alb = mix(alb, mix(vec3(0.080, 0.070, 0.042), vec3(0.050, 0.048, 0.032), smoothstep(0.4, 0.7, fbmN(uvm * 0.03 + 7.0, 3))) * (0.75 + 0.5 * fbmN(uvm * 0.5 + 7.0, 2)), 0.8 * (1.0 - snowS));
         float damp = max(smoothstep(1.2 + 0.6 * nW0, 0.0, sd), seaSide ? 0.75 * smoothstep(4.5 + 3.0 * nW0, 0.6, sd) : 0.0);
         // (wet coral sand is a shade darker, not brown)
         // (wet coral sand: darker and warmer by a third where the last wave ran up, drying

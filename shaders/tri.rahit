@@ -108,6 +108,10 @@ void main() {
         }
     }
     if ((ii.flags & 1u) == 0u) return; // plain mesh instance (alpha-tested only)
-    float f = meshFade(g, distance(g.camPos.xyz, ii.center) / imps[instVariant(ii.data)].lodScale);
+    // (a plant grown to a fraction of its scan's size: its band as near as its own size's,
+    // renderer.rs near_trees; hgt is the scan's height times that growth)
+    ImpostorInfo vi = imps[instVariant(ii.data)];
+    float grown = ii.hgt > 0.0 ? ii.hgt / max(vi.bmax.y, 1e-3) : 1.0;
+    float f = meshFade(g, distance(g.camPos.xyz, ii.center) / (vi.lodScale * clamp(grown / 0.6, 0.3, 1.0)));
     if (lodRand(g, ii.data & 0xFFFFFFu, 1u) >= f) ignoreIntersectionEXT;
 }

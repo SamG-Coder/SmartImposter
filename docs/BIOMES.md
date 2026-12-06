@@ -145,3 +145,113 @@ four times the grass candidates and larger tufts, a closed sward instead of tuft
 ground: +17 to +41% at street level, from 7-12 ms. The Cascades street view has shrubs over its
 open runs and saplings along the stand edges (+26%). Card Sound's saplings make the thicket wall
 (+20%). (Cascades from the air is 35 ms before and after; the spruce cost is another session's.)
+
+## Round 2
+
+"Before" is round 1 (r1), "after" is this round (r2); both captured in one engine run each
+through `engine_run.sh`, with the Ronda and Card Sound points on their roads.
+
+**What changed**
+- Card Sound from the air (the one place round 1 made worse): `Sub::clumps`, woods in clumps
+  and bands ~90 m across with open flats between, full along the water (wetness) so the shore
+  keeps a dark fringe; the flats tan to olive-brown; the mangrove look darker and less yellow;
+  fewer young trees (0.8). The Everglades' tree island is broken into domes the same way.
+- Foliage hue, not only brightness: round 1's look 11 left the beech canopy's blue/green ratio
+  where it was (0.36 in both pictures). Looks 1, 2, 3 and 11 now pull each leaf toward a
+  bluer, darker green at its own brightness (`shared.glsl` foliageLook).
+- Beech bark to a mid grey (0.36 of the scan; 0.62 still read chalk-white), in the impostors
+  and the near meshes.
+- Floors: the rainforest's ground dark litter and fern everywhere (it was lawn where tree cover
+  thinned), more ferns and young trees; the Sierra Madre floor and meadows a darker
+  pinkish-grey, fewer pines (0.8), dark shrubs instead of saplings under them; the Cascades
+  runs a shrub cover on every candidate, mostly true shrubs, ground greener-grey with rubble.
+- Woody cover: `Sub::open_saplings`, young trees on open land as well (Kruger's thorn-scrub
+  stand-in 0.3, Ronda's evergreen-oak thickets 0.35, the Sonoran small trees 0.08, Yucatan's
+  clearings 0.5); more shrubs on open land at Kruger and Ronda, less dry grass at Ronda.
+- Kruger's soil a deeper orange-red over 90% of the ground. Kainuu's stems slimmer (0.5). The
+  Altiplano's ground straw over 92%. The tundra's open ground heath (with the summer snow
+  fixed on its own branch, the plants are what is left), its ground olive with russet.
+- The Sonoran ground tint stepped back to 45% and toward red-brown, as the desert session
+  asked, for when the branches meet.
+
+**Ronda's plants on the road.** Not the plants: the street shot was saved right after a road
+tile (10/85/238, which has no ways) arrived from the network after 35 s, so the road appeared
+in the last frames and the temporal history still held the plants that had stood there. An
+empty tile is now on disk too; in r2 the road loads from disk before the shot and the plants
+are gone from the carriageway (sheet 3).
+
+**Looking for waste in what round 1 added.**
+- Young trees are tree scans grown to ~0.1-0.3 of their size, and they changed from impostor to
+  mesh at a full-size tree's distance (the band scales with the scan, `lod_scale`, and only
+  grew for plants grown over 1.8x). The band now also shrinks for a plant grown to under 0.6
+  of its scan (`clamp(grown / 0.6, 0.3, 1)`), the same in `renderer.rs` near_trees,
+  `impostor.rint` and `tri.rahit`, so a 2 m sapling changes over where a 2 m plant does. It
+  recovered little: Card Sound street -9%, Altiplano -7%, Everglades -5%, Flint Hills and
+  the Cascades +1% (noise).
+- Grass tufts: their boxes are the transformed scan bounds (`grow_understory`), so a larger
+  tuft has a box exactly its size; no waste there.
+- The extra cost is the plants themselves: three to four times the grass candidates on the
+  grasslands, a shrub on every candidate of the Cascades runs. Not thinned (that would be
+  trading picture for speed).
+
+**Scores** (three fresh reviewers, blind, r1 against r2; these reviewers scored r1 a little
+lower than round 1's did, so compare within the round)
+
+| Place | r1 | r2 | Closer |
+|---|---|---|---|
+| 01 Costa Rica | 6 / 6 | 5 / 7 | r2, narrowly (street down: darker, less fill seen) |
+| 02 Yucatan | 6 / 4 | 6 / 5 | r2 |
+| 03 Sierra Madre | 4 / 4 | 4 / 5 | r2 |
+| 04 Steigerwald | 5 / 4 | 6 / 5 | r2 |
+| 05 Cascades | 4 / 5 | 5 / 6 | r2 |
+| 06 Kainuu | 6 / 6 | 7 / 7 | r2 |
+| 07 Kruger | 4 / 3 | 5 / 5 | r2 |
+| 08 Flint Hills | 6 / 5 | 6 / 5 | same (unchanged) |
+| 09 Everglades | 4 / 4 | 5 / 4 | r2, slightly |
+| 10 Altiplano | 4 / 4 | 4 / 5 | r2 |
+| 11 Toolik | 3 / 3 | 3.5 / 3.5 | r2 (snow on this branch still) |
+| 12 Ronda | 4.5 / 2 | 4 / 3.5 | r2 (street down: "an orchard of small trees") |
+| 13 Saguaro West | 3.5 / 2 | 4 / 3 | r2 |
+| 14 Card Sound | 4 / 4 | 5 / 5 | r2 |
+| **Mean** | **4.6 / 4.0** | **5.0 / 5.3** | |
+
+Lowered at street level: Costa Rica (6 to 5: r1 "better filled but too bright") and Ronda
+(4.5 to 4: the open-land young trees stand like an orchard; r1's picture also had the road
+artefact). To rework in round 3.
+
+**What the reviewers still put first** (r2)
+- Foliage still too light and lime from the air at 01, 02, 04, 05; Flint Hills' sward a
+  yellow-lime sheet; Kruger's crowns lush green where June is leafless grey-brown.
+- Open floors and lawn: the Costa Rica floor 15-25 m deep on the right, Kainuu a mown lawn,
+  the Cascades runs still lawn from the air, the Sierra Madre floor half green with cream patches.
+- Woody cover too thin at Kruger (10-15%) and Ronda (25-35%); Ronda's young trees too regular.
+- Everglades: no sawgrass sheet, a tan lawn inside the tree area; a banana-like herb.
+- The Altiplano's slope green beyond ~30 m (the ground past the plants); a ring where the low
+  plants stop at Flint Hills.
+- Creek trees at Flint Hills read as spires from the air.
+- Not fixable with the library (reviewers): conifer blocks in a beech wood (patch placement),
+  vines, big-leaf herbs and mossy trunks, dark-barked pines, a thorn bush, sedge tussocks, shrub
+  willow, palo verde, tall saguaros, holm oak; cliffs (terrain); Card Sound's islands (water).
+
+**Frame times** (GPU ms, r1 -> r2)
+
+| Place | street r1 | street r2 | change | air r1 | air r2 | change |
+|---|---|---|---|---|---|---|
+| 01 Costa Rica | 15.8 | 15.9 | +1% | 17.7 | 17.8 | +1% |
+| 02 Yucatan | 10.6 | 10.3 | -3% | 13.8 | 14.1 | +2% |
+| 03 Sierra Madre | 11.7 | 12.4 | +6% | 12.1 | 11.4 | -5% |
+| 04 Steigerwald | 18.5 | 18.8 | +1% | 21.9 | 22.3 | +2% |
+| 05 Cascades | 24.3 | 24.4 | +1% | 35.3 | 36.2 | +3% |
+| 06 Kainuu | 16.2 | 15.2 | -6% | 16.2 | 16.7 | +3% |
+| 07 Kruger | 12.1 | 11.6 | -4% | 14.4 | 16.2 | +13% |
+| 08 Flint Hills | 16.1 | 16.2 | +1% | 17.2 | 17.0 | -1% |
+| 09 Everglades | 10.7 | 10.1 | -5% | 12.9 | 13.5 | +5% |
+| 10 Altiplano | 9.9 | 9.2 | -7% | 7.0 | 7.1 | +2% |
+| 11 Toolik | 9.4 | 10.2 | +9% | 10.3 | 12.9 | +25% |
+| 12 Ronda | 12.9 | 17.4 | +34% | 17.3 | 20.7 | +19% |
+| 13 Saguaro West | 13.9 | 14.0 | 0% | 13.9 | 15.6 | +12% |
+| 14 Card Sound | 11.8 | 10.7 | -9% | 16.2 | 16.0 | -1% |
+
+Slower: Ronda (+34% street, +19% air) from a shrub on every open candidate and young trees on
+open land, the scrub cover the reviews asked for; Kruger from the air (+13%) and Saguaro (+12%)
+from the young trees on open land; Toolik's aerial (+25%) from heath on every open candidate.

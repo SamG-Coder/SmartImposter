@@ -627,7 +627,7 @@ void main() {
             ao = pow(nrmTex.b, 1.5); // AO Strength 1.5
             // (the globe's looks for bark, as impostor.rchit: a beech's mid grey, a rainforest's
             // dark mossy trunks)
-            if (instLook == 11u) albedo *= 0.62;
+            if (instLook == 11u) albedo *= vec3(0.36, 0.36, 0.38);
             if (instLook == 1u) albedo *= vec3(0.55, 0.62, 0.50);
         }
         // Normal map (DirectX convention, Unreal). The back side of a leaf sees the mirrored bumps.

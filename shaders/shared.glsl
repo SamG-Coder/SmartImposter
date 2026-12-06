@@ -145,14 +145,26 @@ vec3 foliageLook(vec3 alb, uint look, uint seed) {
     // the greens: a filter on the leaf's own colour, so each tree keeps its own shade (treeTint)
     // and each leaf its texture
     // (lush and mangrove: deeper and bluer, not more saturated: yellow-green reads as lime)
-    if (look == 1u) return alb * vec3(0.60, 0.77, 0.74);
-    if (look == 2u) return alb * vec3(0.62, 0.74, 0.70);
+    if (look == 1u) {
+        float l1 = dot(alb, vec3(0.30, 0.59, 0.11));
+        return mix(alb, l1 * vec3(0.55, 1.08, 0.62), 0.55) * 0.74;
+    }
+    if (look == 2u) {
+        float l2 = dot(alb, vec3(0.30, 0.59, 0.11));
+        return mix(alb, l2 * vec3(0.55, 1.05, 0.66), 0.6) * 0.62;
+    }
     // (the second review: the taiga and spire forests read olive and warm; they are a cold dark green)
-    if (look == 3u) return alb * vec3(0.66, 0.84, 0.86);
+    if (look == 3u) {
+        float l3 = dot(alb, vec3(0.30, 0.59, 0.11));
+        return mix(alb, l3 * vec3(0.55, 1.05, 0.80), 0.6) * 0.78;
+    }
     if (look == 5u) return alb * vec3(1.06, 1.12, 0.74);
     // (a beech wood in summer: a deep, saturated mid-green; the scans' spring yellow read as lime
     // from the air)
-    if (look == 11u) return alb * vec3(0.60, 0.80, 0.76);
+    if (look == 11u) {
+        float l11 = dot(alb, vec3(0.30, 0.59, 0.11));
+        return mix(alb, l11 * vec3(0.62, 1.10, 0.52), 0.6) * 0.8;
+    }
     // open country's grasses (forest.rs LOOK_SWARD): the scans are a watered garden's green;
     // a paddock's or a clearing's grass is duller, more olive, and a share of it straw
     if (look == 10u) {
