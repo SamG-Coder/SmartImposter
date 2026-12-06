@@ -20,7 +20,7 @@ W = H = 1080
 FPS = 30
 BG = (19, 19, 16)
 WHITE = (244, 243, 238)
-GREY = (154, 152, 146)
+GREY = (176, 174, 168)
 DIM = (92, 91, 86)
 LINE = (58, 57, 52)
 YELLOW = (254, 200, 65)
@@ -127,7 +127,8 @@ def panel(page, img, box, r=14, focus=(0.5, 0.5)):
 
 
 def text(d, xy, s, size, fill=WHITE, f=FONT_B, anchor="la"):
-    d.text(xy, s, font=font(f, size), fill=fill, anchor=anchor)
+    # (legible at phone width: no text under 23 px)
+    d.text(xy, s, font=font(f, max(size, 23)), fill=fill, anchor=anchor)
 
 
 def tw(d, s, size, f=FONT_B):
@@ -154,11 +155,11 @@ def header(d, t, title, sub=None):
         rich(d, (60, y), line, 52, FONT_H)
         y += 66
     if sub:
-        text(d, (62, y + 2), sub, 28, mix(GREY, ramp(t, 0.25, 0.65)), FONT_R)
+        text(d, (62, y + 2), sub, 30, mix(GREY, ramp(t, 0.25, 0.65)), FONT_R)
 
 
-def footnote(d, t, s, y=1022):
-    text(d, (540, y), s, 25, mix((128, 126, 120), ramp(t, 0.6, 1.0)), FONT_R, "ma")
+def footnote(d, t, s, y=1018):
+    text(d, (540, y), s, 27, mix((160, 158, 152), ramp(t, 0.6, 1.0)), FONT_R, "ma")
 
 
 def label(d, xy, s, col, size=30, anchor="la"):
@@ -187,7 +188,7 @@ def dot(d, xy, r, col):
     d.ellipse((xy[0] - r, xy[1] - r, xy[0] + r, xy[1] + r), fill=col)
 
 
-def legend(d, x, y, items, size=24):
+def legend(d, x, y, items, size=25):
     for name, col in items:
         dot(d, (x + 8, y + size * 0.62), 8, col)
         text(d, (x + 24, y), name, size, GREY, FONT_R)
@@ -313,7 +314,7 @@ class Video:
         self.globe = self.hook_lit if os.environ.get("EXPLAINER_NO_GLOBE") else c("globe/descent")
         self.atlas = Atlas(os.path.join(shots, "..", "atlas", "beech"))
         self.slides = [
-            (4.5, self.s_hook),
+            (5.5, self.s_hook),
             (6.5, self.s_heavy),
             (6.0, self.s_bake),
             (5.0, self.s_layers),
@@ -323,8 +324,8 @@ class Video:
             (5.0, self.s_report),
             (5.0, self.s_shadow),
             (8.0, self.s_lod),
-            (4.5, self.s_cost),
-            (4.5, self.s_table),
+            (6.0, self.s_cost),
+            (6.0, self.s_table),
             (7.0, self.s_globe),
             (3.5, self.s_title),
         ]
@@ -390,7 +391,7 @@ class Video:
         text(d, (ax + aw / 2, ay + ah + 24), "12 × 12 atlas", 26, GREY, FONT_R, "ma")
         if t > 2.8:
             label(d, (ax + aw / 2, ay + ah + 60), "boxed: the frame facing the camera", YELLOW, 24, "ma")
-        footnote(d, t, "each frame 320 × 448 pixels; the whole atlas 89 MB")
+        footnote(d, t, "each frame 320 × 448 pixels; the whole atlas 89.3 MB")
 
     # 4. how a direction finds its frames
     def s_directions(self, p, d, t):
@@ -440,8 +441,8 @@ class Video:
     def s_layers(self, p, d, t):
         header(d, t, [[("Each frame keeps ", WHITE), ("four layers", YELLOW)]], "per pixel, so the stand-in can be lit like the real tree")
         c = self.side_frame()
-        names = [("albedo", "Colour", "the leaves' own colour"), ("depth_view", "Depth", "near: warm · far: blue"),
-                 ("normal", "Normal", "which way it faces"), ("sky_view", "Sky seen", "bright: open to the sky")]
+        names = [("albedo", "Colour", "the leaves' own"), ("depth_view", "Depth", "near warm, far blue"),
+                 ("normal", "Normal", "which way it faces"), ("sky_view", "Sky seen", "bright: open sky")]
         for k, (layer, name, what) in enumerate(names):
             a = ramp(t, 0.1 + k * 0.3, 0.4 + k * 0.3)
             if a <= 0:
@@ -564,7 +565,7 @@ class Video:
             win = sorted(z for z in prof[max(0, i - 3):i + 4] if z is not None)
             sm.append(win[len(win) // 2] if prof[i] is not None and win else None)
         # (the farthest layer, the back of the crown, left out: it reads as noise at this size)
-        prof = [z if z is not None and z < 0.86 else None for z in sm]
+        prof = [z if z is not None and z < 0.80 else None for z in sm]
         P = lambda x, z: (X0 + x * DW, Y0 + z * DH)
         SHELL = 0.12
         for i, z in enumerate(prof):
@@ -631,11 +632,11 @@ class Video:
         cap = "first step behind a leaf: that leaf is what the ray hit" if done else "every step so far is still in front of the leaves"
         if t > 0.9:
             pill(d, 540, 950, [(cap, WHITE)], 1.0, YELLOW if done else GREY, 28, filled=bool(done))
-        footnote(d, t, "drawn from the real depth of one frame · up to 40 steps")
+        footnote(d, t, "the real depth of one frame (the back of the crown left out) · up to 40 steps")
 
     # 9. the result beside the mesh
     def s_report(self, p, d, t):
-        header(d, t, [[("The ", WHITE), ("stand-in", YELLOW), (" beside the ", WHITE), ("real tree", GREEN)]], "lit with its baked normal and sky, from any side")
+        header(d, t, [[("The ", WHITE), ("stand-in", YELLOW), (" beside the ", WHITE), ("real tree", GREEN)]], "from any side, lit with its baked normal and sky; close up, softer")
         label(d, (60, 246), "Real model", GREEN)
         label(d, (552, 246), "Stand-in", YELLOW)
         text(d, (1020, 252), "camera circling", 24, GREY, FONT_R, "ra")
@@ -644,7 +645,7 @@ class Video:
         panel(p, self.orbit_imp.frame(tt), (552, 290, 468, 540), focus=(0.42, 0.5))
         rich(d, (294, 910), [("22.1M triangles", GREEN)], 38, FONT_SB, "c")
         pill(d, 786, 935, [("1 box", YELLOW)], ramp(t, 0.6, 1.0))
-        footnote(d, t, "same tree, sun and camera; the stand-in renders a little paler, its shadow darker")
+        footnote(d, t, "the stand-in: paler, thin at the top, its shadow softer, no branches")
 
     # 10. shadows: the same march, toward the sun
     def s_shadow(self, p, d, t):
@@ -705,7 +706,7 @@ class Video:
         # (the picture cropped to the trees: less of the flat sky and ground of the engine's view)
         crop = (300, 30, 1380, 705)
         panel(p, fr.crop(crop), (60, 250, 960, 600))
-        label(d, (60, 214), "What draws each pixel, as the switch moves out", WHITE, 26)
+
         # the magnifier, four times, over the near beech's crown
         a = ramp(t, 1.6, 2.0) * (1 - ramp(t, 6.4, 6.8))
         if a > 0:
@@ -723,9 +724,9 @@ class Video:
             p.paste(zoom, (ib[0], ib[1]))
             d.rectangle(ib, outline=col, width=3)
             if a > 0.5:
-                d.rounded_rectangle((ib[0] - 40, ib[3] + 6, ib[2] + 10, ib[3] + 40), 8, fill=BG)
-                label(d, (ib[0] + 145, ib[3] + 10), "× 4: each pixel one or the other", WHITE, 22, "ma")
-        legend(d, 60, 866, [("real model", GREEN), ("stand-in", YELLOW)], 24)
+                d.rounded_rectangle((ib[0] - 60, ib[3] + 6, ib[2] + 14, ib[3] + 44), 8, fill=BG)
+                label(d, (ib[0] + 135, ib[3] + 10), "× 4: each pixel one or the other", WHITE, 24, "ma")
+        legend(d, 60, 862, [("real model", GREEN), ("both: the band", (150, 205, 90)), ("stand-in", YELLOW)], 24)
         # where this beech switches (the path's lod keys: the mesh distance for a 16 m tree; this
         # 26 m beech's LOD scale is 1.2, its band (lod - 6 .. lod + 6) x 1.2, README §6)
         keys = [(0.0, 4.0), (0.8, 4.0), (6.2, 60.0), (7.5, 60.0)]
@@ -737,20 +738,21 @@ class Video:
                 lod = l0 + (l1 - l0) * u * u * (3 - 2 * u)
                 break
         b0, b1 = max(lod - 6, 0) * 1.2, (lod + 6) * 1.2
-        X0, X1, Y = 400, 1010, 900
+        X0, X1, Y = 150, 1010, 950
         dmax = 80.0
         sx = lambda m: X0 + (X1 - X0) * min(max(m, 0), dmax) / dmax
         d.rounded_rectangle((X0, Y, X1, Y + 18), 6, fill=YELLOW)
         d.rectangle((X0, Y, sx(b1), Y + 18), fill=(150, 205, 90))
         d.rounded_rectangle((X0, Y, sx(b0), Y + 18), 6, fill=GREEN)
         for m in (0, 20, 40, 60, 80):
-            text(d, (sx(m), Y + 24), f"{m} m", 20, GREY, FONT_R, "ma")
+            text(d, (sx(m), Y + 24), f"{m} m", 23, GREY, FONT_R, "ma")
         # this beech, about 34 m from the camera
         bx = sx(34)
         d.polygon([(bx, Y - 4), (bx - 9, Y - 18), (bx + 9, Y - 18)], fill=WHITE)
-        text(d, (bx, Y - 46), "the near beech, 34 m away", 22, WHITE, FONT_SB, "ma")
-        text(d, (X0 - 14, Y - 2), "distance", 20, GREY, FONT_R, "ra")
-        pill(d, 540, 1004, [("Moved out for this demo; normally this 26 m tall beech switches at ", WHITE), ("53–67 m", WHITE)], ramp(t, 6.2, 6.6), WHITE, 24)
+        text(d, (bx, Y - 56), "the near beech, 34 m away", 24, WHITE, FONT_SB, "ma")
+        text(d, (X0 - 14, Y - 6), "distance", 23, GREY, FONT_R, "ra")
+        # (the caveat from the start of the card: the switch is moved out to show the band)
+        text(d, (60, 214), "Demo: the switch sweeps out from the camera; normally this beech switches at 53–67 m", 24, WHITE, FONT_SB)
 
     # 12. what it costs
     def s_cost(self, p, d, t):
@@ -761,7 +763,7 @@ class Video:
         xr = X0 + 16.7 * sc
         BAR = (214, 211, 200)
         for k, (name, v) in enumerate(rows):
-            y = 300 + k * 170
+            y = 290 + k * 165
             label(d, (60, y), name, WHITE, 32)
             g = ramp(t, 0.5 + k * 0.35, 1.5 + k * 0.35)
             yy = y + 56
@@ -770,13 +772,15 @@ class Video:
                 d.rounded_rectangle((X0, yy, X0 + max(16, v * sc * g), yy + 52), 8, fill=BAR)
             if g >= 1:
                 text(d, (X0 + v * sc + 16, yy + 2), f"{v} ms", 40, WHITE, FONT_B)
-        d.line((xr, 330, xr, 830), fill=GREY, width=2)
-        text(d, (xr, 838), "16.7 ms = 60 frames a second", 22, GREY, FONT_R, "ma")
+        d.line((xr, 330, xr, 800), fill=GREY, width=2)
+        text(d, (xr, 806), "16.7 ms = 60 frames a second", 23, GREY, FONT_R, "ma")
+        text(d, (60, 880), "Without stand-ins there is no number to show: each beech alone is 316 instances,", 25, GREY, FONT_R)
+        text(d, (60, 914), "and the engine stops at 8M instances, about 25,000 such trees, not 5.87M.", 25, GREY, FONT_R)
         footnote(d, t, "RTX 5080 graphics card · NVIDIA DLSS Ray Reconstruction")
 
     # 13. the globe
     def s_globe(self, p, d, t):
-        header(d, t, [[("Then the whole Earth, full size", WHITE)]], "the same stand-ins, streamed in from orbit down to the treetops")
+        header(d, t, [[("Then the whole Earth, full size", WHITE)]], "streamed in from orbit down to forests drawn as stand-ins")
         # (a moment on the whole Earth, quickly through the middle heights, then slowly to the lake)
         n = self.globe.n - 1
         if t < 0.7:
@@ -795,7 +799,7 @@ class Video:
         c0, c1 = 430, 770
         label(d, (c0, 270), "Real model", GREEN, 32)
         label(d, (c1, 270), "Stand-in", YELLOW, 32)
-        rows = [("Geometry", "22.1M triangles", "1 box"), ("Pieces", "316 parts", "1"), ("Drawn", "nearer than 53 m", "beyond 67 m"),
+        rows = [("Triangles", "22.1M", "none: one box"), ("In the scene", "316 parts", "1 box"), ("Drawn", "nearer than 53 m", "beyond 67 m"),
                 ("Baked once", "—", "89.3 MB atlas")]
         for k, (name, a, b) in enumerate(rows):
             al = ramp(t, 0.3 + k * 0.35, 0.6 + k * 0.35)
