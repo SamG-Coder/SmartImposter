@@ -1600,7 +1600,8 @@ impl Renderer {
             (false, false) => create_rt_pipeline(&gpu, pipe_layout, spv!("main.rgen"), 0)?,
             (false, true) => create_rt_pipeline(&gpu, pipe_layout, if prof_mask & 1 != 0 { spv!("main_prof.rgen") } else { spv!("main.rgen") }, prof_mask)?,
         };
-        let bake_pipe = create_rt_pipeline(&gpu, pipe_layout, spv!("bake.rgen"), 0)?;
+        // (the bake always with the committed intersection shader, whatever SI_RINT_FULLSEG says)
+        let bake_pipe = create_rt_pipeline_with(&gpu, pipe_layout, spv!("bake.rgen"), 0, 0)?;
         let prof_bytes = (PROF_SLOTS * PROF_COPIES * 8) as u64;
         let prof_buf = gpu.create_buffer(prof_bytes, vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuOnly, "prof counters")?;
         let mut prof_read = gpu.create_buffer(prof_bytes, vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "prof readback")?;
@@ -2074,7 +2075,11 @@ impl Renderer {
     /// create_rt_pipeline_with.
     pub fn set_pipeline(&mut self, ser: u8, march: u8) -> Result<()> {
         let key = (if self.gpu.ser { ser.min(2) } else { 0 }, march.min(3));
-        if key == self.pipe_key || self.prof_clock {
+        if key == self.pipe_key {
+            return Ok(());
+        }
+        if self.prof_clock {
+            println!("--view-opts ser/march: ignored under SI_PROF_CLOCK (the counting pipeline stays)");
             return Ok(());
         }
         let next = match self.pipes.remove(&key) {
