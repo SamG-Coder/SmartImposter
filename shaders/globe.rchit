@@ -732,17 +732,21 @@ void main() {
     float elev = 0.0;
     vec4 A = vec4(0.0), B = vec4(0.0), C = vec4(0.0);
     vec2 uvm = vec2(0.0);
-    float bw = -1.0, biomeF = 0.0;
+    float bw = -1.0, biomeF = 0.0, covW = 0.0;
     for (int c = 0; c < 3; ++c) {
         uint b = tri[c] * 12u;
         // the biome is a category: the nearest vertex's, not a blend
         if (w[c] > bw) {
             bw = w[c];
-            // (one byte: the biome in its lower four bits, the sub-biome in its upper four)
-            int cat = int(unpackUnorm4x8(floatBitsToUint(V.v[b + 9u])).w * 255.0 + 0.5);
+            // (the biome in the last byte's lower four bits, the sub-biome's lower four in its
+            // upper four and its upper seven in the byte before, under the cover flag: tiles.rs)
+            vec4 c9 = unpackUnorm4x8(floatBitsToUint(V.v[b + 9u]));
+            int cat = int(c9.w * 255.0 + 0.5);
             biomeF = float(cat & 15);
-            gSub = cat >> 4;
+            gSub = (cat >> 4) | ((int(c9.z * 255.0 + 0.5) & 127) << 4);
         }
+        // (the land cover flag: the byte's top bit, weighed as the whole byte was)
+        covW += (int(unpackUnorm4x8(floatBitsToUint(V.v[b + 9u])).z * 255.0 + 0.5) >= 128 ? 1.0 : 0.0) * w[c];
         n += vec3(V.v[b + 3u], V.v[b + 4u], V.v[b + 5u]) * w[c];
         elev += V.v[b + 6u] * w[c];
         A += unpackUnorm4x8(floatBitsToUint(V.v[b + 7u])) * w[c];
@@ -771,7 +775,7 @@ void main() {
     vec3 upE = normalize(mat3(gl_WorldToObjectEXT) * up);
     float lat = degrees(asin(clamp(upE.z, -1.0, 1.0)));
     gBase = round((faceArc(upE) - uvm) / 131072.0) * 131072.0;
-    bool cover = C.z > 0.5;
+    bool cover = covW > 0.5;
     // Water: the field is the distance to the drawn water (tiles.rs water_field: mapped water
     // whose ground lies below the level), so it decides alone; the surface is flat at the level.
     float above = hasLevel ? elev - level : 0.0; // height of the ground over the water level

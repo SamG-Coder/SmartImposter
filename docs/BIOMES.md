@@ -255,3 +255,161 @@ artefact). To rework in round 3.
 Slower: Ronda (+34% street, +19% air) from a shrub on every open candidate and young trees on
 open land, the scrub cover the reviews asked for; Kruger from the air (+13%) and Saguaro (+12%)
 from the young trees on open land; Toolik's aerial (+25%) from heath on every open candidate.
+
+## Round 3
+
+"Before" r2, "after" r3, one engine run each.
+
+**What changed**
+- Costa Rica's fill: the shrubs grow 1.4x and are 5x as common under the trees, ferns and herbs
+  1.5x their scans' size (`Sub::grass_size` now sizes ferns too). Round 2's change to the
+  mesh/impostor band of shrunken plants is undone: it saved little (-9% at best) and may have
+  flattened the near young trees, which is what the reviewer missed at Costa Rica.
+- Ronda: the shrubs are the cover, grown to twice their scans (`Sub::shrub_size`: a maquis to
+  the waist); its young trees on open land stand in groves of uneven size with gaps
+  (`Sub::groves`, a field over 6-55 m, a thicket where it is high, a few strays where it is low),
+  not an even scatter. Kruger's shrubs 1.6x, the Cascades' 1.5x.
+- A closed sward: where a sub-biome's grass is over 2, up to twice the grass candidates (the
+  Everglades, the prairie, the puna, the tundra). The marsh's sedge runs on under and between its
+  tree islands; under a dry wood the grass is dry (the Sierra Madre). The taiga's floor bilberry
+  (ferns, bracken and anemone left out of it), 1.4x; its ground darker. The puna without its
+  green wheat and marram grasses. The Everglades' ground a darker olive.
+- Leaf hue, looks 1, 3, 11, after measuring where the lime comes from (below).
+
+**Where the lime comes from, from the air.** One engine run of the four aerials (01, 02, 04,
+05) in the engine's debug views (`--views ...,-1,<mode>`): 1 shows what each pixel hit, 3 the
+albedo, 8 the leaf transmission alone. In all four, impostor crowns cover the frame out to
+its top band: the far canopy tint of the terrain (globe.rchit, past NEAR = 6 km) is not in
+these pictures at all. The lime is the leaf albedo itself: in the beech wood about (0.042,
+0.074, 0.023) linear, blue/green 0.31, the same near and far. The transmission adds a yellow
+with almost no blue, about a tenth of the far band's light and less nearer; it is computed
+from the albedo after the look, so it follows the look. The far band is lighter (R 73 near,
+128 far, against 73 and 86 in albedo) from the light and the haze, not the plants. So the
+looks change the albedo's hue: each leaf is pulled 0.7-0.75 of the way toward a blue-green at
+its own brightness.
+
+For the grasslands' far ground: there is no far grass tint except over wetlands (the reeds
+past 330-620 m, globe.rchit); past the plants the ground is the ground material with the
+sub-biome's tint (the Altiplano's straw). The Altiplano's green upper slope at street level is
+then the plants, not the ground: its dry-grass list held wheat and marram grass, green scans.
+
+**Scores** (blind, r2 against r3)
+
+| Place | r2 | r3 | Closer |
+|---|---|---|---|
+| 01 Costa Rica | 6 / 6 | 7 / 6 | r3 |
+| 02 Yucatan | 6.5 / 4 | 6 / 4 | r2, slightly |
+| 03 Sierra Madre | 5 / 6 | 5 / 6 | same |
+| 04 Steigerwald | 7 / 6 | 7 / 6.5 | r3, marginally |
+| 05 Cascades | 5 / 5 | 6.5 / 5 | r3 |
+| 06 Kainuu | 5 / 5 | 5 / 6 | r3 (air) |
+| 07 Kruger | 5 / 3 | 4 / 3 | r2 (r3's street a closed green thicket) |
+| 08 Flint Hills | 6 / 6 | 7 / 6 | r3 |
+| 09 Everglades | 3 / 3 | 5 / 5 | r3 |
+| 10 Altiplano | 4 / 6 | 4 / 6 | same |
+| 11 Toolik | 3 / 3 | 4 / 3 | r3 (snow on this branch until the merge) |
+| 12 Ronda | 5 / 4 | 6 / 4 | r3 |
+| 13 Saguaro West | 4 / 3 | 4 / 3 | same |
+| 14 Card Sound | 4 / 3 | 4 / 3 | same |
+| **Mean** | **4.9 / 4.5** | **5.3 / 5.1** | |
+
+Lowered: Kruger at street level (5 to 4: the shrubs at 1.6x closed it into a green thicket,
+where the bushveld is open with red soil between) and Yucatan slightly (6.5 to 6). To rework.
+
+**Frame times** (GPU ms, r2 -> r3)
+
+| Place | street r2 | street r3 | change | air r2 | air r3 | change |
+|---|---|---|---|---|---|---|
+| 01 Costa Rica | 15.9 | 16.5 | +4% | 17.8 | 18.0 | +1% |
+| 02 Yucatan | 10.3 | 10.9 | +5% | 14.1 | 13.8 | -2% |
+| 03 Sierra Madre | 12.4 | 10.0 | -19% | 11.4 | 11.3 | -1% |
+| 04 Steigerwald | 18.8 | 18.4 | -2% | 22.3 | 22.2 | 0% |
+| 05 Cascades | 24.4 | 24.2 | -1% | 36.2 | 35.6 | -2% |
+| 06 Kainuu | 15.2 | 15.7 | +3% | 16.7 | 16.7 | 0% |
+| 07 Kruger | 11.6 | 12.0 | +3% | 16.2 | 16.3 | 0% |
+| 08 Flint Hills | 16.2 | 20.9 | +29% | 17.0 | 19.4 | +14% |
+| 09 Everglades | 10.1 | 11.5 | +14% | 13.5 | 13.7 | +1% |
+| 10 Altiplano | 9.2 | 11.8 | +29% | 7.1 | 7.9 | +12% |
+| 11 Toolik | 10.2 | 10.3 | 0% | 12.9 | 12.9 | 0% |
+| 12 Ronda | 17.4 | 16.9 | -3% | 20.7 | 20.4 | -1% |
+| 13 Saguaro West | 14.0 | 13.9 | -1% | 15.6 | 16.6 | +6% |
+| 14 Card Sound | 10.7 | 11.4 | +7% | 16.0 | 17.4 | +8% |
+
+Slower: the closed swards, twice the grass candidates (Flint Hills and the Altiplano +29% at
+street level, +12-14% from the air; the Everglades +14%). Ronda's groves and shrub cover cost
+about the same as round 2's even scatter (-3%): round 2's +34% is where it stays.
+
+**What the library cannot give, and what could stand in** (the reviewers' "needs a plant or a
+system", rounds 1-3)
+
+| Item | Places | Stand-in from the library | Or new |
+|---|---|---|---|
+| Dark conifer blocks in a broadleaf wood | 04 | Norway spruce exists; it needs stand-scale patches (a clumps-like field per species, as `Sub::clumps`) | a system, no model |
+| Clear-cuts and a stand-age mosaic | 06 | the age field and `clumps` could cut holes and even-aged blocks | a system, no model |
+| Vines, epiphytes, mossy trunks | 01, 02 | bark tint does the dark trunk (done); none for vines | new models |
+| Big-leaf tropical herbs | 01 | Plant_Xanadu (philodendron) grown 2-3x; the palms' shrubs (Alexandra, Lady, Cat) as understory | stand-in |
+| Broad mixed tropical crowns | 01, 02 | English oak and beech grown wide (done in part) | new for true form |
+| Dark-barked Mexican pines | 03 | Baltic pine with a dark bark tint, as the beech's grey (look-driven bark) | stand-in |
+| Thorn bush 1.5-3 m | 07 | young goat willow and hazel (done), Shrub_Dead_Shrubs A/B grown 2x | new for true form |
+| Leafless dry-season bush | 07 | the winter bare look (LOOK_BARE, 8) on Kruger's broadleaves and shrubs; dead shrubs | stand-in |
+| Sedge tussocks, ichu bunchgrass | 10, 11 | Tufted_Grass and Grass_Clumps grown and clumped | new for the mounded form |
+| Dwarf / shrub willow | 11, 05 | goat willow at 0.06 (done), hazel and elder kept small | new for true form |
+| Palo verde, mesquite | 13 | Aleppo pine or goat willow small, a yellow-green tint; bark green needs the bark tint | stand-in, poor |
+| Tall saguaro 3-8 m | 13 | Prop_Cacti's columnar variant scaled 2-4x upright (non-uniform scale works since b8ccfa9) | stand-in |
+| Holm / kermes oak | 12 | English oak tinted dark grey-green, low crown; Shrub_Huckleberry_Oak grown 3x | stand-in |
+| Mangrove with prop roots | 14 | goat willow, alder, hazel, elder (done) | new |
+| Fine sawgrass with rust heads | 09 | Giant_Reed scaled 0.55 (done) with a rust tint | stand-in |
+| Red cliffs, rock ridges | 10, 13 | boulders only | terrain system |
+| Card Sound's islands, the beach rims | 14 | none | water / terrain data |
+
+**Every main biome: its sub-biomes now, and the five largest ecoregions on its own list**
+(area from the ecoregion grid, cells weighed by latitude; where a biome shows none, one
+sub-biome covers all of it, for instance the Costa Rica forest stands for the Amazon, the Congo
+and Borneo, the Toolik tundra for Antarctica's coasts and Siberia)
+
+| Biome | Sub-biomes now (area, 1000 km2) | Largest ecoregions on the biome's own list (realm, 1000 km2) |
+|---|---|---|
+| 1 tropical moist | 1 wet tropical forest (19920) | none |
+| 2 tropical dry | 2 tropical dry thicket (3752) | Sonoran-Sinaloan subtropical dry forest (Nearctic, 54); Lesser Sundas deciduous forests (Australasia, 49); Timor and Wetar deciduous forests (Australasia, 38); Sumba deciduous forests (Australasia, 12); Fiji tropical dry forests (Oceania, 9); all on its own list: 177 |
+| 3 tropical conifer | 3 pine and oak of a dry mountain (754) | none |
+| 4 temperate broadleaf | 4 European beech forest (4602) | Manchurian mixed forests (Palearctic, 505); Changjiang Plain evergreen forests (Palearctic, 445); Huang He Plain mixed forests (Palearctic, 432); Zagros Mountains forest steppe (Palearctic, 397); Central China Loess Plateau mixed forests (Palearctic, 360); all on its own list: 8243 |
+| 5 temperate conifer | 5 dark spire forest (2066) | Sayan montane conifer forests (Palearctic, 370); Da Hinggan-Dzhagdy Mountains conifer forests (Palearctic, 250); Alps conifer and mixed forests (Palearctic, 150); Altai montane forest and forest steppe (Palearctic, 143); Carpathian montane forests (Palearctic, 128); all on its own list: 1818 |
+| 6 boreal | 6 pine and spruce taiga (10310) | Eastern Canadian Shield taiga (Nearctic, 756); Midwest Canadian Shield forests (Nearctic, 753); Northern Canadian Shield taiga (Nearctic, 630); Mid-Canada Boreal Plains forests (Nearctic, 559); Eastern Canadian forests (Nearctic, 481); all on its own list: 5395 |
+| 7 savanna | 7 African bushveld (14958) | Cerrado (Neotropic, 1898); Dry Chaco (Neotropic, 777); Mitchell Grass Downs (Australasia, 466); Brigalow tropical savanna (Australasia, 398); Carpentaria tropical savanna (Australasia, 370); all on its own list: 6414 |
+| 8 temperate grassland | 8 tallgrass prairie (3555) | Pontic steppe (Palearctic, 995); Mongolian-Manchurian grassland (Palearctic, 877); Kazakh steppe (Palearctic, 799); Patagonian steppe (Neotropic, 581); Kazakh forest steppe (Palearctic, 422); all on its own list: 7061 |
+| 9 flooded grassland | 9 subtropical marsh (291) | Zambezian flooded grasslands (Afrotropic, 245); Sudd flooded grasslands (Afrotropic, 195); Amur meadow steppe (Palearctic, 126); Nile Delta flooded savanna (Palearctic, 56); Saharan halophytics (Palearctic, 52); all on its own list: 924 |
+| 10 montane grassland | 10 dry puna (904) | Central Tibetan Plateau alpine steppe (Palearctic, 638); Southeast Tibet shrublands and meadows (Palearctic, 454); North Tibetan Plateau-Kunlun Mountains alpine desert (Palearctic, 389); Tian Shan montane steppe and meadows (Palearctic, 294); Tibetan Plateau alpine shrublands and meadows (Palearctic, 276); all on its own list: 4131 |
+| 11 tundra | 11 tussock tundra (8750) | none |
+| 12 Mediterranean | 12 Mediterranean scrub and pine (2158) | Southwest Australia savanna (Australasia, 178); Chilean Matorral (Neotropic, 152); Murray-Darling woodlands and mallee (Australasia, 140); Coolgardie woodlands (Australasia, 131); California interior chaparral and woodlands (Nearctic, 114); all on its own list: 1267 |
+| 13 desert | 13 Sonoran upland (2146) | South Sahara desert (Palearctic, 2926); North Saharan Xeric Steppe and Woodland (Palearctic, 1590); East Sahara Desert (Palearctic, 1546); Arabian desert (Palearctic, 873); Great Sandy-Tanami desert (Australasia, 811); all on its own list: 24248 |
+| 14 mangroves | 14 mangrove thicket (548) | none |
+
+## The merge and the wider sub-biome field
+
+**Merged** (the owner's word): `claude/tundra-summer-snow-79bd99` (c558c2e: snow.rs,
+snow.glsl, the northern lands' summer warmth) and `claude/desert-not-sand-sea-092d28` (cc8b0e5,
+7598a8c: stony desert ground outside the real sand seas, globe.rchit groundMaterial, micro.rs).
+Both merged without a conflict: the sub-biome tints apply after `groundMaterial`, so sub-biome
+13's (now 45% toward red-brown) lies on the desert branch's stony ground. Pictures:
+`shots\biomes\sheet_merge.jpg` in the stage (Toolik and Saguaro West before and after the
+merge, the Mojave at 35.1, -115.4 and Erg Chebbi at 31.15, -4.02 after it). There is no
+pre-merge capture of Erg Chebbi from this branch.
+
+**Room for 2048 sub-biomes** (`tiles.rs` build_tile, `globe.rchit` main). The ground vertex's
+third land-cover word is (f8, f9, flag, biome). The biome byte keeps the biome in its lower four
+bits and the sub-biome's lower four in its upper four. The flag byte said "land cover here" by
+being 255; now its top bit says it and its lower seven bits carry the sub-biome's upper seven.
+The shader reads the flag as each vertex's top bit weighed by the triangle's barycentric
+weights, exactly as it read the whole byte (`cover = covW > 0.5`), and the sub-biome from the
+nearest vertex like the biome. No memory, no bandwidth. `Terrain::sub_biome` and `sub_of` are
+bytes: 255 sub-biomes on the plant side until they are widened too.
+
+Same views before and after the widening, and the same build twice for the noise floor (mean
+absolute difference per pixel, 0-255; the renderer varies from run to run in the clouds, the
+sampling and the moment a plant fades in):
+summed over the 32 views (14 places and the Mojave and Erg Chebbi, street and air), the same
+build twice differs by 92.5 and the merged against the widened build by 103.0; per view the two
+are of a size, but for the Cascades and Ronda street views (5.1 and 4.8 against 3.6 and 2.9). A
+fresh reviewer given those two views from all three runs, unlabelled, found "same land" at both:
+"no plant that is present in one capture and missing from another, no different species, and no
+colour shift over any land area"; the widened capture stood apart only in its clouds.
