@@ -618,8 +618,8 @@ void main() {
             uint lr = pcg(leafId * 7919u + instId * 104729u + 17u);
             float h1 = float(lr & 0xFFFFu) / 65535.0, h2 = float(lr >> 16) / 65535.0;
             vec3 hue = mix(vec3(1.06, 1.0, 0.88), vec3(0.94, 1.0, 1.08), h1) * mix(0.88, 1.12, h2);
-            albedo = ca.rgb * ueTint(spc.leafTint.rgb) * spc.leafTint.w * hue * treeTint(seed, 1.0);
-            albedo = foliageLook(dryTint(albedo, instDry), instLook, seed);
+            albedo = ca.rgb * ueTint(spc.leafTint.rgb) * spc.leafTint.w * hue * tintOn(treeTint(seed, 1.0));
+            albedo = foliageLook(dryTint(albedo, dryOn(instDry)), lookOn(instLook), seed);
             if (underside) albedo *= vec3(1.18, 1.15, 1.25); // paler underside
             // Transmission like Unreal's two-sided foliage: albedo x translucency tint x mask.
             trans = albedo * spc.transTint.rgb * (nrmTex.b * spc.transTint.w);
@@ -630,8 +630,8 @@ void main() {
             ao = pow(nrmTex.b, 1.5); // AO Strength 1.5
             // (the globe's looks for bark, as impostor.rchit: a beech's mid grey, a rainforest's
             // dark mossy trunks)
-            if (instLook == 11u) albedo *= vec3(0.36, 0.36, 0.38);
-            if (instLook == 1u) albedo *= vec3(0.55, 0.62, 0.50);
+            if (lookOn(instLook) == 11u) albedo *= vec3(0.36, 0.36, 0.38);
+            if (lookOn(instLook) == 1u) albedo *= vec3(0.55, 0.62, 0.50);
         }
         // Normal map (DirectX convention, Unreal). The back side of a leaf sees the mirrored bumps.
         vec2 xy = nrmTex.rg * 2.0 - 1.0;
@@ -646,7 +646,7 @@ void main() {
         uint lr = pcg(leafId * 7919u + instId * 104729u + 17u);
         float h1 = float(lr & 0xFFFFu) / 65535.0, h2 = float(lr >> 16) / 65535.0;
         vec3 hue = mix(vec3(1.15, 1.0, 0.65), vec3(0.86, 1.0, 1.18), h1);
-        albedo = foliageLook(base * hue * mix(0.70, 1.28, h2 * h2) * treeTint(seed, 1.0), instLook, seed);
+        albedo = foliageLook(base * hue * mix(0.70, 1.28, h2 * h2) * tintOn(treeTint(seed, 1.0)), lookOn(instLook), seed);
         extraFlags = underside ? 0u : FLAG_GLOSSY;
         trans = 0.33 * spc.transTint.rgb * albedo;
     } else {

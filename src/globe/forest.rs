@@ -1598,7 +1598,12 @@ pub fn sub_index(biome: u8, realm: &str, name: &str) -> u8 {
         {
             4
         }
-        b::TEMPERATE_CONIFER if realm == "Nearctic" => 5,
+        // (the wet Pacific coast and the Cascades only, where it was reviewed. Over every
+        // Nearctic conifer forest it gave the Sierra Nevada, the Rockies and the Piney Woods its
+        // Norway spruce, whose needles are olive (albedo r/g 1.03 lit at Yosemite, against 0.76
+        // for the biome's own trees): the owner, over Yosemite, "the colour tinting is breaking
+        // this scene")
+        b::TEMPERATE_CONIFER if realm == "Nearctic" && has(&["British Columbia coastal", "Central Pacific Northwest coastal", "Central-Southern Cascades", "North Cascades", "Northern Pacific Alaskan coastal", "Puget lowland", "Queen Charlotte", "Northern California coastal"]) => 5,
         b::BOREAL if realm == "Palearctic" => 6,
         b::SAVANNA if realm == "Afrotropic" => 7,
         b::TEMPERATE_GRASSLAND if realm == "Nearctic" => 8,

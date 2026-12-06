@@ -37,8 +37,10 @@ python tools\stage\capture.py D:\SmartImposter-stage-<name> target\release\smart
 - **One engine process for all the views.** Never relaunch per picture.
 - **Time of day.** The clock is 10:30 local solar time at the first view's longitude, so one
   region per run.
-- **One engine at a time.** The script refuses to start while any `smart_imposter.exe` is
-  running.
+- **One engine at a time.** Every engine starts through the shared lock helper
+  (`bash /d/SmartImposter/.claude/engine-lock/engine_run.sh <stage> <exe> <args>`, or
+  `SI_ENGINE_RUN`). It waits its turn and while any other engine is up, the owner's window included.
+  Never start an engine any other way.
 - **Places.** `places.py` holds them: the first survey's 14, the Mojave and Erg Chebbi, and the
   second survey's 32.
 - **Views.** `street` is 2.5 m. `air` is 250 m at −30°. `high` is 1500 m at −55°, looking down

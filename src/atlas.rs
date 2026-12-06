@@ -17,7 +17,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 pub const DIR: &str = "assets/cache/impostors";
-const MAGIC: &[u8; 8] = b"SIIMP\0\0\x03";
+const MAGIC: &[u8; 8] = b"SIIMP\0\0\x04"; // (4: the visibility atlas's w is the leaf share, bake.rgen)
 const HEADER: u64 = 8 + 8 + 5 * 4;
 
 /// Texels per frame: across and up.

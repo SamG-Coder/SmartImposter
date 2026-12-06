@@ -546,6 +546,8 @@ struct State {
     prof_held: u32,
     /// --view-opts seq=N: every Nth frame of this view saved (<shot>_<view>_fNNN.png)
     seq_view: u32,
+    /// the foliage colour switches of this view (--view-opts colour=N, SI_COLOUR; wind.glsl colourDbg)
+    colour: u32,
     /// `--tour`: the scripted camera tour in progress
     tour: Option<TourRun>,
     /// `--cine`: the cinematic sequence in progress
@@ -892,6 +894,7 @@ impl App {
             settle: 0,
             prof_held: 0,
             seq_view: 0,
+            colour: std::env::var("SI_COLOUR").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
             tour: None,
             cine: None,
             shot_name: None,
@@ -1030,7 +1033,9 @@ impl App {
                 s.debug = v[6] as u32;
             }
             // (--view-opts: this view's own settings)
+            let view_lon = v[1] as f64;
             s.seq_view = 0;
+            s.colour = std::env::var("SI_COLOUR").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
             for (k, v) in self.args.view_opts.get(view).cloned().unwrap_or_default() {
                 match k.as_str() {
                     "weather" => {
@@ -1059,6 +1064,14 @@ impl App {
                     }
                     "march" => s.r.set_pipeline(s.r.pipe_key().0, match v.as_str() { "full" => 1, "ref8" => 2, "ref16" => 3, _ => 0 })?,
                     "seq" => s.seq_view = v.parse().unwrap_or(0),
+                    "colour" => s.colour = v.parse().unwrap_or(0),
+                    // (the globe's clock at this hour of local solar time at the view, on the June
+                    // solstice: views round the world in one run, each in its own morning)
+                    "solar" => {
+                        if let (Some(geo), Ok(h)) = (s.geo.as_mut(), v.parse::<f64>()) {
+                            geo.time = globe::sky::parse_utc("2026-06-21").unwrap() + (h - view_lon / 15.0).rem_euclid(24.0) * 3600.0;
+                        }
+                    }
                     // (the view as at the start of a run: the frame count the shaders' random
                     // numbers are drawn from, the animation's clock, the plants' mesh LOD)
                     "reset" if v != "0" => {
@@ -1801,7 +1814,7 @@ impl App {
                 s.gust_run = [(s.gust_run[0] + (dir[0] * speed * dt) as f64).rem_euclid(1024.0), (s.gust_run[1] + (north * speed * dt) as f64).rem_euclid(1024.0)];
                 [dir[0], dir[1], dir[2], speed]
             },
-            wind_b: [s.gust_run[0] as f32, s.gust_run[1] as f32, (s.clock % 1024.0) as f32, std::env::var("SI_WIND_DBG").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0) as f32],
+            wind_b: [s.gust_run[0] as f32, s.gust_run[1] as f32, (s.clock % 1024.0) as f32, (std::env::var("SI_WIND_DBG").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0) | s.colour << 8) as f32],
             weather: [s.weather.max(0.02), 0.3 + 0.5 * (s.weather_own + (s.weather - s.weather_own) * s.weather_mix), self.args.rain as u32 as f32, 1.0],
             weather_c: [
                 s.weather_off[0][0].to_radians() as f32,

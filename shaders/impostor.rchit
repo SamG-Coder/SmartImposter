@@ -54,7 +54,15 @@ void main() {
     // Rocks, logs and cacti (bmin.w = 2) are solid: never foliage, however green.
     bool solid = imps[vid].bmin.w > 1.5;
     bool foliageOnly = imps[vid].bmin.w > 0.5 && !solid;
-    float leafiness = solid ? 0.0 : foliageOnly ? 1.0 : smoothstep(0.85, 1.0, alb.g / max(alb.r, 1e-4));
+    // (that was a guess, and olive needles, a spruce's at g/r 0.85-0.95, fell under it: 77% of a
+    // spruce stand's texels at Yosemite took none of the look. The bake knows which rays met a
+    // leaf: the visibility atlas's fourth channel, bake.rgen. Alone it tints too little: a
+    // needle cluster's texels are half twig and its edges blend with the empty texels round it.
+    // The more of the two came closest to the same trees drawn as meshes, near by, in the
+    // Cascades: far against near r/g + b/g gap 0.040, the guess 0.150, the baked share 0.184.)
+    float guess = smoothstep(0.85, 1.0, alb.g / max(alb.r, 1e-4)), share = unpackUnorm4x8(hit.vis).w;
+    // (colour=32: the guess alone; 64: the baked share alone; to compare)
+    float leafiness = solid ? 0.0 : foliageOnly ? 1.0 : (colourDbg() & 32u) != 0u ? guess : (colourDbg() & 64u) != 0u ? share : max(guess, share);
     // Winter (the snow scene; on the globe the plants of snowed-in land, forest.rs look()):
     // 7 = an evergreen in the cold (and rocks and logs: snow lies on them), 8 = a broadleaf that
     // has dropped its leaves (impostor.rint lets most of its crown through: what is left of it
@@ -68,12 +76,12 @@ void main() {
     // Baked visibility: x = a, y = length of the averaged normal, z = b.y (see bake.rgen).
     vec4 v = unpackUnorm4x8(hit.vis);
 
-    pl.albedo = alb * treeTint(plantSeed(pr), leafiness);
-    pl.albedo = mix(pl.albedo, foliageLook(dryTint(pl.albedo, plantDry(pr)), plantLook(pr), plantSeed(pr)), leafiness);
+    pl.albedo = alb * tintOn(treeTint(plantSeed(pr), leafiness));
+    pl.albedo = mix(pl.albedo, foliageLook(dryTint(pl.albedo, dryOn(plantDry(pr))), lookOn(plantLook(pr)), plantSeed(pr)), leafiness);
     // (bark: a beech's is a mid grey, not the scan's sunlit white; a rainforest's trunks are
     // dark and mossy)
-    if (plantLook(pr) == 11u) pl.albedo *= mix(vec3(0.36, 0.36, 0.38), vec3(1.0), leafiness);
-    if (plantLook(pr) == 1u) pl.albedo *= mix(vec3(0.55, 0.62, 0.50), vec3(1.0), leafiness);
+    if (lookOn(plantLook(pr)) == 11u) pl.albedo *= mix(vec3(0.36, 0.36, 0.38), vec3(1.0), leafiness);
+    if (lookOn(plantLook(pr)) == 1u) pl.albedo *= mix(vec3(0.55, 0.62, 0.50), vec3(1.0), leafiness);
     // Snow on the plant (tools/snow_trees.py: the snow-laden fork of a species, bmax.w = 1; the
     // snow is baked into the atlas with the rest): texels that are near white. They keep their
     // colour (no leaf tint, no transmission) and get the snow's light. From far away a texel is
