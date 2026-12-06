@@ -336,7 +336,7 @@ class Video:
 
     # 1. the result first
     def s_hook(self, p, d, t):
-        header(d, t, [[("Millions of trees, ", WHITE), ("ray traced", YELLOW)]], "near trees are the real model; far trees and low plants, a cheap stand-in")
+        header(d, t, [[("Millions of trees, ray traced", WHITE)]], "near trees are the real model; far trees and low plants, a cheap stand-in")
         label(d, (60, 246), "The forest", WHITE)
         label(d, (552, 246), "What draws each pixel", WHITE)
         text(d, (1020, 252), "22 m up", 24, GREY, FONT_R, "ra")
@@ -345,7 +345,7 @@ class Video:
         legend(d, 572, 848, [("real model (mesh)", GREEN), ("stand-in (impostor)", YELLOW)])
         k = ramp(t, 0.5, 2.0)
         pill(d, 294, 935, [("Trees ", WHITE), (f"{5.87 * k:.2f}M", WHITE)], ramp(t, 0.5, 0.8), WHITE, filled=False)
-        pill(d, 786, 935, [("Frame ", WHITE), ("about 10 ms", YELLOW)], ramp(t, 1.2, 1.6))
+        pill(d, 786, 935, [("Frame ", WHITE), ("about 10 ms", WHITE)], ramp(t, 1.2, 1.6), WHITE)
         footnote(d, t, "RTX 5080 graphics card, 2560 × 1440")
 
     # 2. why it is hard: the weight shown, from the whole tree in to one bough
@@ -369,7 +369,7 @@ class Video:
         header(d, t, [[("Far trees become ", WHITE), ("stand-ins", YELLOW)]], "impostors: the tree photographed once from 144 directions")
         # (the left of the frame: the beech without its neighbour)
         panel(p, self.orbit_mesh.frame(t).crop((60, 0, 700, 1080)), (60, 400, 270, 320))
-        text(d, (195, 740), "Mesh", 26, GREY, FONT_R, "ma")
+        text(d, (195, 740), "Real model", 26, GREY, FONT_R, "ma")
         arrow(d, 354, 560, 414)
         a = self.atlas
         ah = 600
@@ -510,6 +510,17 @@ class Video:
             text(d, (568, y + 28), n, 30, mix(YELLOW, a), FONT_B, "mm")
             text(d, (620, y - 2), head, 36, mix(WHITE, a), FONT_B)
             text(d, (620, y + 44), sub, 26, mix(GREY, a), FONT_R)
+            if i == 0:
+                # (the three frames round a direction a little off the side one, the nearest boxed)
+                _, cells, w = three_views((1.0, 0.3, 0.25))
+                best = max(range(3), key=lambda k: w[k])
+                for j, cc in enumerate(cells):
+                    th = contain(self.atlas.cell("albedo", cc), 40, 56)
+                    if a < 1:
+                        th = Image.blend(Image.new("RGB", th.size, BG), th, a)
+                    fx = 880 + j * 48
+                    p.paste(th, (fx, y - 8))
+                    d.rectangle((fx - 2, y - 10, fx + th.width + 2, y - 6 + th.height), outline=mix(YELLOW if j == best else DIM, a), width=2 if j == best else 1)
         footnote(d, t, "the same program answers shadow rays too")
 
     # 8. the march, drawn from the real depth of one frame
@@ -532,27 +543,28 @@ class Video:
         lx, ly = 70, 300
         d.rounded_rectangle((lx - 10, ly - 10, lx + im.width + 10, ly + im.height + 10), 12, fill=PANEL)
         p.paste(im, (lx, ly))
-        d.line((lx, ly + ry * s, lx + im.width, ly + ry * s), fill=YELLOW, width=3)
+        cols = [i for i in range(dep.width) if msk.getpixel((i, ry))]
+        c0, c1 = cols[0], cols[-1] + 1  # (the tree's extent in that row: the cut is drawn across it)
+        d.line((lx + c0 * s, ly + ry * s, lx + c1 * s, ly + ry * s), fill=YELLOW, width=3)
         text(d, (lx + im.width / 2, ly + im.height + 22), "the frame's depth;", 24, GREY, FONT_R, "ma")
         text(d, (lx + im.width / 2, ly + im.height + 50), "cut along the yellow line", 24, GREY, FONT_R, "ma")
         # the cut: across the frame left to right, depth from the camera's side (top) to the far side
         X0, Y0, DW, DH = 400, 330, 610, 470
         d.rectangle((X0, Y0, X0 + DW, Y0 + DH), outline=DIM, width=2)
-        text(d, (X0 + DW, Y0 + DH + 6), "across the frame →", 22, GREY, FONT_R, "ra")
+        text(d, (X0 + DW, Y0 + DH + 6), "across the tree, along the yellow line →", 22, GREY, FONT_R, "ra")
         # the depth axis: down the left side, from the camera's side to the far side
         d.line((X0 - 18, Y0 + 30, X0 - 18, Y0 + DH - 10), fill=GREY, width=2)
         d.line((X0 - 26, Y0 + DH - 22, X0 - 18, Y0 + DH - 8, X0 - 10, Y0 + DH - 22), fill=GREY, width=2)
-        text(d, (X0 + 12, Y0 + DH - 64), "deeper", 22, GREY, FONT_R)
-        text(d, (X0 + 12, Y0 + DH - 38), "into the tree", 22, GREY, FONT_R)
-        n = dep.width
+        text(d, (X0 - 26, Y0 + DH / 2 - 12), "deeper", 22, GREY, FONT_R, "ra")
+        n = c1 - c0
         lo, hi = self.atlas.depth_lo, self.atlas.depth_hi
-        prof = [None if not msk.getpixel((i, ry)) else 0.12 + 0.72 * (1.0 - (dep.getpixel((i, ry)) - lo) / max(hi - lo, 1)) for i in range(n)]
+        prof = [None if not msk.getpixel((c0 + i, ry)) else 0.12 + 0.72 * (1.0 - (dep.getpixel((c0 + i, ry)) - lo) / max(hi - lo, 1)) for i in range(n)]
         sm = []
         for i in range(n):
             win = sorted(z for z in prof[max(0, i - 3):i + 4] if z is not None)
             sm.append(win[len(win) // 2] if prof[i] is not None and win else None)
         # (the farthest layer, the back of the crown, left out: it reads as noise at this size)
-        prof = [z if z is not None and z < 0.78 else None for z in sm]
+        prof = [z if z is not None and z < 0.86 else None for z in sm]
         P = lambda x, z: (X0 + x * DW, Y0 + z * DH)
         SHELL = 0.12
         for i, z in enumerate(prof):
@@ -610,7 +622,7 @@ class Video:
         if done:
             q = P(*hit)
             d.ellipse((q[0] - 16, q[1] - 16, q[0] + 16, q[1] + 16), outline=WHITE, width=4)
-            col = alb.getpixel((min(int(hit[0] * n), n - 1), ry))
+            col = alb.getpixel((c0 + min(int(hit[0] * n), n - 1), ry))
             hx = X0 + 20
             d.line((q[0] - 18, q[1], hx + 250, q[1]), fill=WHITE, width=2)
             d.rounded_rectangle((hx + 206, q[1] - 22, hx + 250, q[1] + 22), 8, fill=col, outline=WHITE, width=2)
@@ -632,7 +644,7 @@ class Video:
         panel(p, self.orbit_imp.frame(tt), (552, 290, 468, 540), focus=(0.42, 0.5))
         rich(d, (294, 910), [("22.1M triangles", GREEN)], 38, FONT_SB, "c")
         pill(d, 786, 935, [("1 box", YELLOW)], ramp(t, 0.6, 1.0))
-        footnote(d, t, "same tree, same sun, same camera")
+        footnote(d, t, "same tree, sun and camera; the stand-in renders a little paler, its shadow darker")
 
     # 10. shadows: the same march, toward the sun
     def s_shadow(self, p, d, t):
@@ -695,7 +707,7 @@ class Video:
         panel(p, fr.crop(crop), (60, 250, 960, 600))
         label(d, (60, 214), "What draws each pixel, as the switch moves out", WHITE, 26)
         # the magnifier, four times, over the near beech's crown
-        a = ramp(t, 1.6, 2.0) * (1 - ramp(t, 5.4, 5.8))
+        a = ramp(t, 1.6, 2.0) * (1 - ramp(t, 6.4, 6.8))
         if a > 0:
             src = (600, 170, 720, 290)
             k = 960 / (crop[2] - crop[0])
@@ -703,14 +715,16 @@ class Video:
             ib = (700, 290, 990, 580)
             zoom = fr.crop(src).resize((290, 290), Image.NEAREST)
             if a < 1:
-                zoom = Image.blend(Image.new("RGB", zoom.size, BG), zoom, a)
+                zoom = Image.blend(p.crop(ib), zoom, a)  # (fading over the picture, not through black)
             col = mix(WHITE, a)
             d.rectangle(sb, outline=col, width=2)
             d.line((sb[2], sb[1], ib[0], ib[1]), fill=col, width=2)
             d.line((sb[2], sb[3], ib[0], ib[3]), fill=col, width=2)
             p.paste(zoom, (ib[0], ib[1]))
             d.rectangle(ib, outline=col, width=3)
-            label(d, (ib[0] + 145, ib[3] + 8), "× 4: each pixel one or the other", col, 22, "ma")
+            if a > 0.5:
+                d.rounded_rectangle((ib[0] - 40, ib[3] + 6, ib[2] + 10, ib[3] + 40), 8, fill=BG)
+                label(d, (ib[0] + 145, ib[3] + 10), "× 4: each pixel one or the other", WHITE, 22, "ma")
         legend(d, 60, 866, [("real model", GREEN), ("stand-in", YELLOW)], 24)
         # where this beech switches (the path's lod keys: the mesh distance for a 16 m tree; this
         # 26 m beech's LOD scale is 1.2, its band (lod - 6 .. lod + 6) x 1.2, README §6)
@@ -734,9 +748,9 @@ class Video:
         # this beech, about 34 m from the camera
         bx = sx(34)
         d.polygon([(bx, Y - 4), (bx - 9, Y - 18), (bx + 9, Y - 18)], fill=WHITE)
-        text(d, (bx, Y - 46), "this beech, 34 m", 22, WHITE, FONT_SB, "ma")
-        text(d, (X1, Y + 48), "distance from the camera", 20, GREY, FONT_R, "ra")
-        pill(d, 540, 990, [("In normal use, this beech's band: ", WHITE), ("53–67 m", YELLOW)], ramp(t, 6.2, 6.6), YELLOW, 28)
+        text(d, (bx, Y - 46), "the near beech, 34 m away", 22, WHITE, FONT_SB, "ma")
+        text(d, (X0 - 14, Y - 2), "distance", 20, GREY, FONT_R, "ra")
+        pill(d, 540, 1004, [("Moved out for this demo; normally this 26 m tall beech switches at ", WHITE), ("53–67 m", WHITE)], ramp(t, 6.2, 6.6), WHITE, 24)
 
     # 12. what it costs
     def s_cost(self, p, d, t):
@@ -772,7 +786,7 @@ class Video:
         else:
             f = 0.55 * n + 0.45 * n * min((t - 2.8) / 3.6, 1.0)
         panel(p, self.globe.frame(f / FPS), (60, 250, 960, 640))
-        pill(d, 540, 960, [("Lake Como from 300 m: ", WHITE), ("15.7 ms", YELLOW), (" a frame", WHITE)], ramp(t, 3.8, 4.2), YELLOW, 32)
+        pill(d, 540, 960, [("Lake Como from 300 m: ", WHITE), ("15.7 ms", WHITE), (" a frame", WHITE)], ramp(t, 3.8, 4.2), WHITE, 32)
         footnote(d, t, "the globe adds terrain, water and clouds to the forest", 1036)
 
     # 14. side by side
