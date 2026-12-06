@@ -16,6 +16,7 @@ layout(set = 0, binding = 3) uniform GlobalsUBO { Globals g; };
 #define SNOW_CLIMATE_ONLY
 #include "snow.glsl"
 #include "aircraft.glsl"
+#include "prof.glsl"
 
 // ---- the sea's waves (globe/ocean.rs): CASCADES FFT patches, texture A = (Dx, h, Dz, foam),
 // B = (dh/dx, dh/dz, dDx/dx, dDz/dz) per cascade, in patch coordinates along the water's (u, v)
@@ -426,12 +427,31 @@ void main() {
     // so neighbouring threads shade the same material. Same result as traceRayEXT.
     hitObjectNV hitObj;
     // (mask 0xEF: not the head the camera is inside, animals.rs)
+    PROF_BEGIN(pPrim)
     hitObjectTraceRayNV(hitObj, tlas, gl_RayFlagsNoneEXT, 0xEF, 0, 0, 0, org, 0.00002, dir, farRay(), 0);
-    reorderThreadNV(hitObj);
-    hitObjectExecuteShaderNV(hitObj, 0);
+    PROF_END(P_PRIMARY, pPrim)
+    PROF_BEGIN(pReord)
+#ifdef SER_HINT
+    // (the pixel's place as the second key after the hit shader: an 8 x 8 tile's morton code,
+    // so that the threads of a warp stay neighbours on the screen within one material)
+    {
+        uint tx = px.x >> 3, ty = px.y >> 3, mc = 0u;
+        for (uint b = 0u; b < 8u; ++b) mc |= (((tx >> b) & 1u) << (2u * b)) | (((ty >> b) & 1u) << (2u * b + 1u));
+        reorderThreadNV(hitObj, mc, 16);
+    }
 #else
-    traceRayEXT(tlas, gl_RayFlagsNoneEXT, 0xEF, 0, 0, 0, org, 0.00002, dir, farRay(), 0);
+    reorderThreadNV(hitObj);
 #endif
+    PROF_END(P_REORDER, pReord)
+    PROF_BEGIN(pExec)
+    hitObjectExecuteShaderNV(hitObj, 0);
+    PROF_END(P_EXEC, pExec)
+#else
+    PROF_BEGIN(pPrim)
+    traceRayEXT(tlas, gl_RayFlagsNoneEXT, 0xEF, 0, 0, 0, org, 0.00002, dir, farRay(), 0);
+    PROF_END(P_PRIMARY, pPrim)
+#endif
+    PROF_BEGIN(pSec)
 
     // Drops of water (the micro ground's dew): at a drop's surface the light is reflected or
     // refracted (Fresnel's share of the rays the one, the rest the other: water, n = 1.333),
@@ -507,6 +527,7 @@ void main() {
             traceRayEXT(tlas, gl_RayFlagsNoneEXT, 0xEB, 0, 0, 0, org, 0.02, dir, farRay(), 0);
         }
     }
+    PROF_END(P_SECONDARY, pSec)
     // (what the wind has moved since the last frame: the first thing the eye's ray met)
     vec3 hitMotion = pl.t >= 0.0 ? pl.motion : vec3(0.0);
     vec3 L = g.sunDir.xyz;
@@ -516,6 +537,9 @@ void main() {
     vec3 gbN = -dir, gbAlb = vec3(0.0);
     float gbRough = 1.0, gbSpec = 0.0;
     if (pl.t < 0.0) {
+#ifdef PROF
+        profAdd(P_SKYPIX, 1ul);
+#endif
         col = skyColor(dir);
         if (dot(dir, L) > 0.99995) col += vec3(60.0, 52.0, 40.0);
         if (dbg != 0u) col = vec3(0.35, 0.45, 0.6);
@@ -585,7 +609,9 @@ void main() {
         // under the curve it stands for.)
         // (not from the sand's own relief close up: a ripple's lee is in its crest's shadow)
         if ((pl.flags & (FLAG_SAND | FLAG_LITTER)) == FLAG_SAND && !imp) so += ng * pl.trans.y * 0.035 * max(pl.t / 160.0, 4.8);
+        PROF_BEGIN(pSun)
         float sh = (ndl > 0.0 || leaf) ? ((profSkip & 1u) != 0u ? 1.0 : traceShadow(so, L, 1.0e4, pl.shadowMask)) * pl.sunVis : 0.0;
+        PROF_END(P_SUNSH, pSun)
 
         vec3 E = sunColor();
         vec3 gq = p - g.planet.xyz; // globe: position relative to the planet centre
@@ -593,7 +619,9 @@ void main() {
         vec3 Eclear = E; // the sun without the clouds' shadow
         if (globe()) {
             Eclear = vec3(g.sunDir.w) * extinction(lightDepth(gq, L));
+            PROF_BEGIN(pCsh)
             E = Eclear * ((uint(g.params.x) & 32u) != 0u ? 1.0 : cloudShadow(gq, L, vec3(rnd(rng), rnd(rng), rnd(rng))));
+            PROF_END(P_CLOUDSH, pCsh)
         }
         // (the forest scenes: the clouds' shadows drift over the land)
         float cloudSun = 1.0;
@@ -718,6 +746,7 @@ void main() {
         bool lawn = (pl.flags & FLAG_LAWN) != 0u;
         bool terrain = mat == MAT_TERRAIN || lawn || (pl.flags & FLAG_LITTER) != 0u;
         float aoRange = terrain ? 30.0 : g.params.w;
+        PROF_BEGIN(pAo)
         if ((!imp || lawn) && g.iparams.w > 0u && (profSkip & 2u) == 0u && pl.t < (terrain ? 600.0 : 150.0)) {
             float occ = 0.0;
             for (uint i = 0u; i < g.iparams.w; ++i) {
@@ -726,6 +755,7 @@ void main() {
             }
             ao *= 1.0 - occ / float(g.iparams.w);
         }
+        PROF_END(P_AO, pAo)
         // (among blades and litter the sky that is hidden is not all lost: leaves pass light and
         // throw it about, which rays that stop at the first leaf do not see)
         if ((pl.flags & FLAG_LITTER) != 0u) ao = mix(ao, 1.0, 0.3);
@@ -909,7 +939,9 @@ void main() {
                     Ls = mix(Ls, vec3(dot(Ls, vec3(0.2126, 0.7152, 0.0722))) * 1.1, 0.35 * hz * hz);
                     if (cloudsOn()) {
                         float tF;
+                        PROF_BEGIN(pSky)
                         vec4 cl = cloudScatter(gq, d2, 1e30, 8, rnd(rng), tF);
+                        PROF_END(P_SKYLIGHT, pSky)
                         Ls = Ls * cl.a + cl.rgb;
                     }
                 } else {
@@ -950,7 +982,9 @@ void main() {
             // trees where they stand in its way; near the eye that is looked for)
             vec3 Rw = reflect(dir, nDir);
             float open = mix(0.15, 1.0, smoothstep(-0.05, 0.3, dot(Rw, upS)));
+            PROF_BEGIN(pWet)
             if (!imp && pl.t < 40.0 && dot(Rw, ng) > 0.02 && (profSkip & 1u) == 0u) open *= mix(0.12, 1.0, traceShadow(p + ng * 0.01, Rw, 60.0, 0xFFu));
+            PROF_END(P_OTHERSH, pWet)
             col += sa * skyL * open * ao;
             if (ndlDir > 0.0 && sh > 0.0 && !imp) {
                 vec3 H = normalize(L + V);
@@ -1026,7 +1060,9 @@ void main() {
                 vec3 Lw = hz * sW + upW * sqrt(1.0 - sW * sW);
                 float bedDepth = max(wd - pl.wlevel, 0.0);
                 vec3 entry = p - upW * bedDepth + Lw * ((bedDepth + pl.wlevel) / dot(Lw, upW));
+                PROF_BEGIN(pBed)
                 shBed = traceShadow(entry + upW * 0.03, L, 1.0e4, 0xFFu) * pl.sunVis;
+                PROF_END(P_OTHERSH, pBed)
                 col += alb / PI * E * max(ndl, 0.0) * (shBed - sh);
             }
             float sunPath = wd / max(L.y, 0.08);       // sunlight down to the bed
@@ -1229,7 +1265,9 @@ void main() {
             // in a wave's trough over a shallow bed it lies under the mesh, where a reflection ray
             // meets the ground's underside at once: black streaks on the water)
             float lift = globeWater ? max(-waveH - pl.wlevel, 0.0) + 0.05 : 0.05;
+            PROF_BEGIN(pRefl)
             traceRayEXT(tlas, gl_RayFlagsNoneEXT, 0xFF, 0, 0, 0, p + (globeWater ? normalize(gq) : vec3(0.0, 1.0, 0.0)) * lift, 0.02, R, farRay(), 0);
+            PROF_END(P_REFL, pRefl)
             vec3 refl;
             // (a ray that leaves the water nearly level meets the next waves, not the shore: they
             // mirror the low sky. Followed to the dark trees of a far shore instead, every steep
@@ -1242,7 +1280,9 @@ void main() {
                 vec3 rn = dot(pl.n, R) > 0.0 ? -pl.n : pl.n;
                 vec3 rng2 = dot(pl.ng, R) > 0.0 ? -pl.ng : pl.ng;
                 float rndl = dot(rn, L);
+                PROF_BEGIN(pRsh)
                 float rsh = (rndl > 0.0) ? traceShadow(rp + rng2 * (0.01 + pl.t * 2e-4), L, 1.0e4, 0xFFu) * pl.sunVis : 0.0;
+                PROF_END(P_OTHERSH, pRsh)
                 vec3 ramb = mix(ground, skyUp, rn.y * 0.5 + 0.5);
                 refl = pl.albedo / PI * E * max(rndl, 0.0) * rsh + pl.albedo * ramb * pl.ao;
                 if (globe()) {
@@ -1254,6 +1294,7 @@ void main() {
                     refl = refl * Tr + hazeColor(R) * (1.0 - Tr);
                 }
             }
+            PROF_BEGIN(pCr)
             if ((globeWater || (puddleHit && globe())) && cloudsOn() && (profSkip & 16u) == 0u) {
                 // the clouds in the reflection (sky or far shore behind them)
                 // (seen steeply the water mirrors a few percent of the sky: its clouds in fewer steps)
@@ -1262,6 +1303,7 @@ void main() {
             } else if (!globe() && cloudsOn()) {
                 refl = forestClouds(refl, p - g.planet.xyz, R, pl.t, 20, rnd(rng));
             }
+            PROF_END(P_CLOUDREFL, pCr)
             vec3 H = normalize(L - dir);
             float glint = pow(max(dot(nR, H), 0.0), 900.0) * 120.0;
             if (seaFFT) {
@@ -1360,7 +1402,10 @@ void main() {
     // Clouds in front of whatever the ray found (sky or ground), jittered per pixel and frame.
     // Falling rain: under the clouds. From below it is in front of them, from above behind.
     bool underCloud = length(g.planet.xyz) - R_GROUND < LOW_BASE + 200.0;
+    PROF_BEGIN(pRain1)
     if (dbg == 0u && !underCloud) col = rainVeil(col, org - g.planet.xyz, dir, pl.t < 0.0 ? 1e30 : pl.t, rnd(rng));
+    PROF_END(P_RAIN, pRain1)
+    PROF_BEGIN(pCv)
     if (globe() && dbg == 0u && cloudsOn() && (uint(g.params.x) & 8u) == 0u) {
         vec4 cl = cloudMarch(-g.planet.xyz, dir, pl.t < 0.0 ? 1e30 : pl.t, 40, rnd(rng));
         col = col * cl.a + cl.rgb;
@@ -1373,7 +1418,10 @@ void main() {
         }
         if (cloudsOn()) col = forestClouds(col, org - g.planet.xyz, dir, pl.t, 40, rnd(rng));
     }
+    PROF_END(P_CLOUDVIEW, pCv)
+    PROF_BEGIN(pRain2)
     if (dbg == 0u && underCloud) col = rainVeil(col, org - g.planet.xyz, dir, pl.t < 0.0 ? 1e30 : pl.t, rnd(rng));
+    PROF_END(P_RAIN, pRain2)
     // The afterburner's flame and the vapour round the aircraft, in front of it all.
     if (craftOn() && dbg == 0u) {
         vec4 cv = craftVolumes(org, dir, pl.t < 0.0 ? 1e30 : pl.t, rnd(rng));
@@ -1400,3 +1448,14 @@ void main() {
         imageStore(specImg, ivec2(px), vec4(vec3(gbSpec), 1.0));
     }
 }
+
+#ifdef PROF
+// (build.rs compiles this variant with -Dmain=userMain: the frame's own main, timed whole)
+#undef main
+void main() {
+    uint64_t t0 = profNow();
+    userMain();
+    profAdd(P_RGEN, profNow() - t0);
+    profAdd(P_PIXELS, 1ul);
+}
+#endif

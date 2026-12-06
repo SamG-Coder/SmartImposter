@@ -8,6 +8,9 @@
 //   2 bark C      (sRGB colour)                 3 bark NAH   (normal RG, AO B, height A)
 layout(location = 0) rayPayloadInEXT HitPayload pl;
 hitAttributeEXT vec2 bary;
+#ifdef PROF
+#include "prof.glsl"
+#endif
 
 layout(set = 0, binding = 3) uniform GlobalsUBO { Globals g; };
 layout(set = 0, binding = 4, scalar) readonly buffer Meshes { MeshInfo meshes[]; };
@@ -684,3 +687,14 @@ void main() {
     // (micro soil: what the ground's colour under it is multiplied by, main.rgen)
     pl.trans = micro ? ((extraFlags & FLAG_MICRO) != 0u ? microK : trans) : mat == MAT_TERRAIN ? vec3(gSnow, 0.0, 0.0) : trans;
 }
+
+#ifdef PROF
+// (build.rs compiles this variant with -Dmain=userMain)
+#undef main
+void main() {
+    uint64_t t0 = profNow();
+    userMain();
+    profAdd(P_TRICH_T, profNow() - t0);
+    profAdd(P_TRICH_N, 1ul);
+}
+#endif

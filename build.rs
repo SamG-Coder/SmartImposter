@@ -36,6 +36,30 @@ fn main() {
             // Shader Execution Reordering variant (used when the device supports it).
             compile(&glslang, &path, &out.join("main_ser.rgen.spv"), &["-DSER"]);
         }
+        // Profiling variants (SI_PROF_CLOCK, shaders/prof.glsl): the shader's own main renamed
+        // and wrapped in one that counts its clock. Loaded only when asked for.
+        const PROF: &[&str] = &["-DPROF", "-Dmain=userMain"];
+        match name {
+            "main.rgen" => {
+                compile(&glslang, &path, &out.join("main_prof.rgen.spv"), PROF);
+                compile(&glslang, &path, &out.join("main_ser_prof.rgen.spv"), &["-DSER", "-DPROF", "-Dmain=userMain"]);
+                // Shader Execution Reordering with the pixel's place as a coherence hint
+                compile(&glslang, &path, &out.join("main_ser_hint.rgen.spv"), &["-DSER", "-DSER_HINT"]);
+            }
+            "impostor.rint" => {
+                compile(&glslang, &path, &out.join("impostor_prof.rint.spv"), PROF);
+                // (diagnostic, SI_RINT_FULLSEG: impostor.rint's march independent of the order of the hits)
+                compile(&glslang, &path, &out.join("impostor_fullseg.rint.spv"), &["-DFULLSEG"]);
+                // (diagnostic references: the order-free march in 8 and 16 times the steps)
+                compile(&glslang, &path, &out.join("impostor_ref8.rint.spv"), &["-DFULLSEG", "-DMARCH_SCALE=8"]);
+                compile(&glslang, &path, &out.join("impostor_ref16.rint.spv"), &["-DFULLSEG", "-DMARCH_SCALE=16"]);
+            }
+            "tri.rahit" | "tri.rchit" | "globe.rchit" | "impostor.rchit" => {
+                let (stem, ext) = name.split_once('.').unwrap();
+                compile(&glslang, &path, &out.join(format!("{stem}_prof.{ext}.spv")), PROF);
+            }
+            _ => {}
+        }
     }
 }
 

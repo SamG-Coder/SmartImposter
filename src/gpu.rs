@@ -206,6 +206,12 @@ impl Gpu {
                 .shader_sampled_image_array_non_uniform_indexing(true)
                 .runtime_descriptor_array(true)
                 .scalar_block_layout(true);
+            // SI_PROF_CLOCK (shaders/prof.glsl): the shaders' clock and 64-bit counters
+            let prof_clock = std::env::var("SI_PROF_CLOCK").is_ok_and(|v| v != "0" && !v.is_empty());
+            if prof_clock {
+                f12 = f12.shader_buffer_int64_atomics(true).shader_subgroup_extended_types(true);
+            }
+            let mut clock_f = vk::PhysicalDeviceShaderClockFeaturesKHR::default().shader_subgroup_clock(true).shader_device_clock(true);
             let mut f13 = vk::PhysicalDeviceVulkan13Features::default().synchronization2(true).maintenance4(true);
             let mut as_f = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default().acceleration_structure(true);
             let mut rt_f = vk::PhysicalDeviceRayTracingPipelineFeaturesKHR::default().ray_tracing_pipeline(true);
@@ -218,6 +224,9 @@ impl Gpu {
                 .push_next(&mut rt_f);
             if ser {
                 f2 = f2.push_next(&mut ser_f);
+            }
+            if prof_clock {
+                f2 = f2.push_next(&mut clock_f);
             }
             let prio = [1.0f32];
             let qci = [vk::DeviceQueueCreateInfo::default().queue_family_index(queue_family).queue_priorities(&prio)];
@@ -234,6 +243,9 @@ impl Gpu {
             }
             if ser {
                 ext_ptrs.push(c"VK_NV_ray_tracing_invocation_reorder".as_ptr());
+            }
+            if prof_clock {
+                ext_ptrs.push(c"VK_KHR_shader_clock".as_ptr());
             }
             if !ngx_dev.is_empty() {
                 println!("NGX extensions: {}", ngx_dev.iter().map(|e| e.to_string_lossy()).collect::<Vec<_>>().join(" "));
