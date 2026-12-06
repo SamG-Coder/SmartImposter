@@ -965,23 +965,30 @@ void main() {
         if (gSub == 2) alb = mix(alb, vec3(0.040, 0.042, 0.024) * (0.7 + 0.6 * fbmN(uvm * 0.5 + 9.0, 2)), 0.85 * smoothstep(0.1, 0.45, A.x) * (1.0 - snowS));
         // (a dry mountain's pines: its meadows are tan by June, and under the pines bare
         // gravel and needles, no green)
-        if (gSub == 3) alb = mix(alb, dot(alb, vec3(0.3, 0.5, 0.2)) * vec3(1.3, 1.08, 0.72), 0.6 * (1.0 - snowS));
+        // (the second review: the floor read as tan sand; it is pinkish-grey gravel with dry tan grass)
+        if (gSub == 3) alb = mix(alb, mix(vec3(0.150, 0.125, 0.110), vec3(0.165, 0.135, 0.085), smoothstep(0.4, 0.7, fbmN(uvm * 0.08 + 3.0, 2))) * (0.75 + 0.5 * fbmN(uvm * 1.3 + 2.0, 3)), 0.7 * (1.0 - snowS));
         // (beech: last year's leaves, copper brown, and next to nothing growing through them)
-        if (gSub == 4) alb = mix(alb, vec3(0.085, 0.048, 0.024) * (0.7 + 0.6 * fbmN(uvm * 0.6 + 4.0, 2)), 0.7 * smoothstep(0.3, 0.7, A.x) * (1.0 - snowS));
+        if (gSub == 4) alb = mix(alb, vec3(0.072, 0.040, 0.021) * (0.65 + 0.7 * fbmN(uvm * 0.9 + 4.0, 3)), 0.88 * smoothstep(0.2, 0.6, A.x) * (1.0 - snowS));
         // (taiga: green to the ground, moss and bilberry; no sand shows between its trees)
         if (gSub == 6) alb = mix(alb, vec3(0.036, 0.052, 0.022) * (0.7 + 0.6 * fbmN(uvm * 0.5 + 2.0, 2)), 0.7 * smoothstep(0.15, 0.5, A.x) * (1.0 - snowS));
         // (bushveld: red earth between the tufts)
-        if (gSub == 7) alb = mix(alb, dot(alb, vec3(0.3, 0.5, 0.2)) * vec3(1.45, 0.82, 0.5), 0.55 * (1.0 - snowS));
+        // (the second review: pale yellow-tan; the soil is orange-red, rust from the air)
+        if (gSub == 7) alb = mix(alb, vec3(0.175, 0.090, 0.050) * (0.75 + 0.5 * fbmN(uvm * 0.7 + 7.0, 3)), 0.7 * (1.0 - snowS));
         // (tallgrass prairie in June: green, with last year's tan through it)
-        if (gSub == 8) alb = mix(alb, vec3(0.062, 0.082, 0.030) * (0.75 + 0.5 * fbmN(uvm * 0.3 + 6.0, 2)), 0.65 * (1.0 - smoothstep(0.3, 0.7, A.x)) * (1.0 - snowS));
+        // (from the air the prairie was still yellow: the sward's green holds all over it)
+        if (gSub == 8) alb = mix(alb, mix(vec3(0.056, 0.078, 0.030), vec3(0.085, 0.078, 0.044), 0.3 * fbmN(uvm * 0.05 + 2.0, 2)) * (0.8 + 0.4 * fbmN(uvm * 0.3 + 6.0, 2)), 0.88 * (1.0 - smoothstep(0.3, 0.7, A.x)) * (1.0 - snowS));
+        // (the Cascades' openings: a shrub layer to the waist, dark green-brown, not lawn)
+        if (gSub == 5) alb = mix(alb, vec3(0.040, 0.050, 0.026) * (0.7 + 0.6 * fbmN(uvm * 0.4 + 1.5, 2)), 0.6 * (1.0 - snowS));
         // (a marsh: dark wet peat under the sawgrass, never sand)
-        if (gSub == 9) alb = mix(alb, vec3(0.034, 0.038, 0.020) * (0.7 + 0.6 * fbmN(uvm * 0.5 + 8.0, 2)), 0.7 * (1.0 - snowS));
+        // (sawgrass from above: an olive sheet with rusty heads, the wet sloughs dark through it)
+        if (gSub == 9) alb = mix(alb, mix(vec3(0.074, 0.068, 0.034), vec3(0.030, 0.034, 0.020), smoothstep(0.55, 0.75, fbmN(uvm * 0.012 + 8.0, 3))) * (0.8 + 0.4 * fbmN(uvm * 0.5 + 8.0, 2)), 0.8 * (1.0 - snowS));
         // (the puna's dry season: straw and tan, nothing green)
         if (gSub == 10) alb = mix(alb, dot(alb, vec3(0.3, 0.5, 0.2)) * vec3(1.32, 1.08, 0.66), 0.75 * (1.0 - snowS));
         // (tundra: olive and brown, a mat of sedge and dwarf shrub, never a lawn)
         if (gSub == 11) alb = mix(alb, vec3(0.058, 0.062, 0.030) * (0.7 + 0.6 * fbmN(uvm * 0.8 + 1.0, 3)), 0.65 * (1.0 - snowS));
         // (Mediterranean hills: grey-brown stony ground, no yellow sward, no pink)
-        if (gSub == 12) alb = mix(alb, dot(alb, vec3(0.3, 0.5, 0.2)) * vec3(1.06, 0.96, 0.82), 0.65 * (1.0 - snowS));
+        // (the second review: cream-white like chalk; the ground is grey-brown and rocky)
+        if (gSub == 12) alb = mix(alb, vec3(0.105, 0.092, 0.074) * (0.7 + 0.6 * fbmN(uvm * 1.1 + 12.0, 3)), 0.8 * (1.0 - snowS));
         // (the Sonoran uplands: tan-brown gravel and stones, salmon from the air; no sand sheet)
         if (gSub == 13) alb = mix(alb, dot(alb, vec3(0.3, 0.5, 0.2)) * vec3(1.12, 0.84, 0.62) * (0.8 + 0.4 * fbmN(uvm * 1.5 + 5.0, 3)), 0.7 * (1.0 - snowS));
         // (mangroves stand in mud)
@@ -1054,7 +1061,7 @@ void main() {
         // ground showing through)
         // (the sub-biomes' crowns from far off: the wet tropics and the spire forests are
         // darker and bluer than a temperate wood, a beech forest a deeper green)
-        vec3 crown = gSub == 1 ? vec3(0.024, 0.047, 0.019) : gSub == 2 ? vec3(0.034, 0.050, 0.020) : gSub == 5 ? vec3(0.018, 0.036, 0.024) : gSub == 4 ? vec3(0.032, 0.056, 0.021) : gSub == 6 ? vec3(0.022, 0.040, 0.024) : gSub == 9 ? vec3(0.026, 0.040, 0.018) : gSub == 14 ? vec3(0.020, 0.040, 0.018) : gSub == 12 ? vec3(0.030, 0.045, 0.022) : vec3(0.040, 0.062, 0.024);
+        vec3 crown = gSub == 1 ? vec3(0.024, 0.047, 0.019) : gSub == 2 ? vec3(0.034, 0.050, 0.020) : gSub == 5 ? vec3(0.018, 0.036, 0.024) : gSub == 4 ? vec3(0.026, 0.046, 0.019) : gSub == 6 ? vec3(0.022, 0.040, 0.024) : gSub == 9 ? vec3(0.026, 0.040, 0.018) : gSub == 14 ? vec3(0.020, 0.040, 0.018) : gSub == 12 ? vec3(0.030, 0.045, 0.022) : vec3(0.040, 0.062, 0.024);
         alb = mix(alb, mix(crown, vec3(0.25, 0.27, 0.29), snowClim), canopy);
         ao = mix(ao, 0.55, canopy);
         snowS *= 1.0 - canopy;

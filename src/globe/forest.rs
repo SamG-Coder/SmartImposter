@@ -121,7 +121,8 @@ pub fn understory_biomes(name: &str) -> u16 {
     } else if n.contains("dead_shrub") {
         bits(&[b::SAVANNA, b::TEMPERATE_GRASSLAND, b::MEDITERRANEAN, b::DESERT])
     } else if n.contains("palm") || n.contains("xanadu") {
-        bits(&[b::TROPICAL_MOIST, b::TROPICAL_DRY, b::TROPICAL_CONIFER, b::SAVANNA, b::MANGROVES, b::SUBTROPICAL_FLOODED])
+        // (the survey: fan-palm seedlings on a pine forest's or a bushveld's floor were wrong)
+        bits(&[b::TROPICAL_MOIST, b::MANGROVES, b::SUBTROPICAL_FLOODED])
     } else if n.contains("leather_fern") {
         bits(&[b::TROPICAL_MOIST, b::TROPICAL_DRY, b::TROPICAL_CONIFER, b::TEMPERATE_BROADLEAF, b::MANGROVES, b::SUBTROPICAL_FLOODED])
     } else if n.contains("tundra_grass") {
@@ -189,6 +190,8 @@ pub fn look(biome: u8, understory: bool) -> u32 {
         b::MANGROVES if !understory => 2,
         b::TROPICAL_MOIST | b::TROPICAL_CONIFER | b::MANGROVES | b::SUBTROPICAL_FLOODED => 1,
         b::BOREAL => 3,
+        // (the second review: lit foliage went lime everywhere; a summer wood is a deeper green)
+        b::TEMPERATE_BROADLEAF | b::TEMPERATE_CONIFER | b::TEMPERATE_GRASSLAND | b::FLOODED | b::MONTANE | b::MEDITERRANEAN | b::SAVANNA | b::TROPICAL_DRY => 11,
         _ => 0,
     }
 }
@@ -276,11 +279,34 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
         let (la, lo) = lat_lon(id.center_dir());
         terrain.clear_sea(la, lo) > 0.3
     };
-    // (spacing m, layer): 0 shrubs, 1 ferns, 2 grass, 3 deadwood, 4 rocks
+    // The young trees of each tree list (forest.rs BIOME_TREES, SUBS), found once a tile: the two
+    // smallest scans of each kind, no palms or bamboo (their scans are not saplings)
+    let mut pools: std::collections::HashMap<usize, Vec<(usize, f32)>> = std::collections::HashMap::new();
+    let mut pool_of = |key: usize, list: &[(&str, f32)]| -> Vec<(usize, f32)> {
+        pools
+            .entry(key)
+            .or_insert_with(|| {
+                let mut out = Vec::new();
+                for (n, w) in list {
+                    if n.contains("Palm") || n.contains("Bamboo") || n.contains("Dead") {
+                        continue;
+                    }
+                    if let Some((_, v)) = sp.species.iter().find(|s| s.0.contains(n) && !s.0.ends_with("_Snow") && !s.1.is_empty()) {
+                        for k in v.iter().rev().take(2) {
+                            out.push((*k, *w * 0.5));
+                        }
+                    }
+                }
+                out
+            })
+            .clone()
+    };
+    let one = vec![0usize];
+    // (spacing m, layer): 0 shrubs, 1 ferns, 2 grass, 3 deadwood, 4 rocks, 5 saplings
     // (a far tile, a level coarser: the same candidates over four times the ground, and only
     // its grass and shrubs: ferns, logs and stones are under a pixel there)
     let thin = (1u32 << UNDER_LEVEL.saturating_sub(id.level)) as f64;
-    for (spacing, layer) in [(3.4f64, 0u32), (2.1, 1), (2.3, 2), (6.0, 3), (5.0, 4)] {
+    for (spacing, layer) in [(3.4f64, 0u32), (2.1, 1), (2.3, 2), (6.0, 3), (5.0, 4), (3.0, 5)] {
         if thin > 1.0 && layer != 0 && layer != 2 {
             continue;
         }
@@ -313,7 +339,7 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                 // stand out of it, a share of the rocks and logs show, with snow on them
                 let snowed = winter.map(|w| super::snow::cover(lat, lon, terrain.height(lat, lon), w) as f64).unwrap_or(0.0);
                 let wintry = snowed > 0.0 && r_snow < snowed;
-                if wintry && (layer == 1 || layer == 2 || (layer == 0 && (r_snow * 977.0).fract() > 0.3) || (layer >= 3 && (r_snow * 977.0).fract() > 0.7)) {
+                if wintry && (layer == 1 || layer == 2 || layer == 5 || (layer == 0 && (r_snow * 977.0).fract() > 0.3) || (layer >= 3 && (r_snow * 977.0).fract() > 0.7)) {
                     continue;
                 }
                 // deserts and dry scrub: dry grass only, and far fewer plants (mostly bare ground)
@@ -332,7 +358,20 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                 if erg && (layer != 2 || r_pick > 0.07) {
                     continue;
                 }
+                // (the middle layer: young trees under the wood and thick along its edge)
+                let sap = if layer == 5 {
+                    let share = sub.saplings.unwrap_or(sapling_share(biome)) as f64;
+                    if share <= 0.0 {
+                        continue;
+                    }
+                    let f = terrain.cover.fractions(wlat, wlon, 30.0).map(|f| f[lc::TREE]).unwrap_or(0.0) as f64;
+                    let edge = smooth(0.05, 0.35, f) * (1.0 - smooth(0.7, 0.95, f));
+                    share * if g == lc::TREE { 1.0 + 1.5 * edge } else { 2.0 * edge }
+                } else {
+                    0.0
+                };
                 let (p, list): (f64, &Vec<usize>) = match (layer, g) {
+                    (5, _) => (sap, &one),
                     (2, _) if shore.is_some_and(|d| d < 11.0) => (0.8 * (1.0 - smooth(6.0, 11.0, shore.unwrap_or(0.0) as f64)).max(0.2), &sp.wet_grass),
                     (2, _) if shore.is_some_and(|d| d < 38.0) => (0.3 * (1.0 - smooth(20.0, 38.0, shore.unwrap_or(0.0) as f64)), &sp.dry_grass),
                     (0, _) if shore.is_some_and(|d| d > 8.0 && d < 38.0) => (0.1, &sp.shrubs),
@@ -349,6 +388,8 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                     // deserts and dry scrub)
                     (0, lc::BARE) => (0.12, &sp.dry),
                     (0, lc::SHRUB) if r_pick < 0.35 && !sp.dry.is_empty() => (0.55, &sp.dry),
+                    (2, lc::GRASS) | (2, lc::WETLAND) | (2, lc::SHRUB) if sub.sward == 1 => (0.9, &sp.wet_grass),
+                    (2, lc::GRASS) | (2, lc::SHRUB) if sub.sward == 2 => (if g == lc::GRASS { 0.85 } else { 0.5 }, &sp.dry_grass),
                     (2, lc::GRASS) => (0.9, &sp.grass),
                     // (towns, until they have their buildings: yards and verges, grass and the odd shrub)
                     (2, lc::BUILT) => (0.6, &sp.grass),
@@ -362,6 +403,8 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                     (1, lc::WETLAND) => (0.2, &sp.ferns),
                     (0, lc::SHRUB) => (0.55, if r_pick < 0.6 { &sp.heath } else { &sp.shrubs }),
                     (0, lc::TREE) => (0.12, &sp.shrubs),
+                    // (open land: the biome's odd heather, or the shrub cover of its sub-biome)
+                    (0, lc::GRASS) | (0, lc::MOSS) if sub.open_shrubs > 0.0 => ((sub.open_shrubs / sub.shrubs.max(0.01)) as f64, if r_pick < 0.5 { &sp.heath } else { &sp.shrubs }),
                     (0, lc::GRASS) | (0, lc::MOSS) => (0.05, &sp.heath),
                     _ => continue,
                 };
@@ -412,15 +455,32 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                 let bit = 1u16 << biome.min(15);
                 // (and not what its sub-biome's floor leaves out)
                 let skipped = |v: usize| sp.names.get(v).is_some_and(|n| sub.skip.iter().any(|k| n.contains(k)));
-                let ok: Vec<usize> = list.iter().copied().filter(|v| sp.biomes.get(*v).is_none_or(|m| m & bit != 0) && !skipped(*v)).collect();
-                if ok.is_empty() {
-                    continue;
-                }
-                let vid = ok[((r_pick * 7.31).fract() * ok.len() as f64) as usize % ok.len()];
+                let vid = if layer == 5 {
+                    // (a young tree of the place's own kinds)
+                    let pool = if sub.trees.is_empty() { pool_of(biome as usize, BIOME_TREES[(biome as usize).min(BIOME_TREES.len() - 1)]) } else { pool_of(100 + terrain.sub_biome(lat, lon) as usize, sub.trees) };
+                    let total: f32 = pool.iter().map(|x| x.1).sum();
+                    if total <= 0.0 {
+                        continue;
+                    }
+                    let mut acc = 0.0;
+                    let r = (r_pick * 7.31).fract() as f32 * total;
+                    pool.iter().find(|x| {
+                        acc += x.1;
+                        r <= acc
+                    })
+                    .unwrap_or(&pool[pool.len() - 1])
+                    .0
+                } else {
+                    let ok: Vec<usize> = list.iter().copied().filter(|v| sp.biomes.get(*v).is_none_or(|m| m & bit != 0) && !skipped(*v)).collect();
+                    if ok.is_empty() {
+                        continue;
+                    }
+                    ok[((r_pick * 7.31).fract() * ok.len() as f64) as usize % ok.len()]
+                };
                 let info = &sp.infos[vid];
                 // rocks and logs: big ones are rarer (one 20 m ledge per many boulders), and the
                 // big ledges are outcrops: only where the ground slopes
-                if layer >= 3 {
+                if layer == 3 || layer == 4 {
                     let foot = ((info.bmax[0] - info.bmin[0]) * (info.bmax[2] - info.bmin[2])).max(0.01) as f64;
                     if rng.f() > (6.0 / foot).min(1.0) {
                         continue;
@@ -441,7 +501,7 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                 let north = up.cross(east);
                 // grass patches, rocks and logs lie on the slope
                 let mut y = up;
-                if layer >= 2 {
+                if layer == 2 || layer == 3 || layer == 4 {
                     let m = 1.0 / 111_320.0;
                     let dx = (terrain.height(lat, lon + 1.5 * m / lat.to_radians().cos()) - terrain.height(lat, lon - 1.5 * m / lat.to_radians().cos())) as f64 / 3.0;
                     let dz = (terrain.height(lat + 1.5 * m, lon) - terrain.height(lat - 1.5 * m, lon)) as f64 / 3.0;
@@ -452,15 +512,22 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                 let x = (x0 - y * x0.dot(y)).normalize();
                 let z = x.cross(y);
                 // (a desert's tufts are of every size, from a seedling to an old tussock)
-                let sc = if arid && layer == 2 { 0.4 + 1.3 * r_size * r_size } else { 0.7 + 0.6 * r_size };
+                let sc = if layer == 5 {
+                    // (a sapling 1 to 4.5 m tall, whatever its scan's height)
+                    (1.0 + 3.5 * r_size.powf(0.8)) / ((info.bmax[1] - info.bmin[1]) as f64).max(0.5)
+                } else if arid && layer == 2 {
+                    0.4 + 1.3 * r_size * r_size
+                } else {
+                    0.7 + 0.6 * r_size
+                } * if layer == 2 { sub.grass_size as f64 } else { 1.0 };
                 let (x, y, z) = (x * sc, y * sc, z * sc);
                 // rocks sink into the ground a little (their lowest point is the base)
-                let sink = if layer == 4 { 0.08 + 0.2 * (info.bmax[1] - info.bmin[1]) as f64 * sc } else if layer == 3 { 0.03 + 0.1 * (info.bmax[1] - info.bmin[1]) as f64 * sc } else { 0.03 };
+                let sink = if layer == 5 { 0.2 } else if layer == 4 { 0.08 + 0.2 * (info.bmax[1] - info.bmin[1]) as f64 * sc } else if layer == 3 { 0.03 + 0.1 * (info.bmax[1] - info.bmin[1]) as f64 * sc } else { 0.03 };
                 let t = d * (R_EARTH + h - sink) - center;
                 let rows = [[x.x, y.x, z.x, t.x], [x.y, y.y, z.y, t.y], [x.z, y.z, z.z, t.z]];
                 let seed = 1 + (rng.f() * 8190.0) as u32;
                 // rocks keep their colour
-                let dry = if layer >= 3 { 0 } else { sub.dry.unwrap_or(dryness(biome)) };
+                let dry = if layer == 3 || layer == 4 { 0 } else { sub.dry.unwrap_or(dryness(biome)) };
                 let mut rec = [0u32; REC_WORDS];
                 for (ri, row) in rows.iter().enumerate() {
                     for (ci, v) in row.iter().enumerate() {
@@ -468,7 +535,9 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                     }
                 }
                 // (grass: the sward's own duller green, shared.glsl foliageLook 10, unless a look is asked for)
-                let lk = if wintry { if layer == 0 { LOOK_BARE } else { LOOK_WINTER } } else if layer <= 1 { look(biome, true) } else if layer == 2 && crate::world::foliage().is_none() { 10 } else { 0 };
+                let lk = if wintry { if layer == 0 { LOOK_BARE } else { LOOK_WINTER } } else if layer == 5 {
+                    if crate::world::foliage().is_none() { sub.look.unwrap_or(look(biome, false)) } else { look(biome, false) }
+                } else if layer <= 1 { look(biome, true) } else if layer == 2 && crate::world::foliage().is_none() { 10 } else { 0 };
                 rec[12] = vid as u32 | seed << 8 | dry << 21 | lk << 28;
                 let (bmin, bmax) = (info.bmin, info.bmax);
                 let mut lo = [f32::MAX; 3];
@@ -503,6 +572,23 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
         }
     }
     tile
+}
+
+/// The middle layer of a biome's woods where no sub-biome says otherwise (forest.rs Sub
+/// saplings): the wet and dry tropics and mangroves are sealed to the ground, a temperate or
+/// boreal wood has its young trees mostly along the edges, open country next to none.
+fn sapling_share(biome: u8) -> f32 {
+    match biome {
+        b::TROPICAL_MOIST | b::TROPICAL_DRY => 0.55,
+        b::MANGROVES => 0.7,
+        b::SUBTROPICAL_FLOODED => 0.4,
+        b::MEDITERRANEAN => 0.3,
+        b::BOREAL => 0.25,
+        b::TEMPERATE_CONIFER => 0.22,
+        b::TEMPERATE_BROADLEAF | b::FLOODED => 0.18,
+        b::TEMPERATE_GRASSLAND | b::MONTANE | b::TROPICAL_CONIFER => 0.08,
+        _ => 0.0,
+    }
 }
 
 /// Words per plant record (rt.glsl PlantRec: 3x4 rows, variant | seed << 8; 52 bytes).
@@ -575,19 +661,25 @@ const LIST_PALMS: usize = 17;
 const BIOME_TREES: [&[(&str, f32)]; 18] = [
     /* 0 none     */ &[("Silver_Birch", 0.5), ("Norway_Spruce", 0.5)],
     // (broad, rounded crowns stand in for the rainforest canopy; no columnar poplars)
-    /* 1 tropical moist */ &[("English_Oak", 0.28), ("European_Beech", 0.22), ("Norway_Maple", 0.13), ("Black_Alder", 0.1), ("Giant_Bamboo", 0.09), ("Common_Hazel", 0.06), ("Coconut_Palm", 0.1)],
-    /* 2 tropical dry   */ &[("English_Oak", 0.42), ("Norway_Maple", 0.18), ("Giant_Bamboo", 0.13), ("Common_Hazel", 0.1), ("Baltic_Pine", 0.09), ("Coconut_Palm", 0.05)],
+    // (the survey: palms and bamboo leading an inland rainforest said "somewhere else"; the
+    // shore's palms are LIST_PALMS)
+    /* 1 tropical moist */ &[("English_Oak", 0.3), ("European_Beech", 0.18), ("Norway_Maple", 0.14), ("Black_Alder", 0.14), ("European_Hornbeam", 0.12), ("Common_Hazel", 0.07), ("Giant_Bamboo", 0.03), ("Tropical_Palm", 0.02)],
+    // (a dry forest is low, crooked and many-stemmed: hornbeam, hazel and willow, no pine or palm)
+    /* 2 tropical dry   */ &[("English_Oak", 0.3), ("European_Hornbeam", 0.2), ("Common_Hazel", 0.16), ("Goat_Willow", 0.12), ("Norway_Maple", 0.12), ("Elder", 0.1)],
     /* 3 tropical conifer */ &[("Baltic_Pine", 0.6), ("English_Oak", 0.4)],
     /* 4 temperate broadleaf */ &[("European_Beech", 0.3), ("English_Oak", 0.22), ("Norway_Maple", 0.1), ("European_Hornbeam", 0.06), ("Silver_Birch", 0.08), ("European_Aspen", 0.07), ("Common_Hazel", 0.07), ("Rowan", 0.04), ("Norway_Spruce", 0.04), ("Elder", 0.02)],
     /* 5 temperate conifer */ &[("Norway_Spruce", 0.4), ("Baltic_Pine", 0.2), ("European_Beech", 0.16), ("Silver_Birch", 0.06), ("European_Aspen", 0.06), ("Rowan", 0.05), ("Norway_Maple", 0.04), ("Dead_Pine", 0.03)],
     /* 6 boreal   */ &[("Norway_Spruce", 0.38), ("Baltic_Pine", 0.3), ("Silver_Birch", 0.2), ("European_Aspen", 0.08), ("Rowan", 0.02), ("Dead_Pine", 0.02)],
-    /* 7 savanna  */ &[("English_Oak", 0.45), ("Silver_Birch", 0.2), ("Aleppo_Pine", 0.15), ("Tropical_Palm", 0.1), ("Giant_Bamboo", 0.1)],
-    /* 8 temperate grassland */ &[("English_Oak", 0.4), ("Black_Poplar", 0.25), ("Goat_Willow", 0.2), ("Silver_Birch", 0.15)],
-    /* 9 flooded  */ &[("Goat_Willow", 0.45), ("Black_Alder", 0.3), ("Black_Poplar", 0.25)],
+    // (flat-topped and spreading: oak and the umbrella of the Aleppo pine; no birch, palm, bamboo)
+    /* 7 savanna  */ &[("English_Oak", 0.55), ("Aleppo_Pine", 0.25), ("Goat_Willow", 0.12), ("Dead_Pine", 0.08)],
+    // (round crowns along the creeks; poplars stood on the prairie like spires)
+    /* 8 temperate grassland */ &[("English_Oak", 0.45), ("Norway_Maple", 0.2), ("Goat_Willow", 0.25), ("Silver_Birch", 0.1)],
+    /* 9 flooded  */ &[("Goat_Willow", 0.5), ("Black_Alder", 0.4), ("Silver_Birch", 0.1)],
     /* 10 montane */ &[("Baltic_Pine", 0.45), ("Norway_Spruce", 0.3), ("Silver_Birch", 0.15), ("Rowan", 0.1)],
     /* 11 tundra  */ &[("Silver_Birch", 0.5), ("Goat_Willow", 0.3), ("Baltic_Pine", 0.2)],
     /* 12 Mediterranean */ &[("Aleppo_Pine", 0.5), ("English_Oak", 0.35), ("Baltic_Pine", 0.15)],
-    /* 13 desert  */ &[("Tropical_Palm", 0.5), ("Aleppo_Pine", 0.3), ("Goat_Willow", 0.2)],
+    // (small shrubby trees along the washes; an oasis has its palms, LIST_PALMS)
+    /* 13 desert  */ &[("Goat_Willow", 0.4), ("Common_Hazel", 0.3), ("Aleppo_Pine", 0.2), ("Tropical_Palm", 0.1)],
     // (dense, low, rounded crowns: willow, alder, hazel and elder stand in for red and black
     // mangrove; the mangrove look darkens them to the glossy olive-green of the real thing)
     /* 14 mangroves */ &[("Goat_Willow", 0.34), ("Black_Alder", 0.3), ("Common_Hazel", 0.2), ("Elder", 0.16)],
@@ -635,10 +727,23 @@ pub struct Sub {
     /// plants its floor leaves out, by catalog name (palms and big tropical leaves on a pine
     /// forest's floor; a shrub that carries its autumn fruit in June)
     skip: &'static [&'static str],
+    /// the middle layer: the share of candidates (one every 3 m) under its trees that grow a
+    /// young tree of its own kinds, 1 to 4.5 m tall, and more of them along a wood's edge where
+    /// the saplings make a wall (None: the biome's, sapling_share)
+    saplings: Option<f32>,
+    /// the share of candidates on open land the cover maps as grass or moss that grow a shrub
+    /// (a Cascades ski run is shrub to the waist, not lawn; 0: the biome's own few)
+    open_shrubs: f32,
+    /// how large its grass tufts grow (a sawgrass sheet, prairie to the thigh)
+    grass_size: f32,
+    /// which grass its open land carries: 0 the land cover's (a meadow's fresh green), 1 the
+    /// wet grasses (sedge, reed), 2 the dry ones (the second review: one lawn-green grass turned
+    /// up in every climate, the desert and the dry puna too)
+    sward: u8,
 }
 
 pub const SUBS: &[Sub] = &[
-    Sub { name: "the biome's own", trees: &[], density: 1.0, height: 1.0, width: 1.0, dry: None, look: None, shrubs: 1.0, ferns: 1.0, grass: 1.0, scatter: 0.0, no_palms: false, skip: &[] },
+    Sub { name: "the biome's own", trees: &[], density: 1.0, height: 1.0, width: 1.0, dry: None, look: None, shrubs: 1.0, ferns: 1.0, grass: 1.0, scatter: 0.0, no_palms: false, saplings: None, open_shrubs: 0.0, grass_size: 1.0, sward: 0, skip: &[] },
     // Braulio Carrillo, Costa Rica: a closed wall of broad dark crowns, the floor all fern and
     // big leaf, no ground to be seen. (Palms and bamboo led; the floor was a lawn.)
     Sub {
@@ -646,7 +751,7 @@ pub const SUBS: &[Sub] = &[
         trees: &[("English_Oak", 0.3), ("Black_Alder", 0.2), ("European_Hornbeam", 0.14), ("Norway_Maple", 0.14), ("European_Beech", 0.1), ("Common_Hazel", 0.07), ("Giant_Bamboo", 0.03), ("Tropical_Palm", 0.02)],
         density: 1.0,
         height: 1.25,
-        width: 1.25,
+        width: 1.45,
         dry: Some(0),
         look: Some(1),
         shrubs: 3.0,
@@ -654,13 +759,17 @@ pub const SUBS: &[Sub] = &[
         grass: 0.2,
         scatter: 0.0,
         no_palms: false,
+        saplings: Some(0.7),
+        open_shrubs: 0.6,
+        grass_size: 1.0,
+        sward: 0,
         skip: &["Spindle", "Heather", "Bilberry", "Poppy", "Dandelion"],
     },
     // Yucatan: a thicket 6 to 12 m tall, crooked and many-stemmed, closed to the ground, green
     // in June; no palm, pine or bamboo in it. (It was a coconut grove on sand.)
     Sub {
         name: "tropical dry thicket",
-        trees: &[("European_Hornbeam", 0.24), ("Common_Hazel", 0.2), ("Goat_Willow", 0.16), ("English_Oak", 0.15), ("Elder", 0.1), ("Rowan", 0.1), ("European_Aspen", 0.05)],
+        trees: &[("European_Hornbeam", 0.24), ("Common_Hazel", 0.2), ("Goat_Willow", 0.16), ("English_Oak", 0.15), ("Elder", 0.1), ("Rowan", 0.15)],
         density: 1.0,
         height: 0.5,
         width: 1.5,
@@ -671,23 +780,31 @@ pub const SUBS: &[Sub] = &[
         grass: 0.5,
         scatter: 0.0,
         no_palms: true,
+        saplings: Some(0.75),
+        open_shrubs: 0.6,
+        grass_size: 1.0,
+        sward: 2,
         skip: &["Palm", "Xanadu", "Spindle", "Heather", "Bilberry", "Poppy", "Dandelion", "Fern"],
     },
     // Sierra Madre Occidental: open pine on bare gravel and dry bunch grass, a few dark round
     // oaks under it. (Birch saplings, ferns and fan palms stood on its floor.)
     Sub {
         name: "pine and oak of a dry mountain",
-        trees: &[("Aleppo_Pine", 0.7), ("Baltic_Pine", 0.2), ("English_Oak", 0.1)],
-        density: 0.9,
+        trees: &[("Baltic_Pine", 0.86), ("Aleppo_Pine", 0.08), ("English_Oak", 0.06)],
+        density: 1.0,
         height: 1.0,
         width: 1.0,
         dry: Some(6),
-        look: None,
+        look: Some(3),
         shrubs: 0.5,
         ferns: 0.0,
         grass: 1.0,
         scatter: 0.0,
         no_palms: true,
+        saplings: Some(0.05),
+        open_shrubs: 0.0,
+        grass_size: 1.0,
+        sward: 2,
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Poppy", "Dandelion"],
     },
     // Steigerwald: tall grey-trunked beech under one closed roof, oak and hornbeam among it,
@@ -696,22 +813,26 @@ pub const SUBS: &[Sub] = &[
         name: "European beech forest",
         trees: &[("European_Beech", 0.76), ("English_Oak", 0.13), ("European_Hornbeam", 0.05), ("Norway_Maple", 0.03), ("Norway_Spruce", 0.02), ("Silver_Birch", 0.01)],
         density: 1.0,
-        height: 1.15,
+        height: 1.25,
         width: 1.15,
         dry: None,
-        look: None,
+        look: Some(11),
         shrubs: 0.5,
         ferns: 0.6,
         grass: 0.5,
         scatter: 0.0,
         no_palms: true,
+        saplings: Some(0.15),
+        open_shrubs: 0.0,
+        grass_size: 1.0,
+        sward: 0,
         skip: &["Palm", "Xanadu", "Yucca", "Cacti", "Spindle"],
     },
     // The Cascades: almost nothing but narrow dark spires, bilberry and fern under them.
     // (Round-crowned pines and lime-green birches stood in front.)
     Sub {
         name: "dark spire forest of the Pacific mountains",
-        trees: &[("Norway_Spruce", 0.9), ("Baltic_Pine", 0.04), ("Dead_Pine", 0.04), ("European_Aspen", 0.02)],
+        trees: &[("Norway_Spruce", 0.94), ("Dead_Pine", 0.04), ("European_Aspen", 0.02)],
         density: 1.0,
         height: 1.15,
         width: 1.15,
@@ -722,6 +843,10 @@ pub const SUBS: &[Sub] = &[
         grass: 0.3,
         scatter: 0.0,
         no_palms: true,
+        saplings: Some(0.3),
+        open_shrubs: 0.55,
+        grass_size: 1.0,
+        sward: 0,
         skip: &["Palm", "Xanadu", "Yucca", "Cacti", "Spindle", "Poppy", "Dandelion"],
     },
     // Kainuu, Finland: slim pine and dark spruce two or three metres apart, birch among them
@@ -729,10 +854,10 @@ pub const SUBS: &[Sub] = &[
     // (Fat trunks far apart on yellow litter, hardly a birch.)
     Sub {
         name: "pine and spruce taiga",
-        trees: &[("Baltic_Pine", 0.5), ("Norway_Spruce", 0.3), ("Silver_Birch", 0.15), ("European_Aspen", 0.02), ("Rowan", 0.02), ("Goat_Willow", 0.01)],
+        trees: &[("Baltic_Pine", 0.44), ("Norway_Spruce", 0.3), ("Silver_Birch", 0.22), ("European_Aspen", 0.02), ("Rowan", 0.01), ("Goat_Willow", 0.01)],
         density: 1.0,
         height: 0.78,
-        width: 0.72,
+        width: 0.6,
         dry: Some(0),
         look: Some(3),
         shrubs: 2.5,
@@ -740,6 +865,10 @@ pub const SUBS: &[Sub] = &[
         grass: 0.6,
         scatter: 0.0,
         no_palms: true,
+        saplings: Some(0.3),
+        open_shrubs: 0.3,
+        grass_size: 1.0,
+        sward: 0,
         skip: &["Palm", "Xanadu", "Yucca", "Cacti", "Spindle", "Poppy", "Dandelion"],
     },
     // Kruger: thorn scrub to head height over a third of the ground, a low spreading tree
@@ -747,7 +876,7 @@ pub const SUBS: &[Sub] = &[
     Sub {
         name: "African bushveld",
         trees: &[("English_Oak", 0.5), ("Aleppo_Pine", 0.3), ("Dead_Pine", 0.1), ("Goat_Willow", 0.1)],
-        density: 0.6,
+        density: 1.0,
         height: 0.3,
         width: 0.55,
         dry: Some(12),
@@ -755,8 +884,12 @@ pub const SUBS: &[Sub] = &[
         shrubs: 3.0,
         ferns: 0.0,
         grass: 1.0,
-        scatter: 0.035,
+        scatter: 0.08,
         no_palms: true,
+        saplings: Some(0.0),
+        open_shrubs: 0.5,
+        grass_size: 1.2,
+        sward: 2,
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Heather", "Bilberry", "Poppy", "Dandelion"],
     },
     // The Flint Hills: closed grass to the thigh, green in June with last year's tan in it;
@@ -766,15 +899,19 @@ pub const SUBS: &[Sub] = &[
         name: "tallgrass prairie",
         trees: &[("English_Oak", 0.5), ("Norway_Maple", 0.25), ("Goat_Willow", 0.25)],
         density: 1.0,
-        height: 0.6,
+        height: 0.85,
         width: 0.9,
         dry: Some(3),
         look: None,
         shrubs: 0.5,
         ferns: 0.0,
-        grass: 2.5,
+        grass: 4.0,
         scatter: 0.0,
         no_palms: true,
+        saplings: Some(0.35),
+        open_shrubs: 0.0,
+        grass_size: 1.5,
+        sward: 0,
         skip: &["Palm", "Xanadu", "Yucca", "Cacti", "Spindle", "Poppy", "Dandelion", "Heather"],
     },
     // The Everglades: one sheet of fine olive sawgrass to the chest, small dark domes of
@@ -783,16 +920,20 @@ pub const SUBS: &[Sub] = &[
         name: "subtropical marsh",
         trees: &[("Goat_Willow", 0.5), ("Black_Alder", 0.4), ("Common_Hazel", 0.06), ("Tropical_Palm", 0.04)],
         density: 1.0,
-        height: 0.4,
-        width: 0.75,
+        height: 0.3,
+        width: 0.85,
         dry: Some(4),
         look: Some(2),
         shrubs: 1.0,
-        ferns: 1.0,
-        grass: 2.5,
+        ferns: 0.15,
+        grass: 4.0,
         scatter: 0.0,
         no_palms: true,
-        skip: &["Giant_Reed", "Spindle", "Heather", "Bilberry", "Poppy", "Dandelion", "Cacti", "Yucca"],
+        saplings: Some(0.7),
+        open_shrubs: 0.0,
+        grass_size: 0.55,
+        sward: 1,
+        skip: &["Cotton", "Spindle", "Heather", "Bilberry", "Poppy", "Dandelion", "Cacti", "Yucca"],
     },
     // The Altiplano: no tree; stiff blond bunchgrass to the knee over most of the ground, tan
     // turf and bare soil between, nothing green in the dry season. (A green hillside.)
@@ -806,9 +947,13 @@ pub const SUBS: &[Sub] = &[
         look: None,
         shrubs: 0.5,
         ferns: 0.0,
-        grass: 1.6,
+        grass: 3.0,
         scatter: 0.0,
         no_palms: true,
+        saplings: Some(0.0),
+        open_shrubs: 0.0,
+        grass_size: 1.25,
+        sward: 2,
         skip: &["Tall_Grass", "Wild_Grass", "Ribbon", "Cotton", "Poppy", "Dandelion", "Palm", "Xanadu", "Spindle", "Heather", "Bilberry"],
     },
     // The Arctic foothills, Alaska: no tree; every square metre tussock and dwarf shrub to the
@@ -827,6 +972,10 @@ pub const SUBS: &[Sub] = &[
         grass: 3.0,
         scatter: 0.02,
         no_palms: true,
+        saplings: Some(0.0),
+        open_shrubs: 0.6,
+        grass_size: 1.3,
+        sward: 1,
         skip: &["Tall_Grass", "Wild_Grass", "Ribbon", "Wheat", "Poppy", "Dandelion", "Palm", "Xanadu", "Fern", "Spindle", "Yucca", "Cacti"],
     },
     // The Serrania de Ronda: waist-high olive scrub over nine tenths of the slopes, round and
@@ -835,7 +984,7 @@ pub const SUBS: &[Sub] = &[
     Sub {
         name: "Mediterranean scrub and pine",
         trees: &[("Aleppo_Pine", 0.6), ("English_Oak", 0.4)],
-        density: 0.8,
+        density: 1.0,
         height: 0.45,
         width: 0.75,
         dry: Some(9),
@@ -845,6 +994,10 @@ pub const SUBS: &[Sub] = &[
         grass: 0.5,
         scatter: 0.02,
         no_palms: true,
+        saplings: Some(0.4),
+        open_shrubs: 0.6,
+        grass_size: 1.0,
+        sward: 2,
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass"],
     },
     // The Sonoran uplands: a shrub, a cactus or a small tree every few metres over stony tan
@@ -862,6 +1015,10 @@ pub const SUBS: &[Sub] = &[
         grass: 1.5,
         scatter: 0.03,
         no_palms: true,
+        saplings: Some(0.0),
+        open_shrubs: 0.0,
+        grass_size: 1.0,
+        sward: 2,
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Heather", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass", "Cotton", "Ribbon"],
     },
     // Card Sound: a thicket 4 to 7 m tall, leafy to the ground, dark and glossy, no way into
@@ -879,6 +1036,10 @@ pub const SUBS: &[Sub] = &[
         grass: 0.2,
         scatter: 0.0,
         no_palms: true,
+        saplings: Some(0.9),
+        open_shrubs: 0.5,
+        grass_size: 1.0,
+        sward: 1,
         skip: &["Palm", "Xanadu", "Spindle", "Heather", "Bilberry", "Poppy", "Dandelion", "Yucca", "Cacti"],
     },
 ];
@@ -911,7 +1072,7 @@ pub fn sub_index(biome: u8, realm: &str, name: &str) -> u8 {
 }
 
 /// Wet ground (water nearby) favours these, in any biome where they are not out of place.
-const WET_TREES: &[(&str, f32)] = &[("Black_Alder", 2.5), ("Goat_Willow", 1.5), ("Black_Poplar", 0.8)];
+const WET_TREES: &[(&str, f32)] = &[("Black_Alder", 2.5), ("Goat_Willow", 1.5), ("Black_Poplar", 0.25)];
 /// Conifers: they take over with altitude in the temperate and montane biomes (4, 5, 10).
 const CONIFERS: &[&str] = &["Spruce", "Pine"];
 
@@ -1075,8 +1236,15 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
             // (a sub-biome whose trees stand scattered over land the cover maps as open: near
             // the camera, where the land cover is read at its own grain)
             let scatter = SUBS[(terrain.sub_biome(lat, lon) as usize).min(SUBS.len() - 1)].scatter;
-            let tree = if scatter > 0.0 && spacing <= 30.0 {
-                let open = terrain.cover.fractions(wlat, wlon, 30.0).map(|f| f[super::landcover::GRASS] + f[super::landcover::SHRUB] + f[super::landcover::BARE]).unwrap_or(0.0);
+            // (and far off, where a coarser tile's candidates stand for more ground: the same share
+            // of them, so the scatter holds to the horizon at its density on screen)
+            let tree = if scatter > 0.0 {
+                let open = if spacing <= 30.0 {
+                    terrain.cover.fractions(wlat, wlon, 30.0).map(|f| f[super::landcover::GRASS] + f[super::landcover::SHRUB] + f[super::landcover::BARE]).unwrap_or(0.0)
+                } else {
+                    use super::landcover as lc;
+                    [lc::GRASS, lc::SHRUB, lc::BARE].iter().map(|g| terrain.cover.share(wlat, wlon, spacing, 2, *g)).sum::<f32>()
+                };
                 tree.max(scatter * open)
             } else {
                 tree

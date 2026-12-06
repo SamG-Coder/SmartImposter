@@ -625,6 +625,10 @@ void main() {
             albedo = textureLod(matTex[nonuniformEXT(ts + 3u)], uv, lod).rgb * ueTint(spc.barkTint.rgb);
             nrmTex = vec4(textureLod(matTex[nonuniformEXT(ts + 4u)], uv, lod).rg, textureLod(matTex[nonuniformEXT(ts + 5u)], uv, lod).r, 1.0);
             ao = pow(nrmTex.b, 1.5); // AO Strength 1.5
+            // (the globe's looks for bark, as impostor.rchit: a beech's mid grey, a rainforest's
+            // dark mossy trunks)
+            if (instLook == 11u) albedo *= 0.62;
+            if (instLook == 1u) albedo *= vec3(0.55, 0.62, 0.50);
         }
         // Normal map (DirectX convention, Unreal). The back side of a leaf sees the mirrored bumps.
         vec2 xy = nrmTex.rg * 2.0 - 1.0;

@@ -67,6 +67,10 @@ void main() {
 
     pl.albedo = alb * treeTint(plantSeed(pr), leafiness);
     pl.albedo = mix(pl.albedo, foliageLook(dryTint(pl.albedo, plantDry(pr)), plantLook(pr), plantSeed(pr)), leafiness);
+    // (bark: a beech's is a mid grey, not the scan's sunlit white; a rainforest's trunks are
+    // dark and mossy)
+    if (plantLook(pr) == 11u) pl.albedo *= mix(0.62, 1.0, leafiness);
+    if (plantLook(pr) == 1u) pl.albedo *= mix(vec3(0.55, 0.62, 0.50), vec3(1.0), leafiness);
     // Snow on the plant (tools/snow_trees.py: the snow-laden fork of a species, bmax.w = 1; the
     // snow is baked into the atlas with the rest): texels that are near white. They keep their
     // colour (no leaf tint, no transmission) and get the snow's light. From far away a texel is
