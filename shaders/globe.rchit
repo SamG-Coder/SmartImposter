@@ -964,6 +964,7 @@ void main() {
         alb = vec3(0.5); // (buried)
     } else if (cover) {
         float coast = smoothstep(28.0 + 12.0 * nW0, 8.0, sd);
+        float slope0 = 1.0 - max(dot(n, up), 0.0); // (before groundMaterial bends n)
         alb = groundMaterial(A, B, C.xy, uvm, elev, up, n, footprint, 0.0, shore, coast, 0.0, biome, seaSide, ao);
         // wet: right at the mapped water, and just above the water level along the contour; on a
         // sea beach the swash keeps a wider band of sand dark and wet
@@ -1031,6 +1032,29 @@ void main() {
                     : gSub == 21 ? vec4(0.165, 0.130, 0.090, 0.4) : gSub == 22 ? vec4(0.200, 0.082, 0.040, 0.7)
                     : vec4(0.070, 0.064, 0.058, 0.7);
             alb = mix(alb, gc.rgb * (0.75 + 0.5 * fbmN(uvm * 0.9 + float(gSub), 3)), gc.a * (1.0 - snowS));
+        }
+        // Beyond their draw distance (catalog.rs lod_for: a 0.85 m tuft to 330 m, a desert shrub
+        // to ~400 m, each thinning out over the last fifth, impostor.rint) the small plants are
+        // gone, and the ground beyond was bare: a ring of plants round the camera on a plain
+        // without them. Out there the ground has the colour the plants near by average to:
+        // their colour seen from above (forest.rs SUBS: the scan's leaf albedo, normalised as
+        // textures.rs does, with the tree tint, dryness and look, and 0.8 for the shade within a
+        // tuft) over the share of the ground they cover, faded in as they thin out. None on the
+        // rock where they do not grow (forest.rs desert_rock).
+        // (15 grey dwarf shrubs 6%; 16 a shrub 1%; 17 none; 18 dry tufts 25%; 19 tiny tufts 5%;
+        // 20 sagebrush 30%; 21 creosote 12%; 22 spinifex 30% of the ground under its blades;
+        // 23 cotton grass 10%)
+        if (gSub >= 15 && gSub <= 23) {
+            vec4 pc = gSub == 15 ? vec4(0.041, 0.045, 0.023, 0.06) : gSub == 16 ? vec4(0.041, 0.045, 0.023, 0.01)
+                    : gSub == 17 ? vec4(0.0) : gSub == 18 ? vec4(0.080, 0.073, 0.053, 0.25)
+                    : gSub == 19 ? vec4(0.080, 0.073, 0.053, 0.05) : gSub == 20 ? vec4(0.041, 0.045, 0.023, 0.30)
+                    : gSub == 21 ? vec4(0.041, 0.045, 0.023, 0.12) : gSub == 22 ? vec4(0.080, 0.073, 0.053, 0.30)
+                    : vec4(0.052, 0.052, 0.025, 0.10);
+            // (the tufts' fade: 264-330 m; the shrubs': 290-445 m over their scans' heights)
+            bool shrubby = gSub == 15 || gSub == 16 || gSub == 20 || gSub == 21;
+            float gone = shrubby ? smoothstep(290.0, 445.0, t) : smoothstep(264.0, 330.0, t);
+            float rockG = biome == 13 ? max(smoothstep(0.025, 0.12, slope0), smoothstep(0.38, 0.55, slope0)) * (1.0 - sandSea().w) : smoothstep(0.38, 0.55, slope0);
+            alb = mix(alb, pc.rgb, pc.a * gone * (1.0 - rockG) * (1.0 - snowS));
         }
         if (gSub == 14) alb = mix(alb, mix(vec3(0.080, 0.070, 0.042), vec3(0.050, 0.048, 0.032), smoothstep(0.4, 0.7, fbmN(uvm * 0.03 + 7.0, 3))) * (0.75 + 0.5 * fbmN(uvm * 0.5 + 7.0, 2)), 0.8 * (1.0 - snowS));
         float damp = max(smoothstep(1.2 + 0.6 * nW0, 0.0, sd), seaSide ? 0.75 * smoothstep(4.5 + 3.0 * nW0, 0.6, sd) : 0.0);

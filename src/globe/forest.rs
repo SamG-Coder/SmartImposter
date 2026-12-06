@@ -308,9 +308,12 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
     let thin = (1u32 << UNDER_LEVEL.saturating_sub(id.level)) as f64;
     // (a closed sward, a sub-biome's grass over 2: up to twice the grass candidates, the tile's
     // centre deciding; at 2.3 m apart a sawgrass sheet or a prairie stood as tufts on mud)
+    // (not a desert's evenly spread tufts, Sub even: their weight is their cover, and doubled
+    // the Red Centre's spinifex closed into a lawn)
     let dense = {
         let (la, lo) = lat_lon(id.center_dir());
-        (SUBS[(terrain.sub_biome(la, lo) as usize).min(SUBS.len() - 1)].grass as f64 / 2.0).clamp(1.0, 2.0)
+        let sub = &SUBS[(terrain.sub_biome(la, lo) as usize).min(SUBS.len() - 1)];
+        if sub.even { 1.0 } else { (sub.grass as f64 / 2.0).clamp(1.0, 2.0) }
     };
     for (spacing, layer) in [(3.4f64, 0u32), (2.1, 1), (2.3 / dense.sqrt(), 2), (6.0, 3), (5.0, 4), (3.0, 5)] {
         if thin > 1.0 && layer != 0 && layer != 2 {
@@ -457,6 +460,10 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                 } else {
                     p
                 };
+                // (nothing grows on a desert's bare rock: where globe.rchit draws its hills as rock)
+                if layer != 4 && aside(&rng, 0x50C4_F1A7) < desert_rock(terrain, lat, lon, biome) {
+                    continue;
+                }
                 let list = if list.is_empty() && layer < 3 && !(layer == 0 && g == lc::BARE) { if layer == 2 { &sp.grass } else { &sp.shrubs } } else { list };
                 // (the place's sub-biome: how thick its shrubs, ferns and grass stand)
                 let p = p * match layer {
@@ -562,7 +569,7 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                     LOOK_BARE
                 } else if layer == 5 {
                     if crate::world::foliage().is_none() { sub.look.unwrap_or(look(biome, false)) } else { look(biome, false) }
-                } else if layer <= 1 { look(biome, true) } else if layer == 2 && crate::world::foliage().is_none() { 10 } else { 0 };
+                } else if layer <= 1 { look(biome, true) } else if layer == 2 && crate::world::foliage().is_none() { sub.grass_look.unwrap_or(10) } else { 0 };
                 rec[12] = vid as u32 | seed << 8 | dry << 21 | lk << 28;
                 let (bmin, bmax) = (info.bmin, info.bmax);
                 let mut lo = [f32::MAX; 3];
@@ -597,6 +604,33 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
         }
     }
     tile
+}
+
+/// How much of the ground is bare rock here in a desert sub-biome (13 and 15-23), as
+/// globe.rchit groundMaterial draws it: in a desert (biome 13) rock from a slope (1 - cos) of
+/// 0.025 to 0.12, about 13 to 28 degrees, its stony-desert rule; elsewhere (the high plateau,
+/// the High Arctic) its cliff rule, 0.38 to 0.55, about 52 to 63 degrees; none in a sand sea. The
+/// shader's ragging noise is left out: the plants thin over the ramp by chance instead. The slope
+/// is the terrain's over 8 m.
+fn desert_rock(terrain: &Terrain, lat: f64, lon: f64, biome: u8) -> f64 {
+    let sub = terrain.sub_biome(lat, lon);
+    if sub != 13 && !(15..=23).contains(&sub) {
+        return 0.0;
+    }
+    let m = 4.0 / 111_320.0;
+    let c = lat.to_radians().cos().max(0.05);
+    let sx = (terrain.height(lat, lon + m / c) - terrain.height(lat, lon - m / c)) as f64 / 8.0;
+    let sz = (terrain.height(lat + m, lon) - terrain.height(lat - m, lon)) as f64 / 8.0;
+    let slope = 1.0 - 1.0 / (1.0 + sx * sx + sz * sz).sqrt();
+    let cliff = smooth(0.38, 0.55, slope);
+    if biome != b::DESERT {
+        return cliff;
+    }
+    let rock = smooth(0.025, 0.12, slope).max(cliff);
+    if rock <= 0.0 {
+        return 0.0;
+    }
+    rock * (1.0 - super::dem::sand_sea(lat, lon)[3].clamp(0.0, 1.0) as f64)
 }
 
 /// How much of a sub-biome's wood stands here, when its woods stand in clumps and bands (Sub
@@ -809,10 +843,13 @@ pub struct Sub {
     /// the share of its broadleaf trees and shrubs that stand leafless (the bushveld in the June
     /// dry season: grey-brown bush; LOOK_BARE)
     bare: f32,
+    /// the look of its grass (shared.glsl foliageLook) where not the sward's green (10): a
+    /// desert's tufts are straw and grey-green (6, dusty), not a watered lawn's
+    grass_look: Option<u32>,
 }
 
 pub const SUBS: &[Sub] = &[
-    Sub { name: "the biome's own", trees: &[], density: 1.0, height: 1.0, width: 1.0, dry: None, look: None, shrubs: 1.0, ferns: 1.0, grass: 1.0, scatter: 0.0, no_palms: false, saplings: None, open_shrubs: 0.0, grass_size: 1.0, sward: 0, open_saplings: 0.0, clumps: 0.0, shrub_size: 1.0, groves: 0.0, even: false, bare: 0.0, skip: &[] },
+    Sub { name: "the biome's own", trees: &[], density: 1.0, height: 1.0, width: 1.0, dry: None, look: None, shrubs: 1.0, ferns: 1.0, grass: 1.0, scatter: 0.0, no_palms: false, saplings: None, open_shrubs: 0.0, grass_size: 1.0, sward: 0, open_saplings: 0.0, clumps: 0.0, shrub_size: 1.0, groves: 0.0, even: false, bare: 0.0, grass_look: None, skip: &[] },
     // Braulio Carrillo, Costa Rica: a closed wall of broad dark crowns, the floor all fern and
     // big leaf, no ground to be seen. (Palms and bamboo led; the floor was a lawn.)
     Sub {
@@ -838,6 +875,7 @@ pub const SUBS: &[Sub] = &[
         groves: 0.0,
         even: false,
         bare: 0.0,
+        grass_look: None,
         skip: &["Spindle", "Heather", "Bilberry", "Poppy", "Dandelion"],
     },
     // Yucatan: a thicket 6 to 12 m tall, crooked and many-stemmed, closed to the ground, green
@@ -865,6 +903,7 @@ pub const SUBS: &[Sub] = &[
         groves: 0.0,
         even: false,
         bare: 0.0,
+        grass_look: None,
         skip: &["Palm", "Xanadu", "Spindle", "Heather", "Bilberry", "Poppy", "Dandelion", "Fern"],
     },
     // Sierra Madre Occidental: open pine on bare gravel and dry bunch grass, a few dark round
@@ -892,6 +931,7 @@ pub const SUBS: &[Sub] = &[
         groves: 0.0,
         even: false,
         bare: 0.0,
+        grass_look: None,
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Poppy", "Dandelion"],
     },
     // Steigerwald: tall grey-trunked beech under one closed roof, oak and hornbeam among it,
@@ -919,6 +959,7 @@ pub const SUBS: &[Sub] = &[
         groves: 0.0,
         even: false,
         bare: 0.0,
+        grass_look: None,
         skip: &["Palm", "Xanadu", "Yucca", "Cacti", "Spindle"],
     },
     // The Cascades: almost nothing but narrow dark spires, bilberry and fern under them.
@@ -946,6 +987,7 @@ pub const SUBS: &[Sub] = &[
         groves: 0.0,
         even: false,
         bare: 0.0,
+        grass_look: None,
         skip: &["Palm", "Xanadu", "Yucca", "Cacti", "Spindle", "Poppy", "Dandelion"],
     },
     // Kainuu, Finland: slim pine and dark spruce two or three metres apart, birch among them
@@ -974,6 +1016,7 @@ pub const SUBS: &[Sub] = &[
         groves: 0.0,
         even: false,
         bare: 0.0,
+        grass_look: None,
         skip: &["Fern", "Bracken", "Anemone", "Palm", "Xanadu", "Yucca", "Cacti", "Spindle", "Poppy", "Dandelion"],
     },
     // Kruger: thorn scrub to head height over a third of the ground, a low spreading tree
@@ -1001,6 +1044,7 @@ pub const SUBS: &[Sub] = &[
         groves: 0.0,
         even: false,
         bare: 0.6,
+        grass_look: None,
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Heather", "Bilberry", "Poppy", "Dandelion"],
     },
     // The Flint Hills: closed grass to the thigh, green in June with last year's tan in it;
@@ -1029,6 +1073,7 @@ pub const SUBS: &[Sub] = &[
         groves: 0.0,
         even: false,
         bare: 0.0,
+        grass_look: None,
         skip: &["Palm", "Xanadu", "Yucca", "Cacti", "Spindle", "Poppy", "Dandelion", "Heather"],
     },
     // The Everglades: one sheet of fine olive sawgrass to the chest, small dark domes of
@@ -1056,6 +1101,7 @@ pub const SUBS: &[Sub] = &[
         groves: 0.0,
         even: false,
         bare: 0.0,
+        grass_look: None,
         skip: &["Cotton", "Spindle", "Heather", "Bilberry", "Poppy", "Dandelion", "Cacti", "Yucca"],
     },
     // The Altiplano: no tree; stiff blond bunchgrass to the knee over most of the ground, tan
@@ -1083,6 +1129,7 @@ pub const SUBS: &[Sub] = &[
         groves: 0.0,
         even: false,
         bare: 0.0,
+        grass_look: None,
         skip: &["Wheat", "Marram", "Tall_Grass", "Wild_Grass", "Ribbon", "Cotton", "Poppy", "Dandelion", "Palm", "Xanadu", "Spindle", "Heather", "Bilberry"],
     },
     // The Arctic foothills, Alaska: no tree; every square metre tussock and dwarf shrub to the
@@ -1111,6 +1158,7 @@ pub const SUBS: &[Sub] = &[
         groves: 0.0,
         even: false,
         bare: 0.0,
+        grass_look: None,
         skip: &["Tall_Grass", "Wild_Grass", "Ribbon", "Wheat", "Poppy", "Dandelion", "Palm", "Xanadu", "Fern", "Spindle", "Yucca", "Cacti"],
     },
     // The Serrania de Ronda: waist-high olive scrub over nine tenths of the slopes, round and
@@ -1139,6 +1187,7 @@ pub const SUBS: &[Sub] = &[
         groves: 0.6,
         even: false,
         bare: 0.0,
+        grass_look: None,
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass"],
     },
     // The Sonoran uplands: a shrub, a cactus or a small tree every few metres over stony tan
@@ -1166,6 +1215,7 @@ pub const SUBS: &[Sub] = &[
         groves: 0.0,
         even: false,
         bare: 0.0,
+        grass_look: None,
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Heather", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass", "Cotton", "Ribbon"],
     },
     // Card Sound: a thicket 4 to 7 m tall, leafy to the ground, dark and glossy, no way into
@@ -1193,6 +1243,7 @@ pub const SUBS: &[Sub] = &[
         groves: 0.0,
         even: false,
         bare: 0.0,
+        grass_look: None,
         skip: &["Palm", "Xanadu", "Spindle", "Heather", "Bilberry", "Poppy", "Dandelion", "Yucca", "Cacti"],
     },
     // 15: the stony Sahara and Arabia (Zagora): bare tan gravel, a low grey dwarf shrub every few metres (5-8%), no grass, no tree
@@ -1219,6 +1270,7 @@ pub const SUBS: &[Sub] = &[
         groves: 0.0,
         even: true,
         bare: 0.0,
+        grass_look: Some(6),
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Heather", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass", "Cotton", "Ribbon", "Wheat", "Marram", "Grass_Clumps", "Yucca", "Cacti", "Dead"],
     },
     // 16: Wadi Rum's sand valleys: red sand, a dark shrub every few tens of metres (1%)
@@ -1245,6 +1297,7 @@ pub const SUBS: &[Sub] = &[
         groves: 0.0,
         even: true,
         bare: 0.0,
+        grass_look: Some(6),
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Heather", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass", "Cotton", "Ribbon", "Wheat", "Marram", "Grass_Clumps", "Yucca", "Cacti"],
     },
     // 17: the Atacama: no plant at all to the horizon, pinkish-beige gravel
@@ -1271,6 +1324,7 @@ pub const SUBS: &[Sub] = &[
         groves: 0.0,
         even: false,
         bare: 0.0,
+        grass_look: Some(6),
         skip: &[],
     },
     // 18: the Gobi's gravel steppe: short dry tufts evenly over a quarter of the ground, a dwarf shrub here and there, no tree
@@ -1297,6 +1351,7 @@ pub const SUBS: &[Sub] = &[
         groves: 0.0,
         even: true,
         bare: 0.0,
+        grass_look: Some(6),
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Heather", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass", "Cotton", "Ribbon", "Wheat", "Marram", "Grass_Clumps", "Yucca", "Cacti"],
     },
     // 19: the Ladakh plateau: tiny tufts and cushions metres apart (5%) on buff scree, sedge turf along the streams
@@ -1323,6 +1378,7 @@ pub const SUBS: &[Sub] = &[
         groves: 0.0,
         even: false,
         bare: 0.0,
+        grass_look: Some(6),
         skip: &["Palm", "Xanadu", "Fern", "Bilberry", "Heather", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass", "Ribbon", "Wheat", "Marram", "Spindle"],
     },
     // 20: the Great Basin: dark pinyon and juniper on the ranges (Aleppo pine, small and dark, stands in), silver sagebrush over a third of the ground (greasewood), dry bunchgrass; no cactus
@@ -1349,6 +1405,7 @@ pub const SUBS: &[Sub] = &[
         groves: 0.0,
         even: false,
         bare: 0.0,
+        grass_look: Some(6),
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Heather", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass", "Cotton", "Ribbon", "Wheat", "Marram", "Grass_Clumps", "Yucca", "Cacti", "Dead", "Huckleberry"],
     },
     // 21: the Mojave: creosote (greasewood) every few metres and yuccas on stony tan ground; no columnar cactus, no tree
@@ -1375,9 +1432,11 @@ pub const SUBS: &[Sub] = &[
         groves: 0.0,
         even: true,
         bare: 0.0,
+        grass_look: Some(6),
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Heather", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass", "Cotton", "Ribbon", "Wheat", "Marram", "Grass_Clumps", "Cacti", "Huckleberry"],
     },
-    // 22: Australia's Red Centre: spinifex hummocks over almost half of red sand, grey-green shrubs, small trees in groves in the swales and singly between (stand-in trees: desert oak, mulga and eucalypt are missing; Aleppo pine and birch in the eucalypt look)
+    // 22: Australia's Red Centre: spinifex hummocks 0.3-0.6 m, straw to grey-green, over 35-50% of red sand 1-2 m apart
+    // (grass 5 x 0.12 x 1.6 = 0.96 of the 2.3 m candidates; tufts 0.55 of the 2.9 m dry-grass patch: ~40% of the ground in their outlines), grey-green shrubs, small trees in groves in the swales and singly between (stand-in trees: desert oak, mulga and eucalypt are missing; Aleppo pine and birch in the eucalypt look)
     Sub {
         name: "spinifex and desert groves",
         trees: &[("Aleppo_Pine", 0.5), ("Silver_Birch", 0.3), ("English_Oak", 0.2)],
@@ -1388,12 +1447,12 @@ pub const SUBS: &[Sub] = &[
         look: Some(9),
         shrubs: 1.5,
         ferns: 0.0,
-        grass: 4.0,
+        grass: 5.0,
         scatter: 0.04,
         no_palms: true,
         saplings: Some(0.0),
         open_shrubs: 0.0,
-        grass_size: 1.3,
+        grass_size: 0.55,
         sward: 2,
         open_saplings: 0.0,
         clumps: 0.7,
@@ -1401,6 +1460,7 @@ pub const SUBS: &[Sub] = &[
         groves: 0.0,
         even: true,
         bare: 0.0,
+        grass_look: Some(6),
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Heather", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass", "Cotton", "Ribbon", "Wheat", "Marram", "Grass_Clumps", "Yucca", "Cacti"],
     },
     // 23: the High Arctic (Svalbard): no shrub or tree; moss and a few low tufts on the valley floor, grey-brown scree
@@ -1427,6 +1487,7 @@ pub const SUBS: &[Sub] = &[
         groves: 0.0,
         even: false,
         bare: 0.0,
+        grass_look: None,
         skip: &["Palm", "Xanadu", "Fern", "Bilberry", "Heather", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass", "Ribbon", "Wheat", "Marram", "Spindle", "Reed"],
     },
 ];
@@ -1707,6 +1768,10 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
             let list = if !sub.trees.is_empty() && (list == biome as usize || (sub.no_palms && list == LIST_PALMS)) { BIOME_TREES.len() + sub_i } else { list };
             // (its scattered trees are not thinned again)
             if tree > scatter && r_keep > tree as f64 * 0.95 * sub.density as f64 * clump_keep(terrain, d, lat, lon, sub.clumps) {
+                continue;
+            }
+            // (nor does a tree on a desert's bare rock)
+            if aside(&rng, 0x50C4_F1A7) < desert_rock(terrain, lat, lon, biome) {
                 continue;
             }
             let Some(sp) = roles.pick(list, biome, alt, wet, cool, &field, rng.f() as f32) else { continue };

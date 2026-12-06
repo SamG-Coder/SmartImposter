@@ -413,3 +413,51 @@ are of a size, but for the Cascades and Ronda street views (5.1 and 4.8 against 
 fresh reviewer given those two views from all three runs, unlabelled, found "same land" at both:
 "no plant that is present in one capture and missing from another, no different species, and no
 colour shift over any land area"; the widened capture stood apart only in its clouds.
+
+## The Red Centre: tufts, rock and the far ground (after the owner's flight, 6 Dec)
+
+The owner flew the merged build beside Uluru: "heaps of grass here and even on Uluru, the close
+up does not match fartaway". Their screenshot showed three faults, fixed in this order.
+
+**Sub-biome 22's grass was a lawn.** The understory's grass is drawn with the sward look (10)
+unless a look is asked for, and that look keeps three quarters of the scan's green. The dry-grass
+patch (2.9 m across, 0.85 m tall) was also grown at 1.3 its size, and the closed-sward `dense`
+factor doubled its candidates: about 3.5 times the ground was under tuft outlines.
+
+The fixes:
+- A new Sub field, `grass_look`. Sub-biomes 15 to 22 set it to 6, the dusty sun-bleached look:
+  straw to grey.
+- Evenly spread desert tufts (Sub `even`) no longer get the `dense` doubling.
+- Sub-biome 22 has grass 5.0 and grass_size 0.55. That makes tufts 0.15 to 0.65 m tall, 0.39 m
+  on average. With the 0.12 × 1.6 arid weight, 0.96 of the 2.3 m candidates keep one, which is
+  about 40% of the ground inside tuft outlines.
+- The Gobi (18) loses the doubling too: about 46% inside outlines, down from 92%.
+
+**Plants on bare rock.** A new `desert_rock` in forest.rs is the ground shader's rock rule on
+the CPU side. In the desert biome it ramps from a slope (1 − cos) of 0.025 to 0.12, about 13° to
+28°: groundMaterial's stony-desert rule, without its ragging noise. Elsewhere it uses the cliff
+rule, 0.38 to 0.55 (about 52° to 63°). It is zero in a sand sea. The slope is the terrain's over
+8 m. In sub-biomes 13 and 15 to 23, an understory plant (all but the rocks) or a tree is left
+out with that probability.
+
+**Near against far.** The small plants end at their own draw distance, not at the understory
+rings. catalog.rs `lod_for` gives a 0.85 m tuft 330 m and a desert shrub about 400 m, thinning
+over the last fifth (impostor.rint). Beyond that the ground was bare. globe.rchit now gives the
+ground of sub-biomes 15 to 23 the colour the plants near by average to:
+- the plant's colour seen from above, over the share of the ground it covers,
+- faded in by the 3D distance exactly as the plants fade out,
+- and none on the rock.
+
+The colours are computed, not measured, because the owner's engine was running. Each starts
+from the scan's alpha-weighted mean leaf albedo (linear). textures.rs normalises it to a
+luminance of 0.085 for grass and 0.09 for foliage, then come the mean tree tint, the dryness
+tint and the look, and 0.8 for the shade inside a tuft:
+- dry grass in look 6 gives (0.080, 0.073, 0.053),
+- greasewood gives (0.041, 0.045, 0.023),
+- cotton grass in look 10 gives (0.052, 0.052, 0.025).
+
+Cover under blades, by sub-biome: 15 6%, 16 1%, 17 none, 18 25%, 19 5%, 20 30%, 21 12%, 22 30%,
+23 10%. These are estimates. The first 14 sub-biomes are unchanged.
+
+The stage recipe and the capture scripts are now in the repository (`tools/stage/`), and the
+place list is in `tools/stage/places.py`.
