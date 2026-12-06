@@ -316,6 +316,10 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
         if thin > 1.0 && layer != 0 && layer != 2 {
             continue;
         }
+        // (profiling: the understory without its grass, SI_NO_GRASS)
+        if layer == 2 && std::env::var("SI_NO_GRASS").is_ok() {
+            continue;
+        }
         let n = (edge / (spacing * thin)).ceil() as usize;
         for j in 0..n {
             for i in 0..n {
@@ -359,7 +363,7 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                 if shore.is_some_and(|d| d < 12.0) && terrain.pond_shape(lat, lon) > if layer == 2 { 0.62 } else { 0.4 } {
                     continue;
                 }
-                let spread = sub.scatter > 0.0 && arid; // (a desert with plants all over it)
+                let spread = (sub.scatter > 0.0 || sub.even) && arid; // (a desert with plants all over it)
                 let erg = !spread && arid && !matches!(g, lc::TREE | lc::WETLAND) && super::dem::sand_sea(lat, lon)[3] > 0.5 && !shore.is_some_and(|d| d < 38.0);
                 if erg && (layer != 2 || r_pick > 0.07) {
                     continue;
@@ -552,7 +556,11 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                     }
                 }
                 // (grass: the sward's own duller green, shared.glsl foliageLook 10, unless a look is asked for)
-                let lk = if wintry { if layer == 0 { LOOK_BARE } else { LOOK_WINTER } } else if layer == 5 {
+                // (a dry season's leafless share of the bush: Sub bare; not the evergreens)
+                let leafless = (layer == 0 || layer == 5) && sub.bare > 0.0 && aside(&rng, 0xBA4E_1EAF) < sub.bare as f64 && !sp.names.get(vid).is_some_and(|n| ["Palm", "Pine", "Spruce", "Heather", "Yucca"].iter().any(|k| n.contains(k)));
+                let lk = if wintry { if layer == 0 { LOOK_BARE } else { LOOK_WINTER } } else if leafless {
+                    LOOK_BARE
+                } else if layer == 5 {
                     if crate::world::foliage().is_none() { sub.look.unwrap_or(look(biome, false)) } else { look(biome, false) }
                 } else if layer <= 1 { look(biome, true) } else if layer == 2 && crate::world::foliage().is_none() { 10 } else { 0 };
                 rec[12] = vid as u32 | seed << 8 | dry << 21 | lk << 28;
@@ -795,10 +803,16 @@ pub struct Sub {
     /// its young trees on open land in groups of uneven size with gaps between (the share of
     /// open ground left without them), not an even scatter (0: even)
     groves: f32,
+    /// its desert plants spread evenly over the ground, not gathered along the washes (a
+    /// gravel plain's tufts, a sagebrush flat)
+    even: bool,
+    /// the share of its broadleaf trees and shrubs that stand leafless (the bushveld in the June
+    /// dry season: grey-brown bush; LOOK_BARE)
+    bare: f32,
 }
 
 pub const SUBS: &[Sub] = &[
-    Sub { name: "the biome's own", trees: &[], density: 1.0, height: 1.0, width: 1.0, dry: None, look: None, shrubs: 1.0, ferns: 1.0, grass: 1.0, scatter: 0.0, no_palms: false, saplings: None, open_shrubs: 0.0, grass_size: 1.0, sward: 0, open_saplings: 0.0, clumps: 0.0, shrub_size: 1.0, groves: 0.0, skip: &[] },
+    Sub { name: "the biome's own", trees: &[], density: 1.0, height: 1.0, width: 1.0, dry: None, look: None, shrubs: 1.0, ferns: 1.0, grass: 1.0, scatter: 0.0, no_palms: false, saplings: None, open_shrubs: 0.0, grass_size: 1.0, sward: 0, open_saplings: 0.0, clumps: 0.0, shrub_size: 1.0, groves: 0.0, even: false, bare: 0.0, skip: &[] },
     // Braulio Carrillo, Costa Rica: a closed wall of broad dark crowns, the floor all fern and
     // big leaf, no ground to be seen. (Palms and bamboo led; the floor was a lawn.)
     Sub {
@@ -822,6 +836,8 @@ pub const SUBS: &[Sub] = &[
         clumps: 0.0,
         shrub_size: 1.4,
         groves: 0.0,
+        even: false,
+        bare: 0.0,
         skip: &["Spindle", "Heather", "Bilberry", "Poppy", "Dandelion"],
     },
     // Yucatan: a thicket 6 to 12 m tall, crooked and many-stemmed, closed to the ground, green
@@ -837,7 +853,7 @@ pub const SUBS: &[Sub] = &[
         shrubs: 3.0,
         ferns: 0.3,
         grass: 0.5,
-        scatter: 0.0,
+        scatter: 0.5,
         no_palms: true,
         saplings: Some(0.75),
         open_shrubs: 0.6,
@@ -847,6 +863,8 @@ pub const SUBS: &[Sub] = &[
         clumps: 0.0,
         shrub_size: 1.0,
         groves: 0.0,
+        even: false,
+        bare: 0.0,
         skip: &["Palm", "Xanadu", "Spindle", "Heather", "Bilberry", "Poppy", "Dandelion", "Fern"],
     },
     // Sierra Madre Occidental: open pine on bare gravel and dry bunch grass, a few dark round
@@ -872,6 +890,8 @@ pub const SUBS: &[Sub] = &[
         clumps: 0.0,
         shrub_size: 1.0,
         groves: 0.0,
+        even: false,
+        bare: 0.0,
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Poppy", "Dandelion"],
     },
     // Steigerwald: tall grey-trunked beech under one closed roof, oak and hornbeam among it,
@@ -897,6 +917,8 @@ pub const SUBS: &[Sub] = &[
         clumps: 0.0,
         shrub_size: 1.0,
         groves: 0.0,
+        even: false,
+        bare: 0.0,
         skip: &["Palm", "Xanadu", "Yucca", "Cacti", "Spindle"],
     },
     // The Cascades: almost nothing but narrow dark spires, bilberry and fern under them.
@@ -922,6 +944,8 @@ pub const SUBS: &[Sub] = &[
         clumps: 0.0,
         shrub_size: 1.5,
         groves: 0.0,
+        even: false,
+        bare: 0.0,
         skip: &["Palm", "Xanadu", "Yucca", "Cacti", "Spindle", "Poppy", "Dandelion"],
     },
     // Kainuu, Finland: slim pine and dark spruce two or three metres apart, birch among them
@@ -948,6 +972,8 @@ pub const SUBS: &[Sub] = &[
         clumps: 0.0,
         shrub_size: 1.0,
         groves: 0.0,
+        even: false,
+        bare: 0.0,
         skip: &["Fern", "Bracken", "Anemone", "Palm", "Xanadu", "Yucca", "Cacti", "Spindle", "Poppy", "Dandelion"],
     },
     // Kruger: thorn scrub to head height over a third of the ground, a low spreading tree
@@ -971,8 +997,10 @@ pub const SUBS: &[Sub] = &[
         sward: 2,
         open_saplings: 0.3,
         clumps: 0.0,
-        shrub_size: 1.6,
+        shrub_size: 1.0,
         groves: 0.0,
+        even: false,
+        bare: 0.6,
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Heather", "Bilberry", "Poppy", "Dandelion"],
     },
     // The Flint Hills: closed grass to the thigh, green in June with last year's tan in it;
@@ -999,6 +1027,8 @@ pub const SUBS: &[Sub] = &[
         clumps: 0.0,
         shrub_size: 1.0,
         groves: 0.0,
+        even: false,
+        bare: 0.0,
         skip: &["Palm", "Xanadu", "Yucca", "Cacti", "Spindle", "Poppy", "Dandelion", "Heather"],
     },
     // The Everglades: one sheet of fine olive sawgrass to the chest, small dark domes of
@@ -1024,6 +1054,8 @@ pub const SUBS: &[Sub] = &[
         clumps: 0.5,
         shrub_size: 1.0,
         groves: 0.0,
+        even: false,
+        bare: 0.0,
         skip: &["Cotton", "Spindle", "Heather", "Bilberry", "Poppy", "Dandelion", "Cacti", "Yucca"],
     },
     // The Altiplano: no tree; stiff blond bunchgrass to the knee over most of the ground, tan
@@ -1049,6 +1081,8 @@ pub const SUBS: &[Sub] = &[
         clumps: 0.0,
         shrub_size: 1.0,
         groves: 0.0,
+        even: false,
+        bare: 0.0,
         skip: &["Wheat", "Marram", "Tall_Grass", "Wild_Grass", "Ribbon", "Cotton", "Poppy", "Dandelion", "Palm", "Xanadu", "Spindle", "Heather", "Bilberry"],
     },
     // The Arctic foothills, Alaska: no tree; every square metre tussock and dwarf shrub to the
@@ -1075,6 +1109,8 @@ pub const SUBS: &[Sub] = &[
         clumps: 0.0,
         shrub_size: 1.0,
         groves: 0.0,
+        even: false,
+        bare: 0.0,
         skip: &["Tall_Grass", "Wild_Grass", "Ribbon", "Wheat", "Poppy", "Dandelion", "Palm", "Xanadu", "Fern", "Spindle", "Yucca", "Cacti"],
     },
     // The Serrania de Ronda: waist-high olive scrub over nine tenths of the slopes, round and
@@ -1101,6 +1137,8 @@ pub const SUBS: &[Sub] = &[
         clumps: 0.0,
         shrub_size: 2.0,
         groves: 0.6,
+        even: false,
+        bare: 0.0,
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass"],
     },
     // The Sonoran uplands: a shrub, a cactus or a small tree every few metres over stony tan
@@ -1126,6 +1164,8 @@ pub const SUBS: &[Sub] = &[
         clumps: 0.0,
         shrub_size: 1.0,
         groves: 0.0,
+        even: false,
+        bare: 0.0,
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Heather", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass", "Cotton", "Ribbon"],
     },
     // Card Sound: a thicket 4 to 7 m tall, leafy to the ground, dark and glossy, no way into
@@ -1151,13 +1191,277 @@ pub const SUBS: &[Sub] = &[
         clumps: 0.45,
         shrub_size: 1.0,
         groves: 0.0,
+        even: false,
+        bare: 0.0,
         skip: &["Palm", "Xanadu", "Spindle", "Heather", "Bilberry", "Poppy", "Dandelion", "Yucca", "Cacti"],
+    },
+    // 15: the stony Sahara and Arabia (Zagora): bare tan gravel, a low grey dwarf shrub every few metres (5-8%), no grass, no tree
+    Sub {
+        name: "stony Saharan plain",
+        trees: &[],
+        density: 0.0,
+        height: 1.0,
+        width: 1.0,
+        dry: Some(15),
+        look: None,
+        shrubs: 0.6,
+        ferns: 0.0,
+        grass: 0.05,
+        scatter: 0.0,
+        no_palms: true,
+        saplings: Some(0.0),
+        open_shrubs: 0.0,
+        grass_size: 1.0,
+        sward: 2,
+        open_saplings: 0.0,
+        clumps: 0.0,
+        shrub_size: 0.5,
+        groves: 0.0,
+        even: true,
+        bare: 0.0,
+        skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Heather", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass", "Cotton", "Ribbon", "Wheat", "Marram", "Grass_Clumps", "Yucca", "Cacti", "Dead"],
+    },
+    // 16: Wadi Rum's sand valleys: red sand, a dark shrub every few tens of metres (1%)
+    Sub {
+        name: "red sand valleys",
+        trees: &[],
+        density: 0.0,
+        height: 1.0,
+        width: 1.0,
+        dry: Some(15),
+        look: None,
+        shrubs: 0.12,
+        ferns: 0.0,
+        grass: 0.0,
+        scatter: 0.0,
+        no_palms: true,
+        saplings: Some(0.0),
+        open_shrubs: 0.0,
+        grass_size: 1.0,
+        sward: 2,
+        open_saplings: 0.0,
+        clumps: 0.0,
+        shrub_size: 0.7,
+        groves: 0.0,
+        even: true,
+        bare: 0.0,
+        skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Heather", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass", "Cotton", "Ribbon", "Wheat", "Marram", "Grass_Clumps", "Yucca", "Cacti"],
+    },
+    // 17: the Atacama: no plant at all to the horizon, pinkish-beige gravel
+    Sub {
+        name: "hyper-arid desert",
+        trees: &[],
+        density: 0.0,
+        height: 1.0,
+        width: 1.0,
+        dry: Some(15),
+        look: None,
+        shrubs: 0.0,
+        ferns: 0.0,
+        grass: 0.0,
+        scatter: 0.0,
+        no_palms: true,
+        saplings: Some(0.0),
+        open_shrubs: 0.0,
+        grass_size: 1.0,
+        sward: 2,
+        open_saplings: 0.0,
+        clumps: 0.0,
+        shrub_size: 1.0,
+        groves: 0.0,
+        even: false,
+        bare: 0.0,
+        skip: &[],
+    },
+    // 18: the Gobi's gravel steppe: short dry tufts evenly over a quarter of the ground, a dwarf shrub here and there, no tree
+    Sub {
+        name: "Gobi gravel steppe",
+        trees: &[],
+        density: 0.0,
+        height: 1.0,
+        width: 1.0,
+        dry: Some(15),
+        look: None,
+        shrubs: 0.15,
+        ferns: 0.0,
+        grass: 5.0,
+        scatter: 0.0,
+        no_palms: true,
+        saplings: Some(0.0),
+        open_shrubs: 0.0,
+        grass_size: 0.6,
+        sward: 2,
+        open_saplings: 0.0,
+        clumps: 0.0,
+        shrub_size: 0.5,
+        groves: 0.0,
+        even: true,
+        bare: 0.0,
+        skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Heather", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass", "Cotton", "Ribbon", "Wheat", "Marram", "Grass_Clumps", "Yucca", "Cacti"],
+    },
+    // 19: the Ladakh plateau: tiny tufts and cushions metres apart (5%) on buff scree, sedge turf along the streams
+    Sub {
+        name: "high cold plateau",
+        trees: &[],
+        density: 0.0,
+        height: 1.0,
+        width: 1.0,
+        dry: Some(15),
+        look: None,
+        shrubs: 0.0,
+        ferns: 0.0,
+        grass: 0.12,
+        scatter: 0.0,
+        no_palms: true,
+        saplings: Some(0.0),
+        open_shrubs: 0.0,
+        grass_size: 0.35,
+        sward: 2,
+        open_saplings: 0.0,
+        clumps: 0.0,
+        shrub_size: 1.0,
+        groves: 0.0,
+        even: false,
+        bare: 0.0,
+        skip: &["Palm", "Xanadu", "Fern", "Bilberry", "Heather", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass", "Ribbon", "Wheat", "Marram", "Spindle"],
+    },
+    // 20: the Great Basin: dark pinyon and juniper on the ranges (Aleppo pine, small and dark, stands in), silver sagebrush over a third of the ground (greasewood), dry bunchgrass; no cactus
+    Sub {
+        name: "sagebrush and pinyon",
+        trees: &[("Aleppo_Pine", 0.8), ("Baltic_Pine", 0.2)],
+        density: 1.0,
+        height: 0.35,
+        width: 0.5,
+        dry: Some(13),
+        look: Some(3),
+        shrubs: 3.0,
+        ferns: 0.0,
+        grass: 0.6,
+        scatter: 0.02,
+        no_palms: true,
+        saplings: Some(0.0),
+        open_shrubs: 0.9,
+        grass_size: 1.0,
+        sward: 2,
+        open_saplings: 0.0,
+        clumps: 0.0,
+        shrub_size: 1.0,
+        groves: 0.0,
+        even: false,
+        bare: 0.0,
+        skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Heather", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass", "Cotton", "Ribbon", "Wheat", "Marram", "Grass_Clumps", "Yucca", "Cacti", "Dead", "Huckleberry"],
+    },
+    // 21: the Mojave: creosote (greasewood) every few metres and yuccas on stony tan ground; no columnar cactus, no tree
+    Sub {
+        name: "Mojave creosote and yucca",
+        trees: &[],
+        density: 0.0,
+        height: 1.0,
+        width: 1.0,
+        dry: Some(13),
+        look: None,
+        shrubs: 2.0,
+        ferns: 0.0,
+        grass: 0.3,
+        scatter: 0.0,
+        no_palms: true,
+        saplings: Some(0.0),
+        open_shrubs: 0.0,
+        grass_size: 1.0,
+        sward: 2,
+        open_saplings: 0.0,
+        clumps: 0.0,
+        shrub_size: 1.0,
+        groves: 0.0,
+        even: true,
+        bare: 0.0,
+        skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Heather", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass", "Cotton", "Ribbon", "Wheat", "Marram", "Grass_Clumps", "Cacti", "Huckleberry"],
+    },
+    // 22: Australia's Red Centre: spinifex hummocks over almost half of red sand, grey-green shrubs, small trees in groves in the swales and singly between (stand-in trees: desert oak, mulga and eucalypt are missing; Aleppo pine and birch in the eucalypt look)
+    Sub {
+        name: "spinifex and desert groves",
+        trees: &[("Aleppo_Pine", 0.5), ("Silver_Birch", 0.3), ("English_Oak", 0.2)],
+        density: 1.0,
+        height: 0.3,
+        width: 0.45,
+        dry: Some(12),
+        look: Some(9),
+        shrubs: 1.5,
+        ferns: 0.0,
+        grass: 4.0,
+        scatter: 0.04,
+        no_palms: true,
+        saplings: Some(0.0),
+        open_shrubs: 0.0,
+        grass_size: 1.3,
+        sward: 2,
+        open_saplings: 0.0,
+        clumps: 0.7,
+        shrub_size: 1.0,
+        groves: 0.0,
+        even: true,
+        bare: 0.0,
+        skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Heather", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass", "Cotton", "Ribbon", "Wheat", "Marram", "Grass_Clumps", "Yucca", "Cacti"],
+    },
+    // 23: the High Arctic (Svalbard): no shrub or tree; moss and a few low tufts on the valley floor, grey-brown scree
+    Sub {
+        name: "High Arctic",
+        trees: &[],
+        density: 0.0,
+        height: 1.0,
+        width: 1.0,
+        dry: Some(4),
+        look: None,
+        shrubs: 0.0,
+        ferns: 0.0,
+        grass: 0.35,
+        scatter: 0.0,
+        no_palms: true,
+        saplings: Some(0.0),
+        open_shrubs: 0.0,
+        grass_size: 0.6,
+        sward: 1,
+        open_saplings: 0.0,
+        clumps: 0.0,
+        shrub_size: 1.0,
+        groves: 0.0,
+        even: false,
+        bare: 0.0,
+        skip: &["Palm", "Xanadu", "Fern", "Bilberry", "Heather", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass", "Ribbon", "Wheat", "Marram", "Spindle", "Reed"],
     },
 ];
 
 /// The sub-biome of an ecoregion, from its biome, its realm and its name (biomes.rs).
 pub fn sub_index(biome: u8, realm: &str, name: &str) -> u8 {
     let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
+    // (the second survey's places first: they name their ecoregions)
+    if has(&["Atacama", "Sechura", "Namib Desert"]) {
+        return 17;
+    }
+    if has(&["Red Sea-Arabian Desert"]) {
+        return 16;
+    }
+    if biome == b::DESERT && realm == "Palearctic" && has(&["Sahar", "Arabian desert", "North Arabian desert", "South Arabian plains", "Mesopotamian", "Central Persian", "Red Sea coastal", "Gulf coastal", "Baluchistan", "Tibesti", "montane xeric"]) {
+        return 15;
+    }
+    if has(&["Gobi", "Junggar", "Qaidam"]) {
+        return 18;
+    }
+    if biome == b::MONTANE && has(&["Tibetan Plateau alpine steppe", "Kunlun Mountains alpine desert", "Pamir alpine desert"]) {
+        return 19;
+    }
+    if biome == b::DESERT && has(&["Great Basin", "Wyoming Basin", "Snake-Columbia", "Colorado Plateau"]) {
+        return 20;
+    }
+    if has(&["Mojave"]) {
+        return 21;
+    }
+    if biome == b::DESERT && realm == "Australasia" {
+        return 22;
+    }
+    if has(&["Arctic desert"]) {
+        return 23;
+    }
     match biome {
         b::TROPICAL_MOIST => 1,
         b::TROPICAL_DRY if matches!(realm, "Neotropic" | "Afrotropic" | "Indomalayan") => 2,
@@ -1414,6 +1718,8 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
             ns[2] += t0.elapsed().as_nanos() as u64;
             let t0 = std::time::Instant::now();
             let winter_look = if roles.evergreen[sp] { LOOK_WINTER } else { LOOK_BARE };
+            // (a dry season's leafless share of its broadleaves: Sub bare)
+            let leafless = !wintry && !roles.evergreen[sp] && aside(&rng, 0xBA4E_1EAF) < sub.bare as f64;
             let sp = if wintry { roles.snow_of[sp].unwrap_or(sp) } else { sp };
             let vars = &im.species[sp].1;
             // variants run from old (large) to young: stands of an age, also as smooth bands
@@ -1467,7 +1773,7 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
             // levels coarser than the finest (impostor.rint thins the trees on with distance)
             let k = (TREE_LEVEL - id.level).min(7) as u32;
             let sub_look = if crate::world::foliage().is_none() { sub.look } else { None };
-            rec[12] = vid as u32 | seed << 8 | sub.dry.unwrap_or(dryness(biome)) << 21 | k << 25 | (if wintry { winter_look } else if list == LIST_EUCALYPT && crate::world::foliage().is_none() { LOOK_EUCALYPT } else { sub_look.unwrap_or(look(biome, false)) }) << 28;
+            rec[12] = vid as u32 | seed << 8 | sub.dry.unwrap_or(dryness(biome)) << 21 | k << 25 | (if wintry { winter_look } else if leafless { LOOK_BARE } else if list == LIST_EUCALYPT && crate::world::foliage().is_none() { LOOK_EUCALYPT } else { sub_look.unwrap_or(look(biome, false)) }) << 28;
             // tile-local bounds of the transformed box
             let (bmin, bmax) = (info.bmin, info.bmax);
             let mut lo = [f32::MAX; 3];
