@@ -24,6 +24,14 @@ layout(set = 0, binding = 23, scalar) readonly buffer Plants { PlantRec plants[]
 layout(set = 0, binding = 24, scalar) readonly buffer PlantState { uint plantState[]; };
 
 hitAttributeEXT ImpHit hit;
+#ifdef PROF
+#include "prof.glsl"
+bool profReport(float t, uint k) {
+    profAdd((gl_IncomingRayFlagsEXT & gl_RayFlagsTerminateOnFirstHitEXT) != 0u ? P_RINTS_HIT : P_RINT_HIT, 1ul);
+    return reportIntersectionEXT(t, k);
+}
+#define reportIntersectionEXT profReport
+#endif
 
 struct Ctx {
     uint vid;
@@ -170,6 +178,9 @@ void main() {
     // ---- LOD selection for this (pixel, tree): dissolve against the mesh copy, then pick the tier.
     uint tree = gl_InstanceCustomIndexEXT + gl_PrimitiveID; // plant record
     uint st = plantState[tree];
+#ifdef PROF
+    if ((st & 2u) != 0u) profAdd(P_RE_MESH, 1ul);
+#endif
     if ((st & 2u) != 0u) return; // the mesh copy draws this plant
     PlantRec pr = plants[tree];
     mat3 M = plantMatrix(pr);
@@ -187,19 +198,39 @@ void main() {
     // (nothing grows on a road)
     if (g.planet.w > 0.5 && roadsOn()) {
         RoadHit rh;
-        if (roadAt(roadXY(gl_ObjectToWorldEXT * vec4(po, 1.0)), 0.8, rh)) return;
+        if (roadAt(roadXY(gl_ObjectToWorldEXT * vec4(po, 1.0)), 0.8, rh)) {
+#ifdef PROF
+            profAdd(P_RE_ROAD, 1ul);
+#endif
+            return;
+        }
     }
     vec3 camO = gl_WorldToObjectEXT * vec4(g.camPos.xyz, 1.0);
     float dTree = distance(camO, M * info.centerRadius.xyz + po);
     float sc = info.lodScale; // LOD distances scale with plant size
-    if ((st & 1u) != 0u && lodRand(g, tree, 1u) < meshFade(g, dTree / sc)) return; // mesh copy wins
+    if ((st & 1u) != 0u && lodRand(g, tree, 1u) < meshFade(g, dTree / sc)) {
+#ifdef PROF
+        profAdd(P_RE_FADE, 1ul);
+#endif
+        return; // mesh copy wins
+    }
     // Small plants dissolve away over the last 20% of their draw distance (trans.w; 0 = no limit).
     float cull = info.trans.w;
-    if (cull > 0.0 && lodRand(g, tree, 3u) >= 1.0 - smoothstep(cull * 0.8, cull, dTree)) return;
+    if (cull > 0.0 && lodRand(g, tree, 3u) >= 1.0 - smoothstep(cull * 0.8, cull, dTree)) {
+#ifdef PROF
+        profAdd(P_RE_CULL, 1ul);
+#endif
+        return;
+    }
     // Globe trees thin on smoothly with distance (rt.glsl thinLevels): no density step at tiles.
     if (g.planet.w > 0.5 && g.cloud.z > 0.5) {
         float extra = thinLevels(dTree) - float(plantThin(pr));
-        if (extra > 0.0 && lodRand(g, tree, 5u) >= exp2(-2.0 * extra)) return;
+        if (extra > 0.0 && lodRand(g, tree, 5u) >= exp2(-2.0 * extra)) {
+#ifdef PROF
+            profAdd(P_RE_THIN, 1ul);
+#endif
+            return;
+        }
     }
     uint tier = 0u; // single atlas per variant (mips serve the far field)
 
@@ -226,7 +257,12 @@ void main() {
     float boxExit = min(min(tmx.x, tmx.y), tmx.z);
     float t0 = max(max(max(tmn.x, tmn.y), tmn.z), gl_RayTminEXT);
     float t1 = min(boxExit, gl_RayTmaxEXT);
-    if (t0 >= t1) return;
+    if (t0 >= t1) {
+#ifdef PROF
+        profAdd(P_RE_BOX, 1ul);
+#endif
+        return;
+    }
     // (and a tree's boughs move on their own: the crown is looked up where it was at rest)
     if (wU > 0.0) o -= windWarp(windAim(o, d, info.centerRadius.xyz) * wsc, wU, wseed, whgt) / wsc;
 
@@ -315,3 +351,15 @@ void main() {
     hit.vis = packUnorm4x8(vs);
     reportIntersectionEXT(th, tier); // hit kind carries the tier to the closest-hit shader
 }
+
+#ifdef PROF
+// (build.rs compiles this variant with -Dmain=userMain)
+#undef main
+void main() {
+    uint64_t t0 = profNow();
+    bool sh = (gl_IncomingRayFlagsEXT & gl_RayFlagsTerminateOnFirstHitEXT) != 0u;
+    profAdd(sh ? P_RINTS_N : P_RINT_N, 1ul);
+    userMain();
+    profAdd(sh ? P_RINTS_T : P_RINT_T, profNow() - t0);
+}
+#endif

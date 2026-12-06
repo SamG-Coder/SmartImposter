@@ -14,6 +14,9 @@ layout(set = 0, binding = 32) uniform sampler2D elevTex; // ETOPO 2022 60", R16_
 
 layout(location = 0) rayPayloadInEXT HitPayload pl;
 hitAttributeEXT vec2 bary;
+#ifdef PROF
+#include "prof.glsl"
+#endif
 
 // Elevation (m) at a direction from the planet centre, at a mip for the pixel footprint (m).
 const float TEXEL_M = 1853.0; // one arc-minute on the equator
@@ -1231,3 +1234,14 @@ void main() {
         pl.wfloor = floorW;
     }
 }
+
+#ifdef PROF
+// (build.rs compiles this variant with -Dmain=userMain)
+#undef main
+void main() {
+    uint64_t t0 = profNow();
+    userMain();
+    profAdd(P_GLOBECH_T, profNow() - t0);
+    profAdd(P_GLOBECH_N, 1ul);
+}
+#endif

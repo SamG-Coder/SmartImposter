@@ -83,7 +83,12 @@ struct TreeTileGpu {
     center: DVec3,
     /// finest tiles: the plant records on the CPU too (mesh LOD near the camera)
     recs: Vec<[u32; forest::REC_WORDS]>,
+    /// its plants by kind (GlobeScene::census: KINDS)
+    kinds: [u32; KINDS.len()],
 }
+
+/// The kinds of plant the census counts (GlobeScene::census)
+pub const KINDS: [&str; 7] = ["tree", "grass", "fern", "shrub", "dry plant", "rock", "deadwood"];
 
 /// Terrain tile vertices: fixed-size slots in device-local chunks of POOL_CHUNK tiles, added as
 /// tiles become resident (up to `cap`), freed slots reused lowest first, so the tiles pack into the
@@ -614,6 +619,8 @@ pub struct GlobeScene {
     pub waiting: usize,
     pub trees_drawn: usize,
     pub range: f64,
+    /// per variant: its kind (KINDS), for the census
+    kind_of: Vec<u8>,
     /// this frame's tree tiles (prepare) and terrain tile table (written after the fence)
     keep: HashSet<TileId>,
     table_cpu: Vec<u64>,
@@ -697,6 +704,17 @@ impl GlobeScene {
         let queue: Queue = Arc::new((Mutex::new([VecDeque::new(), VecDeque::new()]), Condvar::new()));
         let (done_tx, done_rx) = mpsc::channel();
         let (tree_tx, tree_rx) = mpsc::channel();
+        let kind_of = {
+            let mut k = vec![0u8; species.infos.len()];
+            for (kind, list) in [(1u8, &species.grass), (1, &species.dry_grass), (1, &species.wet_grass), (2, &species.ferns), (3, &species.heath), (3, &species.shrubs), (4, &species.dry), (5, &species.rocks), (6, &species.deadwood)] {
+                for &v in list {
+                    if v < k.len() {
+                        k[v] = kind;
+                    }
+                }
+            }
+            k
+        };
         let (et, et2, roles, sp) = (terrain.clone(), terrain.clone(), Arc::new(Roles::new(&species)), Arc::new(species));
         // all cores but the render thread, the driver and a little slack
         spawn_workers(
@@ -764,6 +782,7 @@ impl GlobeScene {
             waiting: 0,
             trees_drawn: 0,
             range: 0.0,
+            kind_of,
             keep: HashSet::new(),
             table_cpu: Vec::new(),
             held: 0,
@@ -1087,7 +1106,7 @@ impl GlobeScene {
             }
             let n = t.recs.len();
             if n == 0 {
-                self.trees.insert(t.id, TreeTileGpu { base: u32::MAX, count: 0, blas: None, center: t.center, recs: Vec::new() });
+                self.trees.insert(t.id, TreeTileGpu { base: u32::MAX, count: 0, blas: None, center: t.center, recs: Vec::new(), kinds: [0; KINDS.len()] });
                 continue;
             }
             let g = accel::aabb_geometry(0);
@@ -1116,8 +1135,12 @@ impl GlobeScene {
             // the build reads the AABBs straight from staging (only BLAS build input: no copy kept)
             self.ops.push(Op::Trees { aabbs: self.staging.addr + src_a, count: n as u32, dst: blas, scratch });
             self.built.push((false, t.id, blas));
+            let mut kinds = [0u32; KINDS.len()];
+            for r in &t.recs {
+                kinds[self.kind_of.get((r[12] & 0xFF) as usize).copied().unwrap_or(0) as usize] += 1;
+            }
             let keep_recs = if t.id.level >= forest::TREE_LEVEL { t.recs } else { Vec::new() };
-            self.trees.insert(t.id, TreeTileGpu { base, count: n as u32, blas: Some((blas, addr, hs)), center: t.center, recs: keep_recs });
+            self.trees.insert(t.id, TreeTileGpu { base, count: n as u32, blas: Some((blas, addr, hs)), center: t.center, recs: keep_recs, kinds });
         }
         Ok(())
     }
@@ -1496,6 +1519,37 @@ impl GlobeScene {
     }
 
     /// Residency summary for the benchmark output.
+    /// A plant variant's kind (KINDS)
+    pub fn kind(&self, v: usize) -> usize {
+        self.kind_of.get(v).copied().unwrap_or(0) as usize
+    }
+
+    /// The plants drawn this frame by kind (KINDS): all, and in the tiles a view can see
+    /// (`seen`: a sphere in the camera frame, centre and radius, against the view's frustum).
+    pub fn census(&self, cam: DVec3, rot: DMat3, seen: impl Fn(glam::Vec3, f32) -> bool) -> ([u64; KINDS.len()], [u64; KINDS.len()], usize, usize) {
+        let (mut all, mut inv, mut tiles, mut tiles_in) = ([0u64; KINDS.len()], [0u64; KINDS.len()], 0, 0);
+        let ground = tiles::ground_radius(&self.terrain, cam);
+        for (id, t) in &self.trees {
+            if t.blas.is_none() || !self.keep.contains(id) {
+                continue;
+            }
+            let edge = 0.5 * std::f64::consts::PI * R_EARTH / (1u64 << id.level) as f64;
+            // (tile centres are at sea level: lifted to the ground under the camera, or a high
+            // plateau's tiles were all below the view)
+            let c = (rot * (t.center * (ground / R_EARTH) - cam)).as_vec3();
+            let vis = seen(c, (edge * 0.75 + 150.0) as f32);
+            tiles += 1;
+            tiles_in += vis as usize;
+            for k in 0..KINDS.len() {
+                all[k] += t.kinds[k] as u64;
+                if vis {
+                    inv[k] += t.kinds[k] as u64;
+                }
+            }
+        }
+        (all, inv, tiles, tiles_in)
+    }
+
     pub fn stats_line(&self) -> String {
         format!(
             "globe: {} terrain tiles resident ({} vertex pool chunks, {:.0} MB), {} drawn; {} tree tiles, {} trees drawn; BLAS heap (terrain + trees, compacted) {} MB",

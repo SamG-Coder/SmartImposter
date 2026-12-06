@@ -4,6 +4,9 @@
 
 layout(location = 0) rayPayloadInEXT HitPayload pl;
 hitAttributeEXT ImpHit hit;
+#ifdef PROF
+#include "prof.glsl"
+#endif
 
 layout(set = 0, binding = 3) uniform GlobalsUBO { Globals g; };
 layout(set = 0, binding = 5, scalar) readonly buffer Imps { ImpostorInfo imps[]; };
@@ -115,3 +118,14 @@ void main() {
     if (winter) pl.trans = dot(pl.trans, vec3(0.30, 0.59, 0.11)) * vec3(0.5, 0.82, 0.66) * 0.2;
     pl.shadowMask = 0xFFu;
 }
+
+#ifdef PROF
+// (build.rs compiles this variant with -Dmain=userMain)
+#undef main
+void main() {
+    uint64_t t0 = profNow();
+    userMain();
+    profAdd(P_IMPCH_T, profNow() - t0);
+    profAdd(P_IMPCH_N, 1ul);
+}
+#endif
