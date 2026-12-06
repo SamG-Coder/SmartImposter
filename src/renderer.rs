@@ -562,6 +562,8 @@ pub struct Profile {
     pub gpu: [f64; 7],
     /// SI_PROF_CLOCK: the shaders' counters (shaders/prof.glsl), summed over the frames
     pub clock: [u64; PROF_SLOTS],
+    /// the slowest single frame on the GPU (first timestamp to last), ms
+    pub gpu_max: f64,
     /// update_instances (LOD + instance list), command recording + submit, waiting for the GPU
     pub cpu_lod: f64,
     /// parts of cpu_lod: LOD state loop, instance list build, upload to the mapped buffers
@@ -581,6 +583,7 @@ impl Default for Profile {
         Profile {
             gpu: [0.0; 7],
             clock: [0; PROF_SLOTS],
+            gpu_max: 0.0,
             cpu_lod: 0.0,
             cpu_lod_parts: [0.0; 3],
             rebuilds: 0,
@@ -597,7 +600,7 @@ impl Profile {
     pub fn line(&self) -> String {
         let n = self.frames.max(1) as f64;
         format!(
-            "gpu: stream {:.2} | wind {:.2} | tlas {:.2} | trace {:.2} | denoise {:.2} | resolve {:.2} | sharpen+blit {:.2} = {:.2} ms; cpu: lod {:.2} (states {:.2}, list {:.2}, upload {:.2}, {} rebuilds) | record {:.2} | wait {:.2} ms ({} frames)",
+            "gpu: stream {:.2} | wind {:.2} | tlas {:.2} | trace {:.2} | denoise {:.2} | resolve {:.2} | sharpen+blit {:.2} = {:.2} ms (slowest frame {:.2}); cpu: lod {:.2} (states {:.2}, list {:.2}, upload {:.2}, {} rebuilds) | record {:.2} | wait {:.2} ms ({} frames)",
             self.gpu[0] / n,
             self.gpu[1] / n,
             self.gpu[2] / n,
@@ -606,6 +609,7 @@ impl Profile {
             self.gpu[5] / n,
             self.gpu[6] / n,
             self.gpu.iter().sum::<f64>() / n,
+            self.gpu_max,
             self.cpu_lod / n,
             self.cpu_lod_parts[0] / n,
             self.cpu_lod_parts[1] / n,
@@ -752,6 +756,10 @@ pub struct Renderer {
     main_set: vk::DescriptorSet,
     bake_set: vk::DescriptorSet,
     main_pipe: RtPipeline,
+    /// --view-opts ser=, march=: the pipelines made so far besides main_pipe, by (Shader
+    /// Execution Reordering, impostor.rint's diagnostic order-free march), and main_pipe's own
+    pipes: std::collections::HashMap<(u8, u8), RtPipeline>,
+    pipe_key: (u8, u8),
     bake_pipe: RtPipeline,
     mip_layout: vk::PipelineLayout,
     mip_pipe: vk::Pipeline,
@@ -940,6 +948,12 @@ fn upload_mesh(gpu: &Gpu, m: &MeshData) -> Result<MeshGpu> {
 }
 
 fn create_rt_pipeline(gpu: &Gpu, layout: vk::PipelineLayout, rgen: &[u8], prof: u32) -> Result<RtPipeline> {
+    create_rt_pipeline_with(gpu, layout, rgen, prof, std::env::var("SI_RINT_FULLSEG").is_ok() as u8)
+}
+
+/// `march`: impostor.rint as committed (0), or a diagnostic variant: the order-free march (1), and
+/// that in 8 (2) or 16 (3) times the steps (references).
+fn create_rt_pipeline_with(gpu: &Gpu, layout: vk::PipelineLayout, rgen: &[u8], prof: u32, march: u8) -> Result<RtPipeline> {
     // (prof: the SI_PROF_CLOCK variants of the hit shaders, shaders/prof.glsl)
     // (bits: 2 the intersection, 4 the any-hit, 8 the closest-hit shaders)
     let pick = |bit: u32, plain: &[u8], counted: &'static [u8]| if prof & bit != 0 { counted.to_vec() } else { plain.to_vec() };
@@ -948,7 +962,12 @@ fn create_rt_pipeline(gpu: &Gpu, layout: vk::PipelineLayout, rgen: &[u8], prof: 
         gpu.shader_module(spv!("miss.rmiss"))?,
         gpu.shader_module(spv!("shadow.rmiss"))?,
         gpu.shader_module(&pick(8, spv!("tri.rchit"), spv!("tri_prof.rchit")))?,
-        gpu.shader_module(&pick(2, spv!("impostor.rint"), spv!("impostor_prof.rint")))?,
+        gpu.shader_module(&match (prof, march) {
+            (0, 1) => spv!("impostor_fullseg.rint").to_vec(),
+            (0, 2) => spv!("impostor_ref8.rint").to_vec(),
+            (0, 3) => spv!("impostor_ref16.rint").to_vec(),
+            _ => pick(2, spv!("impostor.rint"), spv!("impostor_prof.rint")),
+        })?,
         gpu.shader_module(&pick(8, spv!("impostor.rchit"), spv!("impostor_prof.rchit")))?,
         gpu.shader_module(&pick(4, spv!("tri.rahit"), spv!("tri_prof.rahit")))?,
         gpu.shader_module(&pick(8, spv!("globe.rchit"), spv!("globe_prof.rchit")))?,
@@ -1571,6 +1590,7 @@ impl Renderer {
         if prof_clock {
             println!("SI_PROF_CLOCK: the counting variants of the ray tracing shaders (shaders/prof.glsl)");
         }
+        let gpu_ser = gpu.ser;
         let main_pipe = match (gpu.ser, prof_clock) {
             (true, false) => {
                 println!("Shader Execution Reordering on");
@@ -1752,6 +1772,8 @@ impl Renderer {
             main_set: sets[0],
             bake_set: sets[1],
             main_pipe,
+            pipes: std::collections::HashMap::new(),
+            pipe_key: (gpu_ser as u8, std::env::var("SI_RINT_FULLSEG").is_ok() as u8),
             bake_pipe,
             mip_layout,
             mip_pipe,
@@ -2043,6 +2065,42 @@ impl Renderer {
         self.near_cells[ci].full = Some(NearBlas { accel, input });
         self.near_builds.push(ci);
         Ok(())
+    }
+
+    /// --view-opts ser=0/1 (Shader Execution Reordering where the device has it) and march=full
+    /// (impostor.rint's diagnostic order-free march, SI_RINT_FULLSEG): the ray tracing pipeline
+    /// for the next frames. Not with SI_PROF_CLOCK.
+    /// `ser`: 0 off, 1 on, 2 on with the pixel's place as a coherence hint; `march`: see
+    /// create_rt_pipeline_with.
+    pub fn set_pipeline(&mut self, ser: u8, march: u8) -> Result<()> {
+        let key = (if self.gpu.ser { ser.min(2) } else { 0 }, march.min(3));
+        if key == self.pipe_key || self.prof_clock {
+            return Ok(());
+        }
+        let next = match self.pipes.remove(&key) {
+            Some(p) => p,
+            None => {
+                let rgen: &[u8] = match key.0 {
+                    0 => spv!("main.rgen"),
+                    1 => spv!("main_ser.rgen"),
+                    _ => spv!("main_ser_hint.rgen"),
+                };
+                create_rt_pipeline_with(&self.gpu, self.pipe_layout, rgen, 0, key.1)?
+            }
+        };
+        let old = std::mem::replace(&mut self.main_pipe, next);
+        self.pipes.insert(self.pipe_key, old);
+        self.pipe_key = key;
+        println!(
+            "ray tracing pipeline: Shader Execution Reordering {}, impostor march {}",
+            ["off", "on", "on, pixel hint"][key.0 as usize],
+            ["as committed", "order-free (diagnostic)", "order-free x8 steps (reference)", "order-free x16 steps (reference)"][key.1 as usize]
+        );
+        Ok(())
+    }
+
+    pub fn pipe_key(&self) -> (u8, u8) {
+        self.pipe_key
     }
 
     /// The BLAS builds of the cells that came into reach, before this frame's TLAS build.
@@ -3046,6 +3104,22 @@ impl Renderer {
     }
 
     /// Drop the TAA history (camera cut).
+    /// --view-opts reset=1: every plant back to its impostor, as at the start of a run (the
+    /// forest scene keeps its mesh LOD states from frame to frame; the globe works them out anew)
+    pub fn reset_lod(&mut self) {
+        for &pi in &self.active {
+            let i = pi as usize;
+            if self.lod_state[i] != Lod::Impostor {
+                self.lod_state[i] = Lod::Impostor;
+                self.state_writes.push((self.rec_of[i], 0));
+            }
+        }
+        self.active.clear();
+        self.lod_frame = 0;
+        self.first_update = true;
+        self.upload_pending = true;
+    }
+
     pub fn reset_taa(&mut self) {
         self.taa_reset = true;
     }
@@ -3613,6 +3687,7 @@ census: impostor plants {} in {} tiles ({} in the {} tiles touching the view): {
                 for k in 0..TIMESTAMPS as usize - 1 {
                     self.profile.gpu[k] += ts[k + 1].saturating_sub(ts[k]) as f64 * ms;
                 }
+                self.profile.gpu_max = self.profile.gpu_max.max(ts[TIMESTAMPS as usize - 1].saturating_sub(ts[0]) as f64 * ms);
                 self.profile.frames += 1;
                 if self.prof_clock {
                     let m = self.prof_read.mapped();
