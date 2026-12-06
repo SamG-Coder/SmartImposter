@@ -1051,7 +1051,11 @@ impl App {
                     "wind" => self.args.wind = v.parse().ok(),
                     "move" => self.args.bench_move = v.parse().unwrap_or(0.0),
                     "mask" => s.r.set_mesh_mask(v != "0"),
-                    "ser" => s.r.set_pipeline(match v.as_str() { "0" => 0, "hint" => 2, _ => 1 }, s.r.pipe_key().1)?,
+                    "ser" if v == "auto" => s.r.set_ser_auto(true),
+                    "ser" => {
+                        s.r.set_ser_auto(false);
+                        s.r.set_pipeline(match v.as_str() { "0" => 0, "hint" => 2, _ => 1 }, s.r.pipe_key().1)?
+                    }
                     "march" => s.r.set_pipeline(s.r.pipe_key().0, match v.as_str() { "full" => 1, "ref8" => 2, "ref16" => 3, _ => 0 })?,
                     "seq" => s.seq_view = v.parse().unwrap_or(0),
                     // (the view as at the start of a run: the frame count the shaders' random
