@@ -166,6 +166,21 @@ vec2 pickFrame(Ctx m, vec3 v, float xi) {
     return cells[xi < w.x ? 0 : (xi < w.x + w.y ? 1 : 2)];
 }
 
+// Debug view 13 (explainer pictures): the impostor's box drawn as a wireframe. `p` is where the
+// camera ray meets the box (plant space); it is on an edge when it is within `w` of two faces.
+bool onBoxEdge(vec3 p, vec3 bmin, vec3 bmax, float w) {
+    vec3 e = min(abs(p - bmin), abs(p - bmax));
+    return int(e.x < w) + int(e.y < w) + int(e.z < w) >= 2;
+}
+
+void reportBoxEdge(float t, vec3 dn) {
+    hit.albedoAo = packUnorm4x8(vec4(sqrt(vec3(1.0, 0.78, 0.25)), 1.0));
+    // (facing the sun, so every edge is lit alike: the same yellow from every side)
+    hit.normal = packSnorm2x16(octEncode(normalize(mat3(gl_WorldToObjectEXT) * g.sunDir.xyz)));
+    hit.vis = packUnorm4x8(vec4(1.0, 0.5, 1.0, 0.5));
+    reportIntersectionEXT(t, 0u);
+}
+
 void main() {
     // ---- LOD selection for this (pixel, tree): dissolve against the mesh copy, then pick the tier.
     uint tree = gl_InstanceCustomIndexEXT + gl_PrimitiveID; // plant record
@@ -252,6 +267,13 @@ void main() {
 
     vec3 dn = normalize(d);
     bool shadowRay = (gl_IncomingRayFlagsEXT & gl_RayFlagsTerminateOnFirstHitEXT) != 0u;
+    // (debug view 13: camera rays only; the lines are two pixels wide wherever the box is)
+    bool boxLines = g.iparams.y == 13u && !shadowRay && distance(gl_WorldRayOriginEXT, g.camPos.xyz) < 1e-3;
+    float lineW = 2.0 * g.camFwd.w / worldScale;
+    if (boxLines && t0 > gl_RayTminEXT && onBoxEdge(o + d * t0, info.bmin.xyz, info.bmax.xyz, lineW * t0)) {
+        reportBoxEdge(t0, dn);
+        return;
+    }
 
     if (shadowRay) {
         // Occlusion only: march the frame looking down the ray direction (towards the light),
@@ -289,7 +311,12 @@ void main() {
 
     float th;
     vec2 uvh;
-    if (!marchFrame(m, cell, o, d, t0, t1, 40, 0.0, true, false, th, uvh)) return;
+    if (!marchFrame(m, cell, o, d, t0, t1, 40, 0.0, true, false, th, uvh)) {
+        if (boxLines && boxExit < gl_RayTmaxEXT && onBoxEdge(o + d * boxExit, info.bmin.xyz, info.bmax.xyz, lineW * boxExit)) {
+            reportBoxEdge(boxExit, dn);
+        }
+        return;
+    }
     vec2 auv = atlasUV(m, cell, uvh);
     vec4 a = textureLod(albedoAtlas[nonuniformEXT(vid)], auv, m.lod);
     if (plantLook(pr) == 8u && info.bmin.w < 0.5) {

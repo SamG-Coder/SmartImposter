@@ -672,6 +672,17 @@ void main() {
         // (and winter needles are thick and dark: back-lit they are a dim blue-green, not summer's yellow glow)
         trans = dot(trans, vec3(0.30, 0.59, 0.11)) * vec3(0.5, 0.82, 0.66) * 0.5 * clamp(1.0 - 1.6 * (dot(albedo, vec3(0.333)) - dot(before, vec3(0.333))), 0.2, 1.0);
     }
+    if (g.iparams.y == 14u && mat != MAT_TERRAIN && !bake) {
+        // Debug view 14 (explainer pictures): the plants' triangles, their edges drawn light on
+        // the lit picture about a pixel wide; where the triangles are smaller than a pixel the
+        // whole surface turns light, so the density of the mesh shows.
+        float px = tHit * g.camFwd.w;
+        float side = sqrt(max(length(cross(e1, e2)), 1e-12));
+        float edgeB = 1.2 * px / side;
+        bool edge = min(b.x, min(b.y, b.z)) < edgeB;
+        albedo = edge ? vec3(0.95, 0.93, 0.85) : albedo * 0.3;
+        trans *= edge ? 0.0 : 0.3;
+    }
     pl.albedo = albedo;
     pl.t = tHit;
     pl.n = n;

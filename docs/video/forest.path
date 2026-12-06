@@ -1,0 +1,9 @@
+# The opening: the default temperate forest from 22 m over the clearing, a slow push north: the near
+# crowns are real meshes, the far forest and the low plants impostors.
+# smart_imposter --path docs/video/forest.path --shot shots/vid/forest --size 936x1080 --wind 0 --path-warm 120
+clip hook_lit
+0   0,22,10,0,-12 debug=0
+5.5 0,22,-6,3,-12
+clip hook_lod
+0   0,22,10,0,-12 debug=1
+5.5 0,22,-6,3,-12

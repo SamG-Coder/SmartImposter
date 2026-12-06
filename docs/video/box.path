@@ -1,0 +1,22 @@
+# The box orbit alone (as in tree_wide.path):
+# smart_imposter --gallery --species Beech --path docs/video/box.path --shot shots/vid/tree --size 1440x900 --wind 0 --path-warm 120
+clip orbit_box
+0.00 -4.759,8.000,36.882,-10.000,5.194 lod=1 debug=13
+0.50 -8.565,8.075,37.383,-5.000,5.097
+1.00 -12.400,8.297,37.550,0.000,4.811
+1.50 -16.235,8.655,37.383,5.000,4.348
+2.00 -20.041,9.130,36.882,10.000,3.733
+2.50 -23.788,9.698,36.051,15.000,2.994
+3.00 -27.449,10.332,34.896,20.000,2.170
+3.50 -30.995,11.000,33.428,25.000,1.302
+4.00 -34.400,11.668,31.655,30.000,0.433
+4.50 -37.637,12.302,29.593,35.000,-0.393
+5.00 -40.683,12.870,27.256,40.000,-1.133
+5.50 -43.513,13.345,24.663,45.000,-1.752
+6.00 -46.106,13.703,21.833,50.000,-2.216
+6.50 -48.443,13.925,18.787,55.000,-2.505
+7.00 -50.505,14.000,15.550,60.000,-2.603
+
+# the whole row from its west end: the two tall beeches nearest (they switch first), the two small
+# ones behind (their switch is nearer still, so they stay impostors); the mesh distance (for a 16 m
+# tree) sweeps out

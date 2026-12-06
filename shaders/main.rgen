@@ -372,7 +372,9 @@ void main() {
     uvec2 px = gl_LaunchIDEXT.xy;
     uvec2 size = gl_LaunchSizeEXT.xy;
     uint accumN = g.iparams.x;
-    uint dbg = g.iparams.y;
+    // (13: the lit picture, with the impostors' boxes drawn in impostor.rint; 14: with the
+    // plants' triangle edges, tri.rchit)
+    uint dbg = g.iparams.y == 13u || g.iparams.y == 14u ? 0u : g.iparams.y;
     uint rng = hash2(px) ^ pcg(g.iparams.z * 9781u + 17u);
 
     // Moving: one Halton sub-pixel offset per frame for TAA. Still: random per pixel for accumulation.
