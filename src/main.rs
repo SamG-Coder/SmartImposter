@@ -24,6 +24,7 @@ mod textures;
 mod tour;
 mod animals;
 mod cine;
+mod campath;
 mod walk;
 mod gpu;
 mod renderer;
@@ -145,6 +146,11 @@ struct Args {
     /// `--test-flight`: fly the F-16 (tools/make_f16.py) over the globe (flight.rs, pilot.rs),
     /// starting at `--at` (lat, lon, height above the ground, heading)
     test_flight: bool,
+    /// `--path file` with `--shot prefix`: a scripted camera path saved frame by frame
+    /// (campath.rs), every `--path-every`th frame (default 2: 30 fps), after `--path-warm` frames
+    cam_path: Option<String>,
+    path_every: u32,
+    path_warm: u32,
 }
 
 fn parse_args() -> Args {
@@ -212,6 +218,9 @@ fn parse_args() -> Args {
         dlss: Some(1),
         sharpen: 0.5,
         test_flight: false,
+        cam_path: None,
+        path_every: 2,
+        path_warm: 90,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -384,6 +393,9 @@ fn parse_args() -> Args {
                 i -= 1;
             }
             "--tour" => a.tour = Some(next),
+            "--path" => a.cam_path = Some(next),
+            "--path-every" => a.path_every = next.parse().unwrap_or(2).max(1),
+            "--path-warm" => a.path_warm = next.parse().unwrap_or(90),
             "--cine" => {
                 a.cine = Some(next);
                 a.globe = true;
@@ -535,6 +547,9 @@ struct State {
     tour: Option<TourRun>,
     /// `--cine`: the cinematic sequence in progress
     cine: Option<CineRun>,
+    /// `--path`: the scripted camera path being recorded, and a jump to its next clip pending
+    cam_path: Option<PathRun>,
+    path_jump: bool,
     /// where the next captured frame goes (None: shots/shot_NNN.png)
     shot_name: Option<String>,
     /// seconds of animation since the start (cloud evolution and drift)
@@ -543,6 +558,19 @@ struct State {
     pilot: Option<pilot::Pilot>,
     /// --test-flight: the game controllers
     pads: Option<gamepad::Pads>,
+}
+
+/// A `--path` being recorded (campath.rs).
+struct PathRun {
+    clips: Vec<campath::CamPath>,
+    /// the clip being recorded; seconds along it, frames held at its start, frames held waiting
+    /// for streaming, frames stepped and frames saved
+    idx: usize,
+    t: f64,
+    warm: u32,
+    held: u32,
+    stepped: u32,
+    saved: u32,
 }
 
 /// A `--cine` in progress (cine.rs).
@@ -691,6 +719,12 @@ impl App {
                     let uniq: std::collections::HashSet<u32> = t.parts.iter().map(|p| p.mesh).collect();
                     let utris: u64 = uniq.iter().map(|m| pack.meshes[*m as usize].tri_count() as u64).sum();
                     println!("      {:<40} {:>5} parts, {:>3} meshes, {:>7} unique tris, {:>8} expanded", t.name, t.parts.len(), uniq.len(), utris, t.expanded_tris(&pack.meshes));
+                    // (and the parts by size: the largest, the median, the smallest)
+                    let mut pt: Vec<u64> = t.parts.iter().map(|p| pack.meshes[p.mesh as usize].tri_count() as u64).collect();
+                    pt.sort_unstable();
+                    if let (Some(lo), Some(hi)) = (pt.first(), pt.last()) {
+                        println!("        parts' triangles: largest {hi}, median {}, smallest {lo}", pt[pt.len() / 2]);
+                    }
                 }
             }
         }
@@ -878,6 +912,8 @@ impl App {
             prof_held: 0,
             tour: None,
             cine: None,
+            cam_path: None,
+            path_jump: false,
             shot_name: None,
             clock: 0.0,
             pilot: None,
@@ -931,6 +967,13 @@ impl App {
             let total: f64 = shots.iter().map(|s| s.secs).sum();
             println!("Tour: {} shots, {:.0} s of footage", shots.len(), total);
             state.tour = Some(TourRun { shots, idx: 0, path: None, phase: TourPhase::Load { frames: 0, quiet: 0 }, frames: 0, late: 0, stills: std::env::var("SI_TOUR_STILLS").is_ok() });
+        }
+        if let Some(path) = &a.cam_path {
+            let clips = campath::load(path, a.globe)?;
+            for c in &clips {
+                println!("Path clip {}: {} keys, {:.1} s", c.name, c.keys.len(), c.duration());
+            }
+            state.cam_path = Some(PathRun { clips, idx: 0, t: 0.0, warm: 0, held: 0, stepped: 0, saved: 0 });
         }
         if std::env::var("SI_FOREST_MAP").is_ok() {
             // Coarse tree-count map, 50 m cells over [-700, 700]^2, north (-Z) at the top.
@@ -1007,6 +1050,67 @@ impl App {
             s.frame_times.clear();
             s.r.profile = Default::default();
         }
+        // `--path`: the camera on the scripted path (campath.rs); a frame is saved only once the
+        // clip has warmed up and (globe) streamed in, and only those frames step the path
+        let mut path_done = false;
+        if let Some(pr) = s.cam_path.as_mut() {
+            if std::mem::take(&mut s.path_jump) {
+                // (a new clip: the camera jumps, so the history goes)
+                s.prev_cam = None;
+                if let Some(geo) = s.geo.as_mut() {
+                    geo.prev = None;
+                }
+                s.r.reset_taa();
+            }
+            let clip = &pr.clips[pr.idx];
+            let pose = clip.at(pr.t);
+            match (s.geo.as_mut(), &s.r.globe) {
+                (Some(geo), Some(scene)) => {
+                    geo.ecef = geo_place(&scene.terrain, pose.p[0], pose.p[1], pose.p[2]);
+                    geo.frame = globe::scene::frame_at(geo.ecef);
+                    s.cam.pos = Vec3::ZERO;
+                }
+                _ => s.cam.pos = Vec3::new(pose.p[0] as f32, s.r.world.surface_at(pose.p[0] as f32, pose.p[2] as f32) + pose.p[1] as f32, pose.p[2] as f32),
+            }
+            s.cam.yaw = (pose.p[3] as f32).to_radians();
+            s.cam.pitch = (pose.p[4] as f32).to_radians();
+            s.yaw_target = s.cam.yaw;
+            s.pitch_target = s.cam.pitch;
+            if let Some(l) = pose.lod {
+                s.lod = l;
+            }
+            if let Some(d) = pose.debug {
+                s.debug = d;
+            }
+            let busy = s.r.globe.as_ref().map(|g| g.busy()).unwrap_or(false);
+            if pr.warm < self.args.path_warm {
+                pr.warm += 1; // (the denoiser's history fills: nothing saved, no step)
+            } else if busy && pr.held < 600 {
+                pr.held += 1; // (waiting for the view to stream in)
+            } else {
+                if pr.held >= 600 {
+                    println!("path clip {}: still streaming after 600 held frames, saving anyway", clip.name);
+                }
+                pr.held = 0;
+                if pr.stepped % self.args.path_every == 0 {
+                    let dir = shot.clone().unwrap_or_else(|| "shots/path".into());
+                    s.capture_next = true;
+                    s.shot_name = Some(format!("{}/{}/{:05}.png", dir.trim_end_matches('/'), clip.name, pr.saved));
+                    pr.saved += 1;
+                }
+                pr.stepped += 1;
+                pr.t = pr.stepped as f64 / 60.0;
+                if pr.t > clip.duration() + 1e-9 {
+                    println!("path clip {}: {} frames saved", clip.name, pr.saved);
+                    if pr.idx + 1 < pr.clips.len() {
+                        *pr = PathRun { clips: std::mem::take(&mut pr.clips), idx: pr.idx + 1, t: 0.0, warm: 0, held: 0, stepped: 0, saved: 0 };
+                        s.path_jump = true;
+                    } else {
+                        path_done = true;
+                    }
+                }
+            }
+        }
         if s.r.need_resize {
             let sz = s.window.inner_size();
             s.r.resize(sz.width, sz.height)?;
@@ -1036,7 +1140,7 @@ impl App {
         let raw_dt = (now - s.last).as_secs_f32();
         // a tour steps a fixed 1/60 s per frame (smooth motion in the recording however long a frame takes)
         // (SI_SEQ: a sequence of frames is being saved; a fixed sixtieth of a second each)
-        let dt = if s.tour.is_some() || s.cine.is_some() || std::env::var("SI_SEQ").is_ok() { 1.0 / 60.0 } else { raw_dt.min(0.1) };
+        let dt = if s.tour.is_some() || s.cine.is_some() || s.cam_path.is_some() || std::env::var("SI_SEQ").is_ok() { 1.0 / 60.0 } else { raw_dt.min(0.1) };
         s.last = now;
         if s.rendered >= 5 {
             s.frame_times.push(raw_dt * 1000.0);
@@ -1780,7 +1884,7 @@ impl App {
             s.r.ac_pose = Some(p.fill(&mut g, geo.frame, geo.ecef));
         }
         let last_view = views.is_empty() || view + 1 >= views.len();
-        let shot_due = shot.is_some() && s.cine.is_none() && if views.is_empty() { s.rendered + 1 >= shot_frames } else { (s.rendered + 1) % shot_frames == 0 };
+        let shot_due = shot.is_some() && s.cine.is_none() && s.cam_path.is_none() && if views.is_empty() { s.rendered + 1 >= shot_frames } else { (s.rendered + 1) % shot_frames == 0 };
         // SI_SEQ=n,every (with --shot): the n frames before the shot too, one in `every`, as
         // <shot>_seqK.png: what moves is seen in them (wind, rain), which no single frame shows.
         if let (Some(p), Ok(seq), true) = (shot.as_ref(), std::env::var("SI_SEQ"), views.is_empty() && !shot_due) {
@@ -1794,7 +1898,7 @@ impl App {
         }
         let capture = shot_due || s.capture_next;
         // globe: a view is only captured once its terrain and trees have streamed in
-        let settling = self.args.bench_move == 0.0 && s.tour.is_none() && s.cine.is_none() && s.pilot.is_none() && s.r.globe.as_ref().map(|g| g.busy()).unwrap_or(false) && s.settle < 2000;
+        let settling = self.args.bench_move == 0.0 && s.tour.is_none() && s.cine.is_none() && s.cam_path.is_none() && s.pilot.is_none() && s.r.globe.as_ref().map(|g| g.busy()).unwrap_or(false) && s.settle < 2000;
         // SI_PROF_FRAMES=n: once the view has settled, hold it n more frames and time those alone
         // (the profile otherwise averages every frame since the start, loading included)
         let prof_frames = std::env::var("SI_PROF_FRAMES").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
@@ -1904,6 +2008,10 @@ impl App {
             }
         }
 
+        if path_done {
+            println!("path: every clip recorded");
+            el.exit();
+        }
         s.fps_frames += 1;
         let el_t = s.fps_time.elapsed().as_secs_f32();
         if let (Some(p), true) = (&s.pilot, el_t > 0.1) {

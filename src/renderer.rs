@@ -200,6 +200,13 @@ struct MeshInfoGpu {
     flags: u32, // MESH_ALPHA_TESTED; >> 8: a grid mesh's vertices per side
 }
 
+/// Debug views 13 and 14 are the lit picture with the impostors' boxes (impostor.rint) or the
+/// plants' triangle edges (tri.rchit) drawn on it: they are tonemapped and sharpened as the lit
+/// view (0) is.
+fn lit_view(debug: u32) -> bool {
+    debug == 0 || debug == 13 || debug == 14
+}
+
 /// The debug overlay's panel at its largest (pixels).
 const HUD_W: u32 = 860;
 const HUD_H: u32 = 400;
@@ -2159,7 +2166,7 @@ impl Renderer {
         let max_w = missing.iter().map(|&v| self.atlases[v].grid * self.atlases[v].res[0]).max().unwrap_or(32);
         let max_h = missing.iter().map(|&v| self.atlases[v].grid * self.atlases[v].res[1]).max().unwrap_or(32);
         let smips = missing.iter().map(|&v| self.atlases[v].mips).max().unwrap_or(1);
-        let st = vk::ImageUsageFlags::STORAGE;
+        let st = vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_SRC; // (read back by --dump-atlas)
         let mut scratch = [
             self.gpu.create_image(max_w, max_h, smips, vk::Format::R8G8B8A8_UNORM, st, "bake albedo")?,
             self.gpu.create_image(max_w, max_h, smips, vk::Format::R16G16B16A16_SFLOAT, st, "bake normal-depth")?,
@@ -2354,7 +2361,7 @@ impl Renderer {
             crate::atlas::write(&a.path, a.key, grid, res, mips, &enc_host.mapped()[..stream as usize])?;
             if v == 0 {
                 if let Some(prefix) = self.dump_prefix.clone() {
-                    self.dump_scratch(&scratch[0], size, &prefix)?;
+                    self.dump_scratch(&scratch, size, &prefix)?;
                 }
             }
             tlas.destroy(&self.gpu);
@@ -2626,9 +2633,66 @@ impl Renderer {
     }
 
     /// Debug: write the albedo of the first baked variant (uncompressed scratch) as a PNG.
-    fn dump_scratch(&self, img: &Image, size: [u32; 2], prefix: &str) -> Result<()> {
-        let n = size[0] as u64 * size[1] as u64;
-        let mut buf = self.gpu.create_buffer(n * 4, vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "dump")?;
+    /// The first baked atlas's layers as PNGs: `<prefix>_albedo.png` (as baked, brightened), and
+    /// `_normal.png` (plant space, 0.5 + 0.5 n), `_depth.png` (depth along the view: near is
+    /// light), `_sky.png` (sky visibility) with the empty texels black.
+    fn dump_scratch(&self, imgs: &[Image; 3], size: [u32; 2], prefix: &str) -> Result<()> {
+        let albedo = self.read_scratch(&imgs[0], size, 4)?;
+        let nd = self.read_scratch(&imgs[1], size, 8)?;
+        let vis = self.read_scratch(&imgs[2], size, 4)?;
+        let n = (size[0] * size[1]) as usize;
+        let half = |b: &[u8], i: usize| -> f32 {
+            let h = u16::from_le_bytes([b[i], b[i + 1]]);
+            let (sign, exp, man) = ((h >> 15) as u32, ((h >> 10) & 31) as i32, (h & 1023) as f32);
+            let v = match exp {
+                0 => man / 1024.0 * (2f32).powi(-14),
+                31 => f32::INFINITY,
+                e => (1.0 + man / 1024.0) * (2f32).powi(e - 15),
+            };
+            if sign == 1 { -v } else { v }
+        };
+        let (mut normal, mut depth, mut sky) = (vec![0u8; n * 4], vec![0u8; n * 4], vec![0u8; n * 4]);
+        for i in 0..n {
+            let (ex, ey, dz, cov) = (half(&nd, i * 8), half(&nd, i * 8 + 2), half(&nd, i * 8 + 4), half(&nd, i * 8 + 6));
+            let px = |v: [f32; 3]| [(v[0].clamp(0.0, 1.0) * 255.0) as u8, (v[1].clamp(0.0, 1.0) * 255.0) as u8, (v[2].clamp(0.0, 1.0) * 255.0) as u8, 255];
+            let (nv, dv, sv) = if cov > 0.0 {
+                // (octahedral decode, as shared.glsl octDecode)
+                let mut v = glam::Vec3::new(ex, 1.0 - ex.abs() - ey.abs(), ey);
+                if v.y < 0.0 {
+                    let sx = if v.x >= 0.0 { 1.0 } else { -1.0 };
+                    let sz = if v.z >= 0.0 { 1.0 } else { -1.0 };
+                    (v.x, v.z) = ((1.0 - v.z.abs()) * sx, (1.0 - v.x.abs()) * sz);
+                }
+                let v = v.normalize_or_zero() * 0.5 + 0.5;
+                let d = dz; // (a plant's bake.rgen: 1.05 - t / R, so near is light)
+                let k = vis[i * 4 + 2] as f32 / 255.0;
+                (px([v.x, v.y, v.z]), px([d, d, d]), px([k, k, k]))
+            } else {
+                ([0, 0, 0, 255], [0, 0, 0, 255], [0, 0, 0, 255])
+            };
+            normal[i * 4..i * 4 + 4].copy_from_slice(&nv);
+            depth[i * 4..i * 4 + 4].copy_from_slice(&dv);
+            sky[i * 4..i * 4 + 4].copy_from_slice(&sv);
+        }
+        let mut px = albedo;
+        for p in px.chunks_mut(4) {
+            for c in p.iter_mut().take(3) {
+                *c = ((*c as f32) * 2.2).min(255.0) as u8;
+            }
+            p[3] = 255;
+        }
+        for (name, data) in [("albedo", &px), ("normal", &normal), ("depth", &depth), ("sky", &sky)] {
+            let path = format!("{prefix}_{name}.png");
+            crate::save_png(&path, size[0], size[1], data)?;
+            println!("wrote {path}");
+        }
+        Ok(())
+    }
+
+    /// Level 0 of a bake scratch image, read back (`bpp` bytes a texel).
+    fn read_scratch(&self, img: &Image, size: [u32; 2], bpp: u64) -> Result<Vec<u8>> {
+        let n = size[0] as u64 * size[1] as u64 * bpp;
+        let mut buf = self.gpu.create_buffer(n, vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "dump")?;
         let layers = vk::ImageSubresourceLayers { aspect_mask: vk::ImageAspectFlags::COLOR, mip_level: 0, base_array_layer: 0, layer_count: 1 };
         let region = vk::BufferImageCopy {
             image_subresource: layers,
@@ -2639,22 +2703,9 @@ impl Renderer {
             self.gpu.memory_barrier(cb, vk::PipelineStageFlags2::ALL_COMMANDS, vk::AccessFlags2::SHADER_WRITE, vk::PipelineStageFlags2::TRANSFER, vk::AccessFlags2::TRANSFER_READ);
             self.gpu.device.cmd_copy_image_to_buffer(cb, img.raw, vk::ImageLayout::GENERAL, buf.raw, &[region]);
         })?;
-        let mut px = buf.mapped()[..(n * 4) as usize].to_vec();
-        for p in px.chunks_mut(4) {
-            for c in p.iter_mut().take(3) {
-                *c = ((*c as f32) * 2.2).min(255.0) as u8;
-            }
-            p[3] = 255;
-        }
+        let px = buf.mapped()[..n as usize].to_vec();
         self.gpu.destroy_buffer(&mut buf);
-        let path = format!("{prefix}_albedo.png");
-        let file = std::io::BufWriter::new(std::fs::File::create(&path)?);
-        let mut enc = png::Encoder::new(file, size[0], size[1]);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        enc.write_header()?.write_image_data(&px)?;
-        println!("wrote {path}");
-        Ok(())
+        Ok(px)
     }
 
     /// Every plant is always an impostor primitive of its cluster BLAS (static). Plants near the
@@ -3476,7 +3527,7 @@ impl Renderer {
             // z: smooth tree thinning on (Globals.cloud.z; globe.rchit's canopy colour follows it)
             gg.addr = [a as u32, (a >> 32) as u32, (g.cloud[2] > 0.5) as u32, 0];
             gg.params[1] = self.lod_frame as f32;
-            gg.params[2] = g.iparams[1] as f32;
+            gg.params[2] = if lit_view(g.iparams[1]) { 0.0 } else { g.iparams[1] as f32 };
             gg.params[3] = f32::from_bits(self.ground_layers);
             gg.misc = [
                 g.cam_fwd[3],
@@ -3562,7 +3613,7 @@ impl Renderer {
                     vk::PipelineStageFlags2::COMPUTE_SHADER,
                     vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE,
                 );
-                let push: [u32; 4] = [(rw as f32 / w as f32).to_bits(), (w as f32 / h as f32).to_bits(), (globals.params[2] * self.fade).to_bits(), (globals.iparams[1] == 0) as u32];
+                let push: [u32; 4] = [(rw as f32 / w as f32).to_bits(), (w as f32 / h as f32).to_bits(), (globals.params[2] * self.fade).to_bits(), (lit_view(globals.iparams[1])) as u32];
                 d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, self.facet_pipe);
                 d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, self.resolve_layout, 0, &[self.facet_set], &[]);
                 d.cmd_push_constants(cb, self.resolve_layout, vk::ShaderStageFlags::COMPUTE, 0, bytemuck::cast_slice(&push));
@@ -3611,7 +3662,7 @@ impl Renderer {
                     vk::PipelineStageFlags2::COMPUTE_SHADER,
                     vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE,
                 );
-                let push: [u32; 4] = [1.0f32.to_bits(), 1.0f32.to_bits(), (globals.params[2] * self.fade).to_bits(), (globals.iparams[1] == 0) as u32];
+                let push: [u32; 4] = [1.0f32.to_bits(), 1.0f32.to_bits(), (globals.params[2] * self.fade).to_bits(), (lit_view(globals.iparams[1])) as u32];
                 d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, self.resolve_pipe);
                 d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, self.resolve_layout, 0, &[self.dlss_resolve_set], &[]);
                 d.cmd_push_constants(cb, self.resolve_layout, vk::ShaderStageFlags::COMPUTE, 0, bytemuck::cast_slice(&push));
@@ -3646,7 +3697,7 @@ impl Renderer {
                 (rw as f32 / w as f32).to_bits(),
                 1.0f32.to_bits(), // history is already an average
                 (globals.params[2] * self.fade).to_bits(),
-                (globals.iparams[1] == 0) as u32,
+                (lit_view(globals.iparams[1])) as u32,
             ];
             d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, self.resolve_pipe);
             d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, self.resolve_layout, 0, &[self.resolve_sets[p]], &[]);
@@ -3662,7 +3713,7 @@ impl Renderer {
                 vk::PipelineStageFlags2::COMPUTE_SHADER,
                 vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE,
             );
-            let sharp = [if globals.iparams[1] == 0 { self.sharpness } else { 0.0 }];
+            let sharp = [if lit_view(globals.iparams[1]) { self.sharpness } else { 0.0 }];
             d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, self.sharpen_pipe);
             d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, self.sharpen_layout, 0, &[self.sharpen_set], &[]);
             d.cmd_push_constants(cb, self.sharpen_layout, vk::ShaderStageFlags::COMPUTE, 0, bytemuck::cast_slice(&sharp));
