@@ -1035,6 +1035,7 @@ impl App {
             // (--view-opts: this view's own settings)
             let view_lon = v[1] as f64;
             s.seq_view = 0;
+            s.r.prof_skip = None;
             s.colour = std::env::var("SI_COLOUR").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
             for (k, v) in self.args.view_opts.get(view).cloned().unwrap_or_default() {
                 match k.as_str() {
@@ -1056,6 +1057,7 @@ impl App {
                     "wind" => self.args.wind = v.parse().ok(),
                     "move" => self.args.bench_move = v.parse().unwrap_or(0.0),
                     "mask" => s.r.set_mesh_mask(v != "0"),
+                    "skip" => s.r.prof_skip = v.parse().ok(),
                     "ser" if v == "auto" => s.r.set_ser_auto(true),
                     "count" => s.r.set_counting(v != "0")?,
                     "ser" => {
@@ -1822,7 +1824,16 @@ impl App {
                 s.weather_off[1][0].to_radians() as f32,
                 s.weather_off[1][1].to_radians() as f32,
             ],
-            weather_d: [if s.weather_shift < 1.0 { let t = s.weather_shift; t * t * (3.0 - 2.0 * t) } else { 0.0 }, s.weather_mix, 0.0, 0.0],
+            // (z: the ground under the camera, m over the sea; w: 1 on the globe, where the sky dome is made, skydome.glsl)
+            weather_d: [
+                if s.weather_shift < 1.0 { let t = s.weather_shift; t * t * (3.0 - 2.0 * t) } else { 0.0 },
+                s.weather_mix,
+                match (s.geo.as_ref(), s.r.globe.as_ref()) {
+                    (Some(geo), Some(scene)) => (globe::tiles::ground_radius(&scene.terrain, geo.ecef) - globe::tiles::R_EARTH) as f32,
+                    _ => 0.0,
+                },
+                s.geo.is_some() as u32 as f32,
+            ],
             weather_b: {
                 let q = match s.geo.as_ref() {
                     Some(geo) => globe::micro::on_ground(geo.ecef),

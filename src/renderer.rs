@@ -826,6 +826,8 @@ pub struct Renderer {
     prof_clock: bool,
     /// the last captured frame's census of the TLAS (census_line)
     pub census: String,
+    /// --view-opts skip=N: main.rgen's profiling switch for this view (else SI_PROF_SKIP)
+    pub prof_skip: Option<u32>,
     pub profile: Profile,
     pub world: World,
     pub pack: TreePack,
@@ -884,6 +886,10 @@ pub struct Renderer {
     /// a compound eye's picture (facet.comp): this frame's rays -> the display image
     facet_pipe: vk::Pipeline,
     facet_set: vk::DescriptorSet,
+    /// the sky dome (skydome.comp, skydome.glsl): this frame's sky through the clouds, for the sky light
+    sky_dome: Image,
+    dome_pipe: vk::Pipeline,
+    dome_set: vk::DescriptorSet,
     /// Globe mode: the streamed terrain and trees.
     pub globe: Option<crate::globe::scene::GlobeScene>,
     /// Placeholders for the globe bindings when not in globe mode.
@@ -1526,6 +1532,8 @@ impl Renderer {
             b(38, vk::DescriptorType::COMBINED_IMAGE_SAMPLER, 1, rt_all),
             // SI_PROF_CLOCK counters (shaders/prof.glsl)
             b(40, vk::DescriptorType::STORAGE_BUFFER, 1, rt_all),
+            // the sky dome (skydome.glsl)
+            b(41, vk::DescriptorType::COMBINED_IMAGE_SAMPLER, 1, rt_all),
         ];
         let set_layout = unsafe {
             gpu.device.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)?
@@ -1591,11 +1599,11 @@ impl Renderer {
             vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_BUFFER, descriptor_count: 30 },
             vk::DescriptorPoolSize {
                 ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
-                descriptor_count: 2 * (4 * nvar + (crate::textures::SPECIES_SLOTS * MAX_SPECIES) as u32 + MAX_GROUND_TEX as u32 + 1 + OCEAN_TEX as u32 + 2 + 3) + 16,
+                descriptor_count: 2 * (4 * nvar + (crate::textures::SPECIES_SLOTS * MAX_SPECIES) as u32 + MAX_GROUND_TEX as u32 + 1 + OCEAN_TEX as u32 + 2 + 3 + 1) + 24,
             },
         ];
         let desc_pool = unsafe {
-            gpu.device.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().pool_sizes(&pool_sizes).max_sets(12), None)?
+            gpu.device.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().pool_sizes(&pool_sizes).max_sets(14), None)?
         };
         let sets = unsafe {
             gpu.device
@@ -1654,6 +1662,15 @@ impl Renderer {
         let resolve_pipe = compute_pipe(spv!("resolve.comp"), resolve_layout)?;
         // (a compound eye's picture in its place: facet.comp, optics.glsl)
         let facet_pipe = compute_pipe(spv!("facet.comp"), resolve_layout)?;
+        // (the sky dome: a pass of its own on the resolve passes' layout, which has the clouds' textures)
+        let dome_pipe = compute_pipe(spv!("skydome.comp"), resolve_layout)?;
+        let dome_set = unsafe {
+            gpu.device.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(desc_pool).set_layouts(&[resolve_set_layout]))?[0]
+        };
+        let sky_dome = gpu.create_image(128, 128, 1, vk::Format::R16G16B16A16_SFLOAT, vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED, "sky dome")?;
+        gpu.one_time(|cb| {
+            gpu.image_barrier(cb, sky_dome.raw, vk::ImageLayout::UNDEFINED, vk::ImageLayout::GENERAL, vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE, vk::PipelineStageFlags2::ALL_COMMANDS, vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE)
+        })?;
         let facet_set = unsafe {
             gpu.device.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(desc_pool).set_layouts(&[resolve_set_layout]))?[0]
         };
@@ -1844,6 +1861,7 @@ impl Renderer {
             prof_mask,
             counting: prof_clock,
             census: String::new(),
+            prof_skip: None,
             profile: Profile::default(),
             world,
             pack,
@@ -1885,6 +1903,9 @@ impl Renderer {
             resolve_pipe,
             facet_pipe,
             facet_set,
+            sky_dome,
+            dome_pipe,
+            dome_set,
             globe: None,
             globe_dummy: None,
             globe_view: None,
@@ -2379,6 +2400,7 @@ impl Renderer {
         let ac_tex = tex(&self.ac_tex, 3);
         let ac_mats = buf(&self.ac_mats);
         let prof = buf(&self.prof_buf);
+        let dome = [vk::DescriptorImageInfo::default().sampler(self.mat_sampler).image_view(self.sky_dome.view).image_layout(vk::ImageLayout::GENERAL)];
         let sampled = |pick: fn(&BcAtlas) -> vk::ImageView| -> Vec<vk::DescriptorImageInfo> {
             (0..MAX_VARIANTS)
                 .map(|i| {
@@ -2425,6 +2447,7 @@ impl Renderer {
             w(38, vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&globe_weather),
             w(39, vk::DescriptorType::STORAGE_BUFFER).buffer_info(&globe_roads),
             w(40, vk::DescriptorType::STORAGE_BUFFER).buffer_info(&prof),
+            w(41, vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&dome),
         ];
         let gbuf = [img(self.tg.viewz.view), img(self.tg.motion.view), img(self.tg.nrm.view), img(self.tg.diff.view), img(self.tg.spec.view)];
         for (k, info) in gbuf.iter().enumerate() {
@@ -3303,7 +3326,7 @@ impl Renderer {
             };
             let tex = |v: vk::ImageView| [vk::DescriptorImageInfo::default().sampler(self.mat_sampler).image_view(v).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
             let (elev, shape, detail, weather) = (tex(globe_elev), tex(self.cloud_noise[0].view), tex(self.cloud_noise[1].view), tex(globe_weather));
-            for set in [self.resolve_sets[0], self.resolve_sets[1], self.dlss_resolve_set, self.facet_set] {
+            for set in [self.resolve_sets[0], self.resolve_sets[1], self.dlss_resolve_set, self.facet_set, self.dome_set] {
                 let s = |binding: u32, i: &'_ [vk::DescriptorImageInfo; 1]| vk::WriteDescriptorSet::default().dst_set(set).dst_binding(binding).descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(unsafe { &*(i as *const _) });
                 let writes = [
                     vk::WriteDescriptorSet::default().dst_set(set).dst_binding(2).descriptor_type(vk::DescriptorType::STORAGE_IMAGE).image_info(&depth),
@@ -3315,6 +3338,11 @@ impl Renderer {
                 ];
                 unsafe { self.gpu.device.update_descriptor_sets(&writes, &[]) };
             }
+        }
+        {
+            let dome = [vk::DescriptorImageInfo::default().image_view(self.sky_dome.view).image_layout(vk::ImageLayout::GENERAL)];
+            let writes = [vk::WriteDescriptorSet::default().dst_set(self.dome_set).dst_binding(0).descriptor_type(vk::DescriptorType::STORAGE_IMAGE).image_info(&dome)];
+            unsafe { self.gpu.device.update_descriptor_sets(&writes, &[]) };
         }
         let (fsrc, fdst) = (info(&self.tg.cur), info(&self.out_img));
         let writes = [0u32, 1].map(|bnd| {
@@ -3570,7 +3598,7 @@ census: impostor plants {} in {} tiles ({} in the {} tiles touching the view): {
         };
         // Profiling switch (main.rgen), bits: SI_PROF_SKIP=1 no sun shadow rays, 2 no AO rays, 4 no
         // traced sky light, 8 no clouds in the view, 16 none in reflections, 32 no cloud shadows.
-        g.params[0] = std::env::var("SI_PROF_SKIP").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0) as f32;
+        g.params[0] = self.prof_skip.or_else(|| std::env::var("SI_PROF_SKIP").ok().and_then(|v| v.parse::<u32>().ok())).unwrap_or(0) as f32;
         let dlss = self.dlss_mode.is_some();
         if dlss {
             g.iparams[0] = 0; // no still-camera accumulation: DLSS keeps its own history (and needs the Halton jitter)
@@ -3934,6 +3962,13 @@ census: impostor plants {} in {} tiles ({} in the {} tiles touching the view): {
                 self.tlas.cmd_build(&self.gpu, cb, self.insts.len() as u32, windy);
                 self.tlas_dirty = false;
                 self.tlas_blown = windy;
+            }
+            if self.globe.is_some() {
+                // the sky dome, for this frame's sky light (skydome.comp)
+                d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, self.dome_pipe);
+                d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, self.resolve_layout, 0, &[self.dome_set], &[]);
+                d.cmd_dispatch(cb, self.sky_dome.width.div_ceil(8), self.sky_dome.height.div_ceil(8), 1);
+                self.gpu.memory_barrier(cb, vk::PipelineStageFlags2::COMPUTE_SHADER, vk::AccessFlags2::SHADER_WRITE, vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR, vk::AccessFlags2::SHADER_READ);
             }
             d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::ALL_COMMANDS, qp, 3);
             self.gpu.memory_barrier(
