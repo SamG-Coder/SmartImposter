@@ -57,7 +57,7 @@ void main() {
     // (that was a guess, and olive needles, a spruce's at g/r 0.85-0.95, fell under it: 77% of a
     // spruce stand's texels at Yosemite took none of the look. The bake knows which rays met a
     // leaf: the visibility atlas's fourth channel, bake.rgen.)
-    float leafiness = solid ? 0.0 : foliageOnly ? 1.0 : unpackUnorm4x8(hit.vis).w;
+    float leafiness = solid ? 0.0 : foliageOnly ? 1.0 : (colourDbg() & 32u) != 0u ? smoothstep(0.85, 1.0, alb.g / max(alb.r, 1e-4)) : unpackUnorm4x8(hit.vis).w; // (colour=32: the old guess, to compare)
     // Winter (the snow scene; on the globe the plants of snowed-in land, forest.rs look()):
     // 7 = an evergreen in the cold (and rocks and logs: snow lies on them), 8 = a broadleaf that
     // has dropped its leaves (impostor.rint lets most of its crown through: what is left of it
