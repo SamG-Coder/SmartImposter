@@ -414,6 +414,11 @@ impl Roads {
                             return;
                         }
                     }
+                    // (a --shot waits for the layout of what is on the disk, not for the network:
+                    // said before the fetch too, which can take two minutes. Said only after it, a
+                    // shot at the Red Centre held 400 frames for a tile that came in 39 s with no
+                    // way in it.)
+                    busy.store(dirty, std::sync::atomic::Ordering::Relaxed);
                     // then one missing tile from the network, the nearest (this takes its time)
                     let online = std::env::var("SI_ROADS").map(|v| v != "offline").unwrap_or(true);
                     // (the nearest missing tile, again and again: it is the one under the camera)
