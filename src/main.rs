@@ -1006,6 +1006,9 @@ impl App {
             s.r.reset_taa();
             s.frame_times.clear();
             s.r.profile = Default::default();
+            // (SI_PROF_FRAMES: each view is held and timed on its own once it has settled; the
+            // views after the first were timed over every frame since the jump, loading included)
+            s.prof_held = 0;
         }
         if s.r.need_resize {
             let sz = s.window.inner_size();
@@ -1876,6 +1879,9 @@ impl App {
                     );
                 }
                 println!("{}", s.r.profile.line());
+                if !s.r.census.is_empty() {
+                    println!("{}", s.r.census);
+                }
                 if std::env::var("SI_MEM").is_ok() {
                     print!("{}", s.r.gpu.memory_report());
                 }

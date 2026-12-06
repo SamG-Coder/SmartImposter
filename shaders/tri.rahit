@@ -18,6 +18,13 @@ layout(set = 0, binding = 16) uniform sampler2D groundTex[MAX_GROUND_TEX]; // (t
 #include "lawnh.glsl"
 #include "micro.glsl"
 #include "animals.glsl"
+#ifdef PROF
+#include "prof.glsl"
+uint64_t profT0;
+void profStop() { profAddDirect((gl_IncomingRayFlagsEXT & gl_RayFlagsTerminateOnFirstHitEXT) != 0u ? P_AHITS_T : P_AHIT_T, profNow() - profT0); }
+// (a hit ignored ends the shader there: its time is counted first)
+#define ignoreIntersectionEXT { profStop(); profAddDirect(P_AHIT_IGN, 1ul); ignoreIntersectionEXT; }
+#endif
 
 void main() {
     MeshInfo m = meshes[gl_InstanceCustomIndexEXT & 0x7FFu];
@@ -111,3 +118,16 @@ void main() {
     float f = meshFade(g, distance(g.camPos.xyz, ii.center) / imps[instVariant(ii.data)].lodScale);
     if (lodRand(g, ii.data & 0xFFFFFFu, 1u) >= f) ignoreIntersectionEXT;
 }
+
+#ifdef PROF
+// (build.rs compiles this variant with -Dmain=userMain)
+#undef main
+void main() {
+    profT0 = profNow();
+    profAddDirect((gl_IncomingRayFlagsEXT & gl_RayFlagsTerminateOnFirstHitEXT) != 0u ? P_AHITS_N : P_AHIT_N, 1ul);
+    uint f = meshes[gl_InstanceCustomIndexEXT & 0x7FFu].flags;
+    profAddDirect((f & 2u) != 0u ? P_AHIT_GRASS : (f & 1u) != 0u ? P_AHIT_ALPHA : P_AHIT_BAND, 1ul);
+    userMain();
+    profStop();
+}
+#endif

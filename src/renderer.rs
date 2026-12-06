@@ -555,10 +555,13 @@ struct RtPipeline {
 }
 
 /// Per-pass GPU times and CPU times (ms), summed over the frames since the last reset.
-#[derive(Default, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Profile {
-    /// TLAS build, ray tracing (main.rgen + hit shaders), denoise/TAA + resolve, sharpen + blit
-    pub gpu: [f64; 4],
+    /// streamed uploads and BLAS builds, wind.comp, TLAS build, ray tracing (main.rgen + hit
+    /// shaders), denoiser (DLSS RR or TAA), resolve, sharpen + blit
+    pub gpu: [f64; 7],
+    /// SI_PROF_CLOCK: the shaders' counters (shaders/prof.glsl), summed over the frames
+    pub clock: [u64; PROF_SLOTS],
     /// update_instances (LOD + instance list), command recording + submit, waiting for the GPU
     pub cpu_lod: f64,
     /// parts of cpu_lod: LOD state loop, instance list build, upload to the mapped buffers
@@ -573,15 +576,35 @@ pub struct Profile {
     pub globe_max: [f64; 5],
 }
 
+impl Default for Profile {
+    fn default() -> Self {
+        Profile {
+            gpu: [0.0; 7],
+            clock: [0; PROF_SLOTS],
+            cpu_lod: 0.0,
+            cpu_lod_parts: [0.0; 3],
+            rebuilds: 0,
+            cpu_record: 0.0,
+            cpu_wait: 0.0,
+            frames: 0,
+            globe: [0.0; 5],
+            globe_max: [0.0; 5],
+        }
+    }
+}
+
 impl Profile {
     pub fn line(&self) -> String {
         let n = self.frames.max(1) as f64;
         format!(
-            "gpu: tlas {:.2} | trace {:.2} | denoise+resolve {:.2} | sharpen+blit {:.2} = {:.2} ms; cpu: lod {:.2} (states {:.2}, list {:.2}, upload {:.2}, {} rebuilds) | record {:.2} | wait {:.2} ms ({} frames)",
+            "gpu: stream {:.2} | wind {:.2} | tlas {:.2} | trace {:.2} | denoise {:.2} | resolve {:.2} | sharpen+blit {:.2} = {:.2} ms; cpu: lod {:.2} (states {:.2}, list {:.2}, upload {:.2}, {} rebuilds) | record {:.2} | wait {:.2} ms ({} frames)",
             self.gpu[0] / n,
             self.gpu[1] / n,
             self.gpu[2] / n,
             self.gpu[3] / n,
+            self.gpu[4] / n,
+            self.gpu[5] / n,
+            self.gpu[6] / n,
             self.gpu.iter().sum::<f64>() / n,
             self.cpu_lod / n,
             self.cpu_lod_parts[0] / n,
@@ -599,9 +622,73 @@ impl Profile {
 globe cpu ms: {}", parts.join(" | "))
         } else {
             String::new()
+        } + &self.clock_lines()
+    }
+
+    /// SI_PROF_CLOCK: where the trace's thread time goes (shaders/prof.glsl), as shares of the
+    /// ray generation shader's clock and as ms of the measured trace time by that share.
+    fn clock_lines(&self) -> String {
+        let c = &self.clock;
+        if c[0] == 0 {
+            return String::new();
         }
+        let n = self.frames.max(1) as f64;
+        let tot = c[0] as f64;
+        let trace = self.gpu[3] / n;
+        let sh = |k: usize| format!("{:.1}% ({:.2} ms)", 100.0 * c[k] as f64 / tot, trace * c[k] as f64 / tot);
+        let per = |k: usize| c[k] as f64 / n;
+        let names = [
+            (1, "primary trace"), (2, "SER reorder"), (3, "primary hit shading"), (15, "drops/micro/craft rays"), (4, "sun shadow"), (5, "AO rays"),
+            (6, "other shadow rays"), (7, "reflection rays"), (8, "clouds in view"), (9, "sky light clouds"), (10, "cloud shadow"), (11, "clouds in reflections"), (12, "rain veil"),
+        ];
+        let listed: u64 = names.iter().map(|&(k, _)| c[k]).sum();
+        let mut out = format!("\nclock: raygen {:.0} thread-ms/frame over {:.2} M pixels ({:.1}% sky); ", tot / n / 1e6, per(13) / 1e6, 100.0 * c[14] as f64 / c[13].max(1) as f64);
+        out += &names.iter().map(|&(k, name)| format!("{name} {}", sh(k))).collect::<Vec<_>>().join(" | ");
+        out += &format!(" | rest of shading {}", {
+            let r = c[0].saturating_sub(listed) as f64;
+            format!("{:.1}% ({:.2} ms)", 100.0 * r / tot, trace * r / tot)
+        });
+        let hs = |t: usize, k: usize, name: &str| {
+            format!("{name} {:.2} M calls, {:.0} ns each, {} of raygen", per(k) / 1e6, c[t] as f64 / c[k].max(1) as f64, sh(t))
+        };
+        out += &format!(
+            "\nclock hits: {} [{:.2} M hits] | shadow-type rays: {} [{:.2} M hits] | {} [grass {:.2} M, alpha cards {:.2} M, band {:.2} M; {:.2} M ignored] | shadow-type: {} | {} | {} | {} | {:.2} M misses",
+            hs(16, 17, "impostor.rint"),
+            per(20) / 1e6,
+            hs(18, 19, "impostor.rint"),
+            per(34) / 1e6,
+            hs(21, 22, "tri.rahit"),
+            per(35) / 1e6,
+            per(36) / 1e6,
+            per(37) / 1e6,
+            per(25) / 1e6,
+            hs(23, 24, "tri.rahit"),
+            hs(26, 27, "tri.rchit"),
+            hs(28, 29, "globe.rchit"),
+            hs(30, 31, "impostor.rchit"),
+            per(32) / 1e6
+        );
+        out += &format!(
+            "
+clock rint exits (all rays): mesh draws it {:.2} M | road {:.2} M | dissolve to mesh {:.2} M | draw distance {:.2} M | thinning {:.2} M | outside its box {:.2} M | marched {:.2} M",
+            per(38) / 1e6,
+            per(39) / 1e6,
+            per(40) / 1e6,
+            per(41) / 1e6,
+            per(42) / 1e6,
+            per(43) / 1e6,
+            (per(17) + per(19) - (38..44).map(per).sum::<f64>()) / 1e6
+        );
+        out
     }
 }
+
+/// GPU timestamps per frame (Profile::gpu has one fewer: the spans between them)
+const TIMESTAMPS: u32 = 8;
+
+/// SI_PROF_CLOCK counters (shaders/prof.glsl PROF_SLOTS, PROF_COPIES)
+pub const PROF_SLOTS: usize = 48;
+const PROF_COPIES: usize = 64;
 
 #[derive(Default, Clone, Copy)]
 pub struct FrameStats {
@@ -706,6 +793,13 @@ pub struct Renderer {
     acquire_sem: vk::Semaphore,
     query_pool: vk::QueryPool,
     queries_pending: bool,
+    /// SI_PROF_CLOCK: the shaders' counters (shaders/prof.glsl), read back after each frame
+    prof_buf: Buffer,
+    /// (the counters live in video memory, atomics over the bus stalled the GPU; copied here)
+    prof_read: Buffer,
+    prof_clock: bool,
+    /// the last captured frame's census of the TLAS (census_line)
+    pub census: String,
     pub profile: Profile,
     pub world: World,
     pub pack: TreePack,
@@ -845,16 +939,19 @@ fn upload_mesh(gpu: &Gpu, m: &MeshData) -> Result<MeshGpu> {
     })
 }
 
-fn create_rt_pipeline(gpu: &Gpu, layout: vk::PipelineLayout, rgen: &[u8]) -> Result<RtPipeline> {
+fn create_rt_pipeline(gpu: &Gpu, layout: vk::PipelineLayout, rgen: &[u8], prof: u32) -> Result<RtPipeline> {
+    // (prof: the SI_PROF_CLOCK variants of the hit shaders, shaders/prof.glsl)
+    // (bits: 2 the intersection, 4 the any-hit, 8 the closest-hit shaders)
+    let pick = |bit: u32, plain: &[u8], counted: &'static [u8]| if prof & bit != 0 { counted.to_vec() } else { plain.to_vec() };
     let modules = [
         gpu.shader_module(rgen)?,
         gpu.shader_module(spv!("miss.rmiss"))?,
         gpu.shader_module(spv!("shadow.rmiss"))?,
-        gpu.shader_module(spv!("tri.rchit"))?,
-        gpu.shader_module(spv!("impostor.rint"))?,
-        gpu.shader_module(spv!("impostor.rchit"))?,
-        gpu.shader_module(spv!("tri.rahit"))?,
-        gpu.shader_module(spv!("globe.rchit"))?,
+        gpu.shader_module(&pick(8, spv!("tri.rchit"), spv!("tri_prof.rchit")))?,
+        gpu.shader_module(&pick(2, spv!("impostor.rint"), spv!("impostor_prof.rint")))?,
+        gpu.shader_module(&pick(8, spv!("impostor.rchit"), spv!("impostor_prof.rchit")))?,
+        gpu.shader_module(&pick(4, spv!("tri.rahit"), spv!("tri_prof.rahit")))?,
+        gpu.shader_module(&pick(8, spv!("globe.rchit"), spv!("globe_prof.rchit")))?,
         gpu.shader_module(spv!("aircraft.rchit"))?,
         gpu.shader_module(spv!("aircraft.rahit"))?,
     ];
@@ -1389,6 +1486,8 @@ impl Renderer {
             b(39, vk::DescriptorType::STORAGE_BUFFER, 1, rt_all),
             // the globe's weather map (clouds.glsl weatherAt)
             b(38, vk::DescriptorType::COMBINED_IMAGE_SAMPLER, 1, rt_all),
+            // SI_PROF_CLOCK counters (shaders/prof.glsl)
+            b(40, vk::DescriptorType::STORAGE_BUFFER, 1, rt_all),
         ];
         let set_layout = unsafe {
             gpu.device.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)?
@@ -1451,7 +1550,7 @@ impl Renderer {
             vk::DescriptorPoolSize { ty: vk::DescriptorType::ACCELERATION_STRUCTURE_KHR, descriptor_count: 2 },
             vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_IMAGE, descriptor_count: 72 },
             vk::DescriptorPoolSize { ty: vk::DescriptorType::UNIFORM_BUFFER, descriptor_count: 16 },
-            vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_BUFFER, descriptor_count: 28 },
+            vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_BUFFER, descriptor_count: 30 },
             vk::DescriptorPoolSize {
                 ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
                 descriptor_count: 2 * (4 * nvar + (crate::textures::SPECIES_SLOTS * MAX_SPECIES) as u32 + MAX_GROUND_TEX as u32 + 1 + OCEAN_TEX as u32 + 2 + 3) + 16,
@@ -1465,13 +1564,28 @@ impl Renderer {
                 .allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(desc_pool).set_layouts(&[set_layout, set_layout]))?
         };
 
-        let main_pipe = if gpu.ser {
-            println!("Shader Execution Reordering on");
-            create_rt_pipeline(&gpu, pipe_layout, spv!("main_ser.rgen"))?
-        } else {
-            create_rt_pipeline(&gpu, pipe_layout, spv!("main.rgen"))?
+        // SI_PROF_CLOCK=mask: which shaders count (1 ray generation, 2 intersection, 4 any-hit,
+        // 8 closest-hit; 15 all)
+        let prof_mask = std::env::var("SI_PROF_CLOCK").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+        let prof_clock = prof_mask != 0;
+        if prof_clock {
+            println!("SI_PROF_CLOCK: the counting variants of the ray tracing shaders (shaders/prof.glsl)");
+        }
+        let main_pipe = match (gpu.ser, prof_clock) {
+            (true, false) => {
+                println!("Shader Execution Reordering on");
+                create_rt_pipeline(&gpu, pipe_layout, spv!("main_ser.rgen"), 0)?
+            }
+            (true, true) => create_rt_pipeline(&gpu, pipe_layout, if prof_mask & 1 != 0 { spv!("main_ser_prof.rgen") } else { spv!("main_ser.rgen") }, prof_mask)?,
+            (false, false) => create_rt_pipeline(&gpu, pipe_layout, spv!("main.rgen"), 0)?,
+            (false, true) => create_rt_pipeline(&gpu, pipe_layout, if prof_mask & 1 != 0 { spv!("main_prof.rgen") } else { spv!("main.rgen") }, prof_mask)?,
         };
-        let bake_pipe = create_rt_pipeline(&gpu, pipe_layout, spv!("bake.rgen"))?;
+        let bake_pipe = create_rt_pipeline(&gpu, pipe_layout, spv!("bake.rgen"), 0)?;
+        let prof_bytes = (PROF_SLOTS * PROF_COPIES * 8) as u64;
+        let prof_buf = gpu.create_buffer(prof_bytes, vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuOnly, "prof counters")?;
+        let mut prof_read = gpu.create_buffer(prof_bytes, vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "prof readback")?;
+        prof_read.mapped().fill(0);
+        gpu.one_time(|cb| unsafe { gpu.device.cmd_fill_buffer(cb, prof_buf.raw, 0, vk::WHOLE_SIZE, 0) })?;
 
         // ---- supersampling resolve (render resolution HDR -> display resolution)
         // (2, 3 and the clouds' textures: the rain close to the eye, resolve.comp)
@@ -1582,7 +1696,7 @@ impl Renderer {
         let fence = unsafe { gpu.device.create_fence(&vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED), None)? };
         let acquire_sem = unsafe { gpu.device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)? };
         let query_pool = unsafe {
-            gpu.device.create_query_pool(&vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(5), None)?
+            gpu.device.create_query_pool(&vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(TIMESTAMPS), None)?
         };
         let lod_state = vec![Lod::Impostor; world.trees.len()];
         let (clusters, max_lod_scale) = Self::build_clusters(&gpu, &world, &pack, &catalog, blas[pack.meshes.len()].addr)?;
@@ -1670,6 +1784,10 @@ impl Renderer {
             acquire_sem,
             query_pool,
             queries_pending: false,
+            prof_buf,
+            prof_read,
+            prof_clock,
+            census: String::new(),
             profile: Profile::default(),
             world,
             pack,
@@ -2079,6 +2197,7 @@ impl Renderer {
         let ground_tex = tex(&self.ground_tex, MAX_GROUND_TEX);
         let ac_tex = tex(&self.ac_tex, 3);
         let ac_mats = buf(&self.ac_mats);
+        let prof = buf(&self.prof_buf);
         let sampled = |pick: fn(&BcAtlas) -> vk::ImageView| -> Vec<vk::DescriptorImageInfo> {
             (0..MAX_VARIANTS)
                 .map(|i| {
@@ -2124,6 +2243,7 @@ impl Renderer {
             w(37, vk::DescriptorType::STORAGE_BUFFER).buffer_info(&ac_mats),
             w(38, vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&globe_weather),
             w(39, vk::DescriptorType::STORAGE_BUFFER).buffer_info(&globe_roads),
+            w(40, vk::DescriptorType::STORAGE_BUFFER).buffer_info(&prof),
         ];
         let gbuf = [img(self.tg.viewz.view), img(self.tg.motion.view), img(self.tg.nrm.view), img(self.tg.diff.view), img(self.tg.spec.view)];
         for (k, info) in gbuf.iter().enumerate() {
@@ -3164,6 +3284,63 @@ impl Renderer {
     }
 
     /// Render one frame. With `capture`, the tonemapped output is returned as RGBA8.
+    /// What the TLAS holds this frame, by kind, and how much of it is inside the view (the
+    /// camera's frustum; a mesh part by its plant's bounding sphere, a tree tile by its own).
+    fn census_line(&self, g: &Globals) -> String {
+        let (fwd, right, up) = (Vec3::from_slice(&g.cam_fwd[..3]), Vec3::from_slice(&g.cam_right[..3]), Vec3::from_slice(&g.cam_up[..3]));
+        let (tx, ty) = (g.cam_right[3], g.cam_up[3]);
+        let seen = move |c: Vec3, r: f32| {
+            let (x, y, z) = (c.dot(right), c.dot(up), c.dot(fwd));
+            z > -r && x.abs() <= z * tx + r * (1.0 + tx * tx).sqrt() && y.abs() <= z * ty + r * (1.0 + ty * ty).sqrt()
+        };
+        let kinds = crate::globe::scene::KINDS;
+        // by hit group: 0 opaque triangles, 1 impostor boxes, 2 any-hit triangles, 3 globe terrain, 4 aircraft
+        let mut by_sbt = [0usize; 5];
+        let mut parts = [[[0usize; 2]; 7]; 2]; // [opaque, any-hit][kind][all, in view]
+        let mut other = 0usize;
+        for (k, i) in self.insts.iter().enumerate() {
+            let sbt = (i.instance_shader_binding_table_record_offset_and_flags.low_24() as usize).min(4);
+            by_sbt[sbt] += 1;
+            let d = self.inst_data.get(k);
+            match (d, self.globe.as_ref()) {
+                (Some(d), Some(scene)) if d.center[1] > -1e8 && (sbt == 0 || sbt == 2) => {
+                    let kind = scene.kind((d.data >> INST_VARIANT_SHIFT) as usize).min(6);
+                    let a = (sbt == 2) as usize;
+                    parts[a][kind][0] += 1;
+                    parts[a][kind][1] += seen(Vec3::from(d.center), 15.0) as usize;
+                }
+                _ if sbt == 0 || sbt == 2 => other += 1,
+                _ => {}
+            }
+        }
+        let fmt = |p: &[[usize; 2]; 7]| (0..7).filter(|&k| p[k][0] > 0).map(|k| format!("{} {} ({} in view)", kinds[k], p[k][0], p[k][1])).collect::<Vec<_>>().join(", ");
+        let mut out = format!(
+            "census: TLAS {} instances: terrain tiles {}, impostor tiles {}, mesh parts opaque {} [{}], mesh parts any-hit {} [{}], other triangles (micro ground, props) {}, aircraft {}",
+            self.insts.len(),
+            by_sbt[3],
+            by_sbt[1],
+            parts[0].iter().map(|p| p[0]).sum::<usize>(),
+            fmt(&parts[0]),
+            parts[1].iter().map(|p| p[0]).sum::<usize>(),
+            fmt(&parts[1]),
+            other,
+            by_sbt[4]
+        );
+        if let (Some(scene), Some((ecef, rot, _))) = (self.globe.as_ref(), self.globe_view) {
+            let (all, inv, tiles, tiles_in) = scene.census(ecef, rot, seen);
+            out += &format!(
+                "
+census: impostor plants {} in {} tiles ({} in the {} tiles touching the view): {}",
+                all.iter().sum::<u64>(),
+                tiles,
+                inv.iter().sum::<u64>(),
+                tiles_in,
+                (0..kinds.len()).filter(|&k| all[k] > 0).map(|k| format!("{} {} ({} in view)", kinds[k], all[k], inv[k])).collect::<Vec<_>>().join(", ")
+            );
+        }
+        out
+    }
+
     pub fn render(&mut self, globals: &Globals, cam: Vec3, lod: f32, capture: bool) -> Result<(FrameStats, Option<Vec<u8>>)> {
         // CPU work that does not touch GPU-read memory runs while the previous frame is still on
         // the GPU (LOD states, instance list); the uploads wait for its fence.
@@ -3430,13 +3607,22 @@ impl Renderer {
         }
         if self.queries_pending {
             // Previous frame's GPU timestamps (its fence has signalled).
-            let mut ts = [0u64; 5];
+            let mut ts = [0u64; TIMESTAMPS as usize];
             if unsafe { d.get_query_pool_results(self.query_pool, 0, &mut ts, vk::QueryResultFlags::TYPE_64) }.is_ok() {
                 let ms = self.gpu.timestamp_period as f64 * 1e-6;
-                for k in 0..4 {
+                for k in 0..TIMESTAMPS as usize - 1 {
                     self.profile.gpu[k] += ts[k + 1].saturating_sub(ts[k]) as f64 * ms;
                 }
                 self.profile.frames += 1;
+                if self.prof_clock {
+                    let m = self.prof_read.mapped();
+                    let c: &mut [u64] = bytemuck::cast_slice_mut(&mut m[..PROF_SLOTS * PROF_COPIES * 8]);
+                    for k in 0..PROF_COPIES {
+                        for j in 0..PROF_SLOTS {
+                            self.profile.clock[j] += c[k * PROF_SLOTS + j];
+                        }
+                    }
+                }
             }
             self.queries_pending = false;
         }
@@ -3489,6 +3675,9 @@ impl Renderer {
             self.upload_pending = true;
         }
         self.upload_instances();
+        if capture {
+            self.census = self.census_line(globals);
+        }
         let t_rec = Instant::now();
         self.ubo.mapped()[..std::mem::size_of::<Globals>()].copy_from_slice(bytemuck::bytes_of(globals));
 
@@ -3500,7 +3689,7 @@ impl Renderer {
             d.reset_command_buffer(cb, vk::CommandBufferResetFlags::empty())?;
             d.begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))?;
             let qp = self.query_pool;
-            d.cmd_reset_query_pool(cb, qp, 0, 5);
+            d.cmd_reset_query_pool(cb, qp, 0, TIMESTAMPS);
             d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::TOP_OF_PIPE, qp, 0);
             if let Some(scene) = self.globe.as_mut() {
                 // this frame's streamed tiles: copies and BLAS builds before the TLAS build
@@ -3508,6 +3697,7 @@ impl Renderer {
             }
             self.record_atlas_uploads(cb);
             self.record_near_builds(cb);
+            d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::ALL_COMMANDS, qp, 1);
             // The wind (wind.comp): the near plants' parts as it has them this frame, and the
             // structure built from those. In a calm it is built from the instances at rest,
             // and only when they change.
@@ -3526,12 +3716,13 @@ impl Renderer {
                 d.cmd_push_constants(cb, self.wind_layout, vk::ShaderStageFlags::COMPUTE, 0, bytemuck::bytes_of(&n));
                 d.cmd_dispatch(cb, n.div_ceil(64), 1, 1);
             }
+            d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::ALL_COMMANDS, qp, 2);
             if self.tlas_dirty || windy || self.tlas_blown {
                 self.tlas.cmd_build(&self.gpu, cb, self.insts.len() as u32, windy);
                 self.tlas_dirty = false;
                 self.tlas_blown = windy;
             }
-            d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::ALL_COMMANDS, qp, 1);
+            d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::ALL_COMMANDS, qp, 3);
             self.gpu.memory_barrier(
                 cb,
                 vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR | vk::PipelineStageFlags2::TRANSFER,
@@ -3551,7 +3742,15 @@ impl Renderer {
                 rh,
                 1,
             );
-            d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::ALL_COMMANDS, qp, 2);
+            d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::ALL_COMMANDS, qp, 4);
+            if self.prof_clock {
+                // this frame's counters to the readback buffer, and cleared for the next
+                self.gpu.memory_barrier(cb, vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR, vk::AccessFlags2::SHADER_WRITE, vk::PipelineStageFlags2::TRANSFER, vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::TRANSFER_WRITE);
+                d.cmd_copy_buffer(cb, self.prof_buf.raw, self.prof_read.raw, &[vk::BufferCopy { src_offset: 0, dst_offset: 0, size: (PROF_SLOTS * PROF_COPIES * 8) as u64 }]);
+                self.gpu.memory_barrier(cb, vk::PipelineStageFlags2::TRANSFER, vk::AccessFlags2::TRANSFER_READ, vk::PipelineStageFlags2::TRANSFER, vk::AccessFlags2::TRANSFER_WRITE);
+                d.cmd_fill_buffer(cb, self.prof_buf.raw, 0, vk::WHOLE_SIZE, 0);
+                self.gpu.memory_barrier(cb, vk::PipelineStageFlags2::TRANSFER, vk::AccessFlags2::TRANSFER_WRITE, vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR, vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
+            }
             if globals.optic[0] > 0.5 {
                 // A fly's compound eye (optics.glsl): no denoiser, no history: every ommatidium's
                 // cell is the mean of this frame's rays of its own (facet.comp).
@@ -3569,6 +3768,7 @@ impl Renderer {
                 d.cmd_dispatch(cb, w.div_ceil(8), h.div_ceil(8), 1);
                 // (the denoiser's history is of another eye's picture when it takes over again)
                 self.taa_reset = true;
+                d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::ALL_COMMANDS, qp, 5);
             } else if dlss {
                 // DLSS Ray Reconstruction: denoise + upscale the noisy frame to display resolution.
                 self.gpu.memory_barrier(
@@ -3604,6 +3804,7 @@ impl Renderer {
                 if let Err(err) = crate::dlss::evaluate(cb, &e) {
                     eprintln!("{err}");
                 }
+                d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::ALL_COMMANDS, qp, 5);
                 self.gpu.memory_barrier(
                     cb,
                     vk::PipelineStageFlags2::ALL_COMMANDS,
@@ -3640,6 +3841,7 @@ impl Renderer {
             );
             self.taa_reset = false;
             self.parity = 1 - p;
+            d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::ALL_COMMANDS, qp, 5);
 
             // Supersampling resolve: tonemap + area-weighted downsample to display resolution.
             let push: [u32; 4] = [
@@ -3653,7 +3855,7 @@ impl Renderer {
             d.cmd_push_constants(cb, self.resolve_layout, vk::ShaderStageFlags::COMPUTE, 0, bytemuck::cast_slice(&push));
             d.cmd_dispatch(cb, w.div_ceil(8), h.div_ceil(8), 1);
             }
-            d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::ALL_COMMANDS, qp, 3);
+            d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::ALL_COMMANDS, qp, 6);
             // CAS sharpening on the display image.
             self.gpu.memory_barrier(
                 cb,
@@ -3749,7 +3951,7 @@ impl Renderer {
                 vk::PipelineStageFlags2::NONE,
                 vk::AccessFlags2::NONE,
             );
-            d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::ALL_COMMANDS, qp, 4);
+            d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::ALL_COMMANDS, qp, 7);
             d.end_command_buffer(cb)?;
 
             let waits = [self.acquire_sem];

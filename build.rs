@@ -36,6 +36,20 @@ fn main() {
             // Shader Execution Reordering variant (used when the device supports it).
             compile(&glslang, &path, &out.join("main_ser.rgen.spv"), &["-DSER"]);
         }
+        // Profiling variants (SI_PROF_CLOCK, shaders/prof.glsl): the shader's own main renamed
+        // and wrapped in one that counts its clock. Loaded only when asked for.
+        const PROF: &[&str] = &["-DPROF", "-Dmain=userMain"];
+        match name {
+            "main.rgen" => {
+                compile(&glslang, &path, &out.join("main_prof.rgen.spv"), PROF);
+                compile(&glslang, &path, &out.join("main_ser_prof.rgen.spv"), &["-DSER", "-DPROF", "-Dmain=userMain"]);
+            }
+            "tri.rahit" | "impostor.rint" | "tri.rchit" | "globe.rchit" | "impostor.rchit" => {
+                let (stem, ext) = name.split_once('.').unwrap();
+                compile(&glslang, &path, &out.join(format!("{stem}_prof.{ext}.spv")), PROF);
+            }
+            _ => {}
+        }
     }
 }
 
