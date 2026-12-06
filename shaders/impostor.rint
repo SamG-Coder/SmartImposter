@@ -100,6 +100,11 @@ bool marchFrame(Ctx m, vec2 cell, vec3 o, vec3 d, float t0, float t1, int steps,
         steps = clamp(int(ceil(depthSpan / (0.8 * SHELL))), 6, steps);
     }
 
+#ifdef MARCH_SCALE
+    // (diagnostic reference, SI: --view-opts march=ref8 / ref16: the same march in that many
+    // times the steps, for a picture converged in its step count)
+    steps *= MARCH_SCALE;
+#endif
     float dt = (t1 - t0) / float(steps);
     float tPrev = t0;
     bool inside = false;
@@ -256,7 +261,14 @@ void main() {
     vec3 tmn = min(ta, tb), tmx = max(ta, tb);
     float boxExit = min(min(tmx.x, tmx.y), tmx.z);
     float t0 = max(max(max(tmn.x, tmn.y), tmn.z), gl_RayTminEXT);
+#ifdef FULLSEG
+    // (diagnostic, SI_RINT_FULLSEG: a ray that goes on past its first hit marches the plant's
+    // whole box, not only up to the nearest hit found so far, which depends on the order the
+    // hardware visits the boxes in; a shadow ray ends at its first hit and is left as it is)
+    float t1 = (gl_IncomingRayFlagsEXT & gl_RayFlagsTerminateOnFirstHitEXT) != 0u ? min(boxExit, gl_RayTmaxEXT) : boxExit;
+#else
     float t1 = min(boxExit, gl_RayTmaxEXT);
+#endif
     if (t0 >= t1) {
 #ifdef PROF
         profAdd(P_RE_BOX, 1ul);

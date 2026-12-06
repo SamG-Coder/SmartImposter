@@ -60,6 +60,11 @@ struct Args {
     time_rate: Option<f64>,
     /// Several cameras in one run (`--views`): x, height above ground, z, yaw, pitch.
     views: Vec<[f32; 7]>, // + optional mesh LOD distance and debug mode (-1 = unchanged)
+    /// --view-opts "k=v,k=v;...": per view of --views, settings that otherwise hold for the whole
+    /// run (weather, wind, move: the --bench-move walk, ser and march: the ray tracing pipeline,
+    /// seq: frames saved, reset: the view as at a run's start), so that one engine
+    /// run can show one view several ways
+    view_opts: Vec<Vec<(String, String)>>,
     frames: u32,
     cam: Option<[f32; 5]>,
     lod: f32,
@@ -154,6 +159,7 @@ fn parse_args() -> Args {
         height: 1080,
         shot: None,
         views: Vec::new(),
+        view_opts: Vec::new(),
         site: None,
         globe: false,
         at: [46.05, 9.25, 300.0, 200.0, -8.0],
@@ -236,6 +242,12 @@ fn parse_args() -> Args {
                     .map(floats)
                     .filter(|v| v.len() >= 5)
                     .map(|v| [v[0], v[1], v[2], v[3], v[4], *v.get(5).unwrap_or(&-1.0), *v.get(6).unwrap_or(&-1.0)])
+                    .collect();
+            }
+            "--view-opts" => {
+                a.view_opts = next
+                    .split(';')
+                    .map(|v| v.split(',').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect())
                     .collect();
             }
             "--frames" => a.frames = next.parse().unwrap_or(1),
@@ -531,6 +543,8 @@ struct State {
     settle: u32,
     /// SI_PROF_FRAMES: frames a settled --shot view is held and timed before the capture
     prof_held: u32,
+    /// --view-opts seq=N: every Nth frame of this view saved (<shot>_<view>_fNNN.png)
+    seq_view: u32,
     /// `--tour`: the scripted camera tour in progress
     tour: Option<TourRun>,
     /// `--cine`: the cinematic sequence in progress
@@ -876,6 +890,7 @@ impl App {
             geo,
             settle: 0,
             prof_held: 0,
+            seq_view: 0,
             tour: None,
             cine: None,
             shot_name: None,
@@ -1012,6 +1027,40 @@ impl App {
             }
             if v[6] >= 0.0 {
                 s.debug = v[6] as u32;
+            }
+            // (--view-opts: this view's own settings)
+            s.seq_view = 0;
+            for (k, v) in self.args.view_opts.get(view).cloned().unwrap_or_default() {
+                match k.as_str() {
+                    "weather" => {
+                        let w = match v.as_str() {
+                            "fair" => 0.0,
+                            "cloudy" => 0.35,
+                            "rain" => 0.6,
+                            "showers" => 0.8,
+                            "storm" => 1.0,
+                            x => x.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0),
+                        };
+                        self.args.weather = Some(w);
+                        if s.geo.is_none() {
+                            // (the forest scenes: at once, not over the clouds' build-up)
+                            (s.weather, s.weather_to, s.weather_set, s.weather_mix) = (w, w, true, 1.0);
+                        }
+                    }
+                    "wind" => self.args.wind = v.parse().ok(),
+                    "move" => self.args.bench_move = v.parse().unwrap_or(0.0),
+                    "ser" => s.r.set_pipeline(match v.as_str() { "0" => 0, "hint" => 2, _ => 1 }, s.r.pipe_key().1)?,
+                    "march" => s.r.set_pipeline(s.r.pipe_key().0, match v.as_str() { "full" => 1, "ref8" => 2, "ref16" => 3, _ => 0 })?,
+                    "seq" => s.seq_view = v.parse().unwrap_or(0),
+                    // (the view as at the start of a run: the frame count the shaders' random
+                    // numbers are drawn from, the animation's clock, the plants' mesh LOD)
+                    "reset" if v != "0" => {
+                        s.frame = 0;
+                        s.clock = 0.0;
+                        s.r.reset_lod();
+                    }
+                    _ => println!("--view-opts: no setting {k}"),
+                }
             }
             s.prev_cam = None;
             s.r.reset_taa();
@@ -1806,6 +1855,10 @@ impl App {
                 s.shot_name = Some(format!("{}_seq{:02}.png", p.trim_end_matches(".png"), n - left / every));
             }
         }
+        if let (Some(p), true, false, false) = (shot.as_ref(), s.seq_view > 0 && (s.rendered % shot_frames) % s.seq_view.max(1) == 0, views.is_empty(), shot_due) {
+            s.capture_next = true;
+            s.shot_name = Some(format!("{}_{view}_f{:03}.png", p.trim_end_matches(".png"), s.rendered % shot_frames));
+        }
         let capture = shot_due || s.capture_next;
         // globe: a view is only captured once its terrain and trees have streamed in
         let settling = self.args.bench_move == 0.0 && s.tour.is_none() && s.cine.is_none() && s.pilot.is_none() && s.r.globe.as_ref().map(|g| g.busy()).unwrap_or(false) && s.settle < 2000;
@@ -1813,7 +1866,7 @@ impl App {
         // (the profile otherwise averages every frame since the start, loading included)
         let prof_frames = std::env::var("SI_PROF_FRAMES").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
         let mut settling = settling;
-        if !settling && shot_due && s.prof_held < prof_frames {
+        if !settling && shot_due && s.prof_held < prof_frames && self.args.bench_move == 0.0 {
             if s.prof_held == 0 {
                 s.r.profile = Default::default();
             }

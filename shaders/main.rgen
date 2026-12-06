@@ -431,7 +431,17 @@ void main() {
     hitObjectTraceRayNV(hitObj, tlas, gl_RayFlagsNoneEXT, 0xEF, 0, 0, 0, org, 0.00002, dir, farRay(), 0);
     PROF_END(P_PRIMARY, pPrim)
     PROF_BEGIN(pReord)
+#ifdef SER_HINT
+    // (the pixel's place as the second key after the hit shader: an 8 x 8 tile's morton code,
+    // so that the threads of a warp stay neighbours on the screen within one material)
+    {
+        uint tx = px.x >> 3, ty = px.y >> 3, mc = 0u;
+        for (uint b = 0u; b < 8u; ++b) mc |= (((tx >> b) & 1u) << (2u * b)) | (((ty >> b) & 1u) << (2u * b + 1u));
+        reorderThreadNV(hitObj, mc, 16);
+    }
+#else
     reorderThreadNV(hitObj);
+#endif
     PROF_END(P_REORDER, pReord)
     PROF_BEGIN(pExec)
     hitObjectExecuteShaderNV(hitObj, 0);
