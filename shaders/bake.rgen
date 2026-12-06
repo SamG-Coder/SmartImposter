@@ -137,6 +137,7 @@ void main() {
     float hsum = 0.0, aosum = 0.0;
     float vaSum = 0.0;  // directional self-visibility, linear fit: V(L) = a + b . L
     vec3 vbSum = vec3(0.0);
+    float leafSum = 0.0; // how many of the texel's rays met a leaf (not bark): its leaf share
 
     for (uint sy = 0u; sy < pc.ss; ++sy)
     for (uint sx = 0u; sx < pc.ss; ++sx) {
@@ -148,6 +149,7 @@ void main() {
 
         hits++;
         alb += pl.albedo;
+        leafSum += (pl.flags & 0xFFu) == 1u ? 1.0 : 0.0; // (MAT_LEAF)
         vec3 n = dot(pl.n, f) < 0.0 ? -pl.n : pl.n;
         vec3 ng = dot(pl.ng, f) < 0.0 ? -pl.ng : pl.ng;
         nsum += n;
@@ -193,7 +195,9 @@ void main() {
     imageStore(bakeND, texel, vec4(octEncode(normalize(nsum)), hsum * inv, float(hits) / float(pc.ss * pc.ss)));
     // Visibility atlas: x = a, z = b.y (up: sky occlusion). y = length of the averaged normal
     // (normal spread: 1 = flat surface, ~0.5 = blades in all directions; Lambert over the texel is
-    // |mean n| * max(dot(mean n^, L), 0)). w = b.z (unused).
+    // |mean n| * max(dot(mean n^, L), 0)). w = the texel's leaf share (b.z was stored there and
+    // never read): impostor.rchit puts a plant's look on its leaves by it, not by a guess from
+    // the colour, which took a spruce's olive needles for bark.
     vec3 vb = clamp(vbSum * inv / 3.0 + 0.5, 0.0, 1.0);
-    imageStore(bakeVis, texel, vec4(vaSum * inv, clamp(length(nsum) * inv, 0.0, 1.0), vb.y, vb.z));
+    imageStore(bakeVis, texel, vec4(vaSum * inv, clamp(length(nsum) * inv, 0.0, 1.0), vb.y, leafSum * inv));
 }
