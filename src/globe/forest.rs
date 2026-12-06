@@ -306,7 +306,13 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
     // (a far tile, a level coarser: the same candidates over four times the ground, and only
     // its grass and shrubs: ferns, logs and stones are under a pixel there)
     let thin = (1u32 << UNDER_LEVEL.saturating_sub(id.level)) as f64;
-    for (spacing, layer) in [(3.4f64, 0u32), (2.1, 1), (2.3, 2), (6.0, 3), (5.0, 4), (3.0, 5)] {
+    // (a closed sward, a sub-biome's grass over 2: up to twice the grass candidates, the tile's
+    // centre deciding; at 2.3 m apart a sawgrass sheet or a prairie stood as tufts on mud)
+    let dense = {
+        let (la, lo) = lat_lon(id.center_dir());
+        (SUBS[(terrain.sub_biome(la, lo) as usize).min(SUBS.len() - 1)].grass as f64 / 2.0).clamp(1.0, 2.0)
+    };
+    for (spacing, layer) in [(3.4f64, 0u32), (2.1, 1), (2.3 / dense.sqrt(), 2), (6.0, 3), (5.0, 4), (3.0, 5)] {
         if thin > 1.0 && layer != 0 && layer != 2 {
             continue;
         }
@@ -366,7 +372,7 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                     }
                     let f = terrain.cover.fractions(wlat, wlon, 30.0).map(|f| f[lc::TREE]).unwrap_or(0.0) as f64;
                     let edge = smooth(0.05, 0.35, f) * (1.0 - smooth(0.7, 0.95, f));
-                    let open = if matches!(g, lc::GRASS | lc::SHRUB | lc::BARE) { sub.open_saplings as f64 } else { 0.0 };
+                    let open = if matches!(g, lc::GRASS | lc::SHRUB | lc::BARE) { sub.open_saplings as f64 * groves_keep(d, sub.groves) } else { 0.0 };
                     (share * if g == lc::TREE { 1.0 + 1.5 * edge } else { 2.0 * edge }).max(open) * clump_keep(terrain, d, lat, lon, sub.clumps)
                 } else {
                     0.0
@@ -390,6 +396,11 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                     (0, lc::BARE) => (0.12, &sp.dry),
                     (0, lc::SHRUB) if r_pick < 0.35 && !sp.dry.is_empty() => (0.55, &sp.dry),
                     (2, lc::GRASS) | (2, lc::WETLAND) | (2, lc::SHRUB) if sub.sward == 1 => (0.9, &sp.wet_grass),
+                    // (a marsh's sawgrass runs on under and between its tree islands: the open
+                    // flats inside a mapped wood were bare tan from the air)
+                    (2, lc::TREE) if sub.sward == 1 && matches!(biome, b::FLOODED | b::SUBTROPICAL_FLOODED) => (0.9, &sp.wet_grass),
+                    // (under a dry wood its grass is dry too: the Sierra Madre's floor was green)
+                    (2, lc::TREE) if sub.sward == 2 => (0.12, &sp.dry_grass),
                     (2, lc::GRASS) | (2, lc::SHRUB) if sub.sward == 2 => (if g == lc::GRASS { 0.85 } else { 0.5 }, &sp.dry_grass),
                     (2, lc::GRASS) => (0.9, &sp.grass),
                     // (towns, until they have their buildings: yards and verges, grass and the odd shrub)
@@ -521,7 +532,11 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                     0.4 + 1.3 * r_size * r_size
                 } else {
                     0.7 + 0.6 * r_size
-                } * if layer == 2 { sub.grass_size as f64 } else { 1.0 };
+                } * match layer {
+                    2 | 1 => sub.grass_size as f64,
+                    0 => sub.shrub_size as f64,
+                    _ => 1.0,
+                };
                 let (x, y, z) = (x * sc, y * sc, z * sc);
                 // rocks sink into the ground a little (their lowest point is the base)
                 let sink = if layer == 5 { 0.2 } else if layer == 4 { 0.08 + 0.2 * (info.bmax[1] - info.bmin[1]) as f64 * sc } else if layer == 3 { 0.03 + 0.1 * (info.bmax[1] - info.bmin[1]) as f64 * sc } else { 0.03 };
@@ -587,6 +602,19 @@ fn clump_keep(terrain: &Terrain, d: DVec3, lat: f64, lon: f64, open: f32) -> f64
     let f = vnoise3(p / 90.0 + DVec3::splat(41.0)) * 0.7 + vnoise3(p / 25.0 + DVec3::splat(17.0)) * 0.3;
     let wet = terrain.wetness(lat, lon, 20.0) as f64;
     smooth(open as f64 - 0.08, open as f64 + 0.08, f).max(smooth(0.3, 0.7, wet))
+}
+
+/// Where a sub-biome's young trees on open land stand in groves (Sub groves: the share of open
+/// ground without them): groups of every size from a few trees to a thicket, ~15-60 m, their
+/// edges fraying into single trees.
+fn groves_keep(d: DVec3, open: f32) -> f64 {
+    if open <= 0.0 {
+        return 1.0;
+    }
+    let p = d * R_EARTH;
+    let f = vnoise3(p / 55.0 + DVec3::splat(63.0)) * 0.55 + vnoise3(p / 18.0 + DVec3::splat(29.0)) * 0.3 + vnoise3(p / 6.0 + DVec3::splat(5.0)) * 0.15;
+    // (1.6x where the field is high: a thicket; a few strays where it is low)
+    (1.6 * smooth(open as f64 - 0.06, open as f64 + 0.1, f)).max(0.04)
 }
 
 /// The middle layer of a biome's woods where no sub-biome says otherwise (forest.rs Sub
@@ -761,10 +789,16 @@ pub struct Sub {
     /// woods in clumps and bands with open flats between (0: as the land cover has them): the
     /// share of the ground left open, by a field ~90 m across; the water's edge keeps its fringe
     clumps: f32,
+    /// how large its shrubs grow against their scans (a maquis to the waist, a bushveld's thorn
+    /// scrub to head height: one shrub every 3-4 m of a scan's size covered a tenth of the ground)
+    shrub_size: f32,
+    /// its young trees on open land in groups of uneven size with gaps between (the share of
+    /// open ground left without them), not an even scatter (0: even)
+    groves: f32,
 }
 
 pub const SUBS: &[Sub] = &[
-    Sub { name: "the biome's own", trees: &[], density: 1.0, height: 1.0, width: 1.0, dry: None, look: None, shrubs: 1.0, ferns: 1.0, grass: 1.0, scatter: 0.0, no_palms: false, saplings: None, open_shrubs: 0.0, grass_size: 1.0, sward: 0, open_saplings: 0.0, clumps: 0.0, skip: &[] },
+    Sub { name: "the biome's own", trees: &[], density: 1.0, height: 1.0, width: 1.0, dry: None, look: None, shrubs: 1.0, ferns: 1.0, grass: 1.0, scatter: 0.0, no_palms: false, saplings: None, open_shrubs: 0.0, grass_size: 1.0, sward: 0, open_saplings: 0.0, clumps: 0.0, shrub_size: 1.0, groves: 0.0, skip: &[] },
     // Braulio Carrillo, Costa Rica: a closed wall of broad dark crowns, the floor all fern and
     // big leaf, no ground to be seen. (Palms and bamboo led; the floor was a lawn.)
     Sub {
@@ -775,17 +809,19 @@ pub const SUBS: &[Sub] = &[
         width: 1.45,
         dry: Some(0),
         look: Some(1),
-        shrubs: 3.0,
+        shrubs: 5.0,
         ferns: 3.0,
         grass: 0.2,
         scatter: 0.0,
         no_palms: false,
         saplings: Some(0.9),
         open_shrubs: 0.6,
-        grass_size: 1.0,
+        grass_size: 1.5,
         sward: 0,
         open_saplings: 0.0,
         clumps: 0.0,
+        shrub_size: 1.4,
+        groves: 0.0,
         skip: &["Spindle", "Heather", "Bilberry", "Poppy", "Dandelion"],
     },
     // Yucatan: a thicket 6 to 12 m tall, crooked and many-stemmed, closed to the ground, green
@@ -809,6 +845,8 @@ pub const SUBS: &[Sub] = &[
         sward: 2,
         open_saplings: 0.5,
         clumps: 0.0,
+        shrub_size: 1.0,
+        groves: 0.0,
         skip: &["Palm", "Xanadu", "Spindle", "Heather", "Bilberry", "Poppy", "Dandelion", "Fern"],
     },
     // Sierra Madre Occidental: open pine on bare gravel and dry bunch grass, a few dark round
@@ -832,6 +870,8 @@ pub const SUBS: &[Sub] = &[
         sward: 2,
         open_saplings: 0.0,
         clumps: 0.0,
+        shrub_size: 1.0,
+        groves: 0.0,
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Poppy", "Dandelion"],
     },
     // Steigerwald: tall grey-trunked beech under one closed roof, oak and hornbeam among it,
@@ -855,6 +895,8 @@ pub const SUBS: &[Sub] = &[
         sward: 0,
         open_saplings: 0.0,
         clumps: 0.0,
+        shrub_size: 1.0,
+        groves: 0.0,
         skip: &["Palm", "Xanadu", "Yucca", "Cacti", "Spindle"],
     },
     // The Cascades: almost nothing but narrow dark spires, bilberry and fern under them.
@@ -878,6 +920,8 @@ pub const SUBS: &[Sub] = &[
         sward: 0,
         open_saplings: 0.0,
         clumps: 0.0,
+        shrub_size: 1.5,
+        groves: 0.0,
         skip: &["Palm", "Xanadu", "Yucca", "Cacti", "Spindle", "Poppy", "Dandelion"],
     },
     // Kainuu, Finland: slim pine and dark spruce two or three metres apart, birch among them
@@ -892,17 +936,19 @@ pub const SUBS: &[Sub] = &[
         dry: Some(0),
         look: Some(3),
         shrubs: 2.5,
-        ferns: 0.5,
+        ferns: 2.5,
         grass: 0.6,
         scatter: 0.0,
         no_palms: true,
         saplings: Some(0.3),
         open_shrubs: 0.3,
-        grass_size: 1.0,
+        grass_size: 1.4,
         sward: 0,
         open_saplings: 0.0,
         clumps: 0.0,
-        skip: &["Palm", "Xanadu", "Yucca", "Cacti", "Spindle", "Poppy", "Dandelion"],
+        shrub_size: 1.0,
+        groves: 0.0,
+        skip: &["Fern", "Bracken", "Anemone", "Palm", "Xanadu", "Yucca", "Cacti", "Spindle", "Poppy", "Dandelion"],
     },
     // Kruger: thorn scrub to head height over a third of the ground, a low spreading tree
     // every 20 to 50 m everywhere, red earth between. (A grass plain with a few green groves.)
@@ -925,6 +971,8 @@ pub const SUBS: &[Sub] = &[
         sward: 2,
         open_saplings: 0.3,
         clumps: 0.0,
+        shrub_size: 1.6,
+        groves: 0.0,
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Heather", "Bilberry", "Poppy", "Dandelion"],
     },
     // The Flint Hills: closed grass to the thigh, green in June with last year's tan in it;
@@ -949,6 +997,8 @@ pub const SUBS: &[Sub] = &[
         sward: 0,
         open_saplings: 0.0,
         clumps: 0.0,
+        shrub_size: 1.0,
+        groves: 0.0,
         skip: &["Palm", "Xanadu", "Yucca", "Cacti", "Spindle", "Poppy", "Dandelion", "Heather"],
     },
     // The Everglades: one sheet of fine olive sawgrass to the chest, small dark domes of
@@ -972,6 +1022,8 @@ pub const SUBS: &[Sub] = &[
         sward: 1,
         open_saplings: 0.0,
         clumps: 0.5,
+        shrub_size: 1.0,
+        groves: 0.0,
         skip: &["Cotton", "Spindle", "Heather", "Bilberry", "Poppy", "Dandelion", "Cacti", "Yucca"],
     },
     // The Altiplano: no tree; stiff blond bunchgrass to the knee over most of the ground, tan
@@ -995,7 +1047,9 @@ pub const SUBS: &[Sub] = &[
         sward: 2,
         open_saplings: 0.0,
         clumps: 0.0,
-        skip: &["Tall_Grass", "Wild_Grass", "Ribbon", "Cotton", "Poppy", "Dandelion", "Palm", "Xanadu", "Spindle", "Heather", "Bilberry"],
+        shrub_size: 1.0,
+        groves: 0.0,
+        skip: &["Wheat", "Marram", "Tall_Grass", "Wild_Grass", "Ribbon", "Cotton", "Poppy", "Dandelion", "Palm", "Xanadu", "Spindle", "Heather", "Bilberry"],
     },
     // The Arctic foothills, Alaska: no tree; every square metre tussock and dwarf shrub to the
     // knee, willow to the waist along the drainage, olive and tan. (A lawn with a tuft every
@@ -1019,6 +1073,8 @@ pub const SUBS: &[Sub] = &[
         sward: 1,
         open_saplings: 0.0,
         clumps: 0.0,
+        shrub_size: 1.0,
+        groves: 0.0,
         skip: &["Tall_Grass", "Wild_Grass", "Ribbon", "Wheat", "Poppy", "Dandelion", "Palm", "Xanadu", "Fern", "Spindle", "Yucca", "Cacti"],
     },
     // The Serrania de Ronda: waist-high olive scrub over nine tenths of the slopes, round and
@@ -1041,8 +1097,10 @@ pub const SUBS: &[Sub] = &[
         open_shrubs: 1.0,
         grass_size: 1.0,
         sward: 2,
-        open_saplings: 0.35,
+        open_saplings: 0.3,
         clumps: 0.0,
+        shrub_size: 2.0,
+        groves: 0.6,
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass"],
     },
     // The Sonoran uplands: a shrub, a cactus or a small tree every few metres over stony tan
@@ -1066,6 +1124,8 @@ pub const SUBS: &[Sub] = &[
         sward: 2,
         open_saplings: 0.08,
         clumps: 0.0,
+        shrub_size: 1.0,
+        groves: 0.0,
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Heather", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass", "Cotton", "Ribbon"],
     },
     // Card Sound: a thicket 4 to 7 m tall, leafy to the ground, dark and glossy, no way into
@@ -1089,6 +1149,8 @@ pub const SUBS: &[Sub] = &[
         sward: 1,
         open_saplings: 0.0,
         clumps: 0.45,
+        shrub_size: 1.0,
+        groves: 0.0,
         skip: &["Palm", "Xanadu", "Spindle", "Heather", "Bilberry", "Poppy", "Dandelion", "Yucca", "Cacti"],
     },
 ];

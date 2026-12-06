@@ -191,9 +191,7 @@ void main() {
     }
     vec3 camO = gl_WorldToObjectEXT * vec4(g.camPos.xyz, 1.0);
     float dTree = distance(camO, M * info.centerRadius.xyz + po);
-    // LOD distances scale with plant size (and a plant grown to a fraction of its scan's size,
-    // a sapling, is a small plant: renderer.rs near_trees scales its band the same way)
-    float sc = info.lodScale * clamp(sqrt(s2) / 0.6, 0.3, 1.0);
+    float sc = info.lodScale; // LOD distances scale with plant size
     if ((st & 1u) != 0u && lodRand(g, tree, 1u) < meshFade(g, dTree / sc)) return; // mesh copy wins
     // Small plants dissolve away over the last 20% of their draw distance (trans.w; 0 = no limit).
     float cull = info.trans.w;

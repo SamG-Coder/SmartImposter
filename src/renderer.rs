@@ -3253,10 +3253,7 @@ impl Renderer {
                     // (a plant grown to several times its scan's size is a mesh from as far off as
                     // a plant of that size)
                     let grown = m.x_axis.length();
-                    // (and one grown to a fraction of it, a sapling from a tree's scan, a thicket's
-                    // shrunken tree, from as near as a plant of its own size: impostor.rint and
-                    // tri.rahit scale their band the same way)
-                    let ls = catalog.variants[v].lod_scale * if grown > 1.8 { grown } else { (grown / 0.6).clamp(0.3, 1.0) };
+                    let ls = catalog.variants[v].lod_scale * if grown > 1.8 { grown } else { 1.0 };
                     // plant -> camera frame
                     let tile = glam::Affine3A::from_mat3_translation(rotf, (rot * (tile_c - ecef)).as_vec3());
                     let plant = tile * glam::Affine3A::from_mat3_translation(m, glam::Vec3::new(f(3), f(7), f(11)));

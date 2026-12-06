@@ -147,7 +147,7 @@ vec3 foliageLook(vec3 alb, uint look, uint seed) {
     // (lush and mangrove: deeper and bluer, not more saturated: yellow-green reads as lime)
     if (look == 1u) {
         float l1 = dot(alb, vec3(0.30, 0.59, 0.11));
-        return mix(alb, l1 * vec3(0.55, 1.08, 0.62), 0.55) * 0.74;
+        return mix(alb, l1 * vec3(0.50, 1.05, 0.70), 0.7) * 0.72;
     }
     if (look == 2u) {
         float l2 = dot(alb, vec3(0.30, 0.59, 0.11));
@@ -156,14 +156,17 @@ vec3 foliageLook(vec3 alb, uint look, uint seed) {
     // (the second review: the taiga and spire forests read olive and warm; they are a cold dark green)
     if (look == 3u) {
         float l3 = dot(alb, vec3(0.30, 0.59, 0.11));
-        return mix(alb, l3 * vec3(0.55, 1.05, 0.80), 0.6) * 0.78;
+        return mix(alb, l3 * vec3(0.50, 1.00, 0.85), 0.7) * 0.72;
     }
     if (look == 5u) return alb * vec3(1.06, 1.12, 0.74);
     // (a beech wood in summer: a deep, saturated mid-green; the scans' spring yellow read as lime
     // from the air)
+    // (round 3's measurement, debug views 3 and 8 of the aerials: the lime is the leaf albedo
+    // itself, blue / green 0.31 in the beech wood near and far alike; the transmission follows
+    // it, and the far canopy tint is not in those pictures at all: impostors cover them)
     if (look == 11u) {
         float l11 = dot(alb, vec3(0.30, 0.59, 0.11));
-        return mix(alb, l11 * vec3(0.62, 1.10, 0.52), 0.6) * 0.8;
+        return mix(alb, l11 * vec3(0.55, 1.05, 0.68), 0.75) * 0.78;
     }
     // open country's grasses (forest.rs LOOK_SWARD): the scans are a watered garden's green;
     // a paddock's or a clearing's grass is duller, more olive, and a share of it straw
