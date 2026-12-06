@@ -48,6 +48,8 @@ fn main() {
             }
             "impostor.rint" => {
                 compile(&glslang, &path, &out.join("impostor_prof.rint.spv"), PROF);
+                // (the counting variant of the order-free march: hits counted whatever the order)
+                compile(&glslang, &path, &out.join("impostor_prof_fullseg.rint.spv"), &["-DPROF", "-Dmain=userMain", "-DFULLSEG"]);
                 // (diagnostic, SI_RINT_FULLSEG: impostor.rint's march independent of the order of the hits)
                 compile(&glslang, &path, &out.join("impostor_fullseg.rint.spv"), &["-DFULLSEG"]);
                 // (diagnostic references: the order-free march in 8 and 16 times the steps)
