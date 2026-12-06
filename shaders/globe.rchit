@@ -277,7 +277,7 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     float cliff = smoothstep(0.38 + jungle, 0.55 + jungle, slope + (nA - 0.5) * 0.15) * (1.0 - erg);
     // (a stony desert's hills are rock from a gentler slope: no soil holds on them, and the
     // rocks stand out of their own debris)
-    float rockBare = bare * smoothstep(mix(0.1, 0.035, stony), mix(0.3, 0.16, stony), slope + (nA - 0.5) * 0.2) * (1.0 - erg);
+    float rockBare = bare * smoothstep(mix(0.1, 0.025, stony), mix(0.3, 0.12, stony), slope + (nA - 0.5) * 0.2) * (1.0 - erg);
     float high = smoothstep(1900.0, 2600.0, elev);
     float w[LAYERS];
     for (int l = 12; l < LAYERS; ++l) w[l] = 0.0;
@@ -541,13 +541,13 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
             c *= GAIN[l];
             if (l == 7) c = mix(c, vec3(dot(c, vec3(0.33))), 0.7) * mix(1.1, 0.62, built); // grey the reddish gravel scan (towns: worn, darker)
             // (a stony desert's gravel: tan-brown stones on tan soil, not the grey of a river's)
-            if (l == 7 && stony > 0.0) c = mix(c, vec3(dot(c, vec3(0.3, 0.59, 0.11))) * vec3(1.28, 1.0, 0.72) * 1.08, stony);
+            if (l == 7 && stony > 0.0) c = mix(c, vec3(dot(c, vec3(0.3, 0.59, 0.11))) * vec3(1.32, 0.98, 0.7) * 0.82, stony);
             // (and its rock: dark red-brown, the desert varnish on its hills)
-            if ((l == 4 || l == 5) && stony > 0.0) c = mix(c, vec3(dot(c, vec3(0.3, 0.59, 0.11))) * vec3(1.3, 0.92, 0.66) * 0.85, 0.75 * stony);
+            if ((l == 4 || l == 5) && stony > 0.0) c = mix(c, vec3(dot(c, vec3(0.3, 0.59, 0.11))) * vec3(1.3, 0.9, 0.7) * 0.72, 0.8 * stony);
             // the arid soil scan is a saturated brick red: dusty red-brown earth instead
             if (l == 14) c = mix(c, vec3(dot(c, vec3(0.3, 0.59, 0.11))) * vec3(1.25, 0.95, 0.7), 0.55) * 0.85;
             // (a stony desert's soil: tan-brown, salmon at most; the brick red is a savanna's)
-            if (l == 14 && stony > 0.0) c = mix(c, vec3(dot(c, vec3(0.3, 0.59, 0.11))) * vec3(1.22, 1.0, 0.76) * 1.1, 0.8 * stony);
+            if (l == 14 && stony > 0.0) c = mix(c, vec3(dot(c, vec3(0.3, 0.59, 0.11))) * vec3(1.34, 0.96, 0.7) * 0.86, 0.8 * stony);
             // (mud: a warm grey-brown, not slate)
             if (l == 20) c = mix(c, vec3(dot(c, vec3(0.3, 0.59, 0.11))) * vec3(1.14, 0.98, 0.8), 0.6) * 0.62;
             // the ploughed-soil scan as plain bare earth: grey-brown
