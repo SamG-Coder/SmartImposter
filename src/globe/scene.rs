@@ -621,6 +621,8 @@ pub struct GlobeScene {
     pub drawn: usize,
     pub waiting: usize,
     pub trees_drawn: usize,
+    /// of them on understory tiles (grass, ferns, shrubs, saplings, deadwood, rocks)
+    pub under_drawn: usize,
     pub range: f64,
     /// per variant: its kind (KINDS), for the census
     kind_of: Vec<u8>,
@@ -786,6 +788,7 @@ impl GlobeScene {
             drawn: 0,
             waiting: 0,
             trees_drawn: 0,
+            under_drawn: 0,
             range: 0.0,
             kind_of,
             serial: 0,
@@ -1370,14 +1373,19 @@ impl GlobeScene {
             }
         }
         let mut trees_drawn = 0usize;
+        let mut under_drawn = 0usize;
         for (id, t) in &self.trees {
             // tiles outside `keep` are evicted after the fence: not drawn
             if let (Some((_, addr, _)), true) = (&t.blas, self.keep.contains(id)) {
                 out.push(accel::make_instance(&place(t.center), t.base, 2, SBT_IMPOSTOR, vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE, *addr));
                 trees_drawn += t.count as usize;
+                if forest::is_under(*id) {
+                    under_drawn += t.count as usize;
+                }
             }
         }
         self.trees_drawn = trees_drawn;
+        self.under_drawn = under_drawn;
         if std::env::var("SI_STREAM_LOG").is_ok() {
             let (lat, lon) = tiles::lat_lon(cam.normalize());
             println!(
@@ -1580,13 +1588,14 @@ impl GlobeScene {
 
     pub fn stats_line(&self) -> String {
         format!(
-            "globe: {} terrain tiles resident ({} vertex pool chunks, {:.0} MB), {} drawn; {} tree tiles, {} trees drawn; BLAS heap (terrain + trees, compacted) {} MB",
+            "globe: {} terrain tiles resident ({} vertex pool chunks, {:.0} MB), {} drawn; {} tree tiles, {} trees drawn ({} of them understory); BLAS heap (terrain + trees, compacted) {} MB",
             self.tiles.len(),
             self.pool.chunks(),
             (self.pool.chunks() as u64 * POOL_CHUNK as u64 * self.pool.vslot) as f64 / 1e6,
             self.drawn,
             self.trees.len(),
             self.trees_drawn,
+            self.under_drawn,
             self.as_heap.chunk_count() as u64 * (AS_CHUNK >> 20)
         ) + &{
             let w = |k: usize, i: usize| WORK[k][i].load(std::sync::atomic::Ordering::Relaxed) as f64;

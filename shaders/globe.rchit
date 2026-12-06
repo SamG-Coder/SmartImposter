@@ -1018,6 +1018,20 @@ void main() {
         if (gSub == 13) alb = mix(alb, vec3(0.130, 0.078, 0.052) * (0.8 + 0.4 * fbmN(uvm * 1.5 + 5.0, 3)), 0.45 * (1.0 - snowS));
         // (mangroves stand in mud)
         // (Card Sound from the air: tan to olive-brown flats between the mangrove clumps, mud at the water)
+        // (the second survey's places, gSub 15-23: their grounds as the reviewers saw them; the
+        // deserts' own stony ground is groundMaterial's, these lean it toward each place's colour)
+        // (15 the stony Sahara: orange-tan gravel; 16 Wadi Rum: red sand; 17 the Atacama: pinkish
+        // beige; 18 the Gobi: grey-olive grit; 19 Ladakh: pale buff scree; 20 the Great Basin:
+        // light grey-brown; 21 the Mojave: tan; 22 the Red Centre: orange-red sand; 23 the High
+        // Arctic: dark grey-brown scree)
+        if (gSub >= 15 && gSub <= 23) {
+            vec4 gc = gSub == 15 ? vec4(0.170, 0.115, 0.068, 0.35) : gSub == 16 ? vec4(0.210, 0.090, 0.048, 0.65)
+                    : gSub == 17 ? vec4(0.200, 0.165, 0.140, 0.55) : gSub == 18 ? vec4(0.110, 0.100, 0.075, 0.6)
+                    : gSub == 19 ? vec4(0.175, 0.155, 0.125, 0.75) : gSub == 20 ? vec4(0.130, 0.115, 0.092, 0.5)
+                    : gSub == 21 ? vec4(0.165, 0.130, 0.090, 0.4) : gSub == 22 ? vec4(0.200, 0.082, 0.040, 0.7)
+                    : vec4(0.070, 0.064, 0.058, 0.7);
+            alb = mix(alb, gc.rgb * (0.75 + 0.5 * fbmN(uvm * 0.9 + float(gSub), 3)), gc.a * (1.0 - snowS));
+        }
         if (gSub == 14) alb = mix(alb, mix(vec3(0.080, 0.070, 0.042), vec3(0.050, 0.048, 0.032), smoothstep(0.4, 0.7, fbmN(uvm * 0.03 + 7.0, 3))) * (0.75 + 0.5 * fbmN(uvm * 0.5 + 7.0, 2)), 0.8 * (1.0 - snowS));
         float damp = max(smoothstep(1.2 + 0.6 * nW0, 0.0, sd), seaSide ? 0.75 * smoothstep(4.5 + 3.0 * nW0, 0.6, sd) : 0.0);
         // (wet coral sand is a shade darker, not brown)
