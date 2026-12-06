@@ -687,6 +687,12 @@ clock rint exits (all rays): mesh draws it {:.2} M | road {:.2} M | dissolve to 
     }
 }
 
+/// Camera height over the sea (m) above which the globe is drawn without Shader Execution
+/// Reordering (Renderer::ser_for_height). Measured: with it 1-4 ms faster at street level and
+/// about 1 ms at 250 m; without it 2.3 ms faster at 60 km and 9.5 ms in orbit (1500 km). The
+/// crossing lies between 250 m and 60 km; 20 km is over the clouds' tops.
+const SER_OFF_ABOVE: f64 = 20_000.0;
+
 /// GPU timestamps per frame (Profile::gpu has one fewer: the spans between them)
 const TIMESTAMPS: u32 = 8;
 
@@ -760,6 +766,9 @@ pub struct Renderer {
     /// Execution Reordering, impostor.rint's diagnostic order-free march), and main_pipe's own
     pipes: std::collections::HashMap<(u8, u8), RtPipeline>,
     pipe_key: (u8, u8),
+    /// Shader Execution Reordering chosen by the camera's height (ser_for_height); false once
+    /// --view-opts ser= sets it by hand (ser=auto gives it back)
+    ser_auto: bool,
     bake_pipe: RtPipeline,
     mip_layout: vk::PipelineLayout,
     mip_pipe: vk::Pipeline,
@@ -1608,6 +1617,12 @@ impl Renderer {
         };
         // (the bake always with the committed intersection shader, whatever SI_RINT_FULLSEG says)
         let bake_pipe = create_rt_pipeline_with(&gpu, pipe_layout, spv!("bake.rgen"), 0, 0)?;
+        // (the pipeline without Shader Execution Reordering, ready for the globe from high up:
+        // ser_for_height switches without a stall)
+        let mut pipes = std::collections::HashMap::new();
+        if gpu.ser && !prof_clock {
+            pipes.insert((0u8, std::env::var("SI_RINT_FULLSEG").is_ok() as u8), create_rt_pipeline(&gpu, pipe_layout, spv!("main.rgen"), 0)?);
+        }
         let prof_bytes = (PROF_SLOTS * PROF_COPIES * 8) as u64;
         let prof_buf = gpu.create_buffer(prof_bytes, vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuOnly, "prof counters")?;
         let mesh_mask = crate::mesh_mask::MeshMask::new(&gpu, spv!("mask.comp"))?;
@@ -1780,8 +1795,9 @@ impl Renderer {
             main_set: sets[0],
             bake_set: sets[1],
             main_pipe,
-            pipes: std::collections::HashMap::new(),
+            pipes,
             pipe_key: (gpu_ser as u8, std::env::var("SI_RINT_FULLSEG").is_ok() as u8),
+            ser_auto: true,
             bake_pipe,
             mip_layout,
             mip_pipe,
@@ -2115,6 +2131,27 @@ impl Renderer {
             ["off", "on", "on, pixel hint"][key.0 as usize],
             ["as committed", "order-free (diagnostic)", "order-free x8 steps (reference)", "order-free x16 steps (reference)"][key.1 as usize]
         );
+        Ok(())
+    }
+
+    pub fn set_ser_auto(&mut self, on: bool) {
+        self.ser_auto = on;
+    }
+
+    /// The globe from high up: Shader Execution Reordering off above SER_OFF_ABOVE. From orbit
+    /// the frame is the atmosphere and the clouds' march, and regrouping the threads by what
+    /// their rays hit (all the ground) only scatters neighbouring pixels across warps: 23.2 ms
+    /// with it, 14.1 without (1500 km over Germany). Near the ground it pays (1-4 ms).
+    fn ser_for_height(&mut self) -> Result<()> {
+        if !self.ser_auto || !self.gpu.ser || self.prof_clock {
+            return Ok(());
+        }
+        let Some((ecef, _, _)) = self.globe_view else { return Ok(()) };
+        let high = ecef.length() - crate::globe::tiles::R_EARTH > SER_OFF_ABOVE;
+        let want = if high { 0 } else { 1 };
+        if self.pipe_key.0 != want {
+            self.set_pipeline(want, self.pipe_key.1)?;
+        }
         Ok(())
     }
 
@@ -3527,6 +3564,7 @@ census: impostor plants {} in {} tiles ({} in the {} tiles touching the view): {
                 g.road = scene.road_globals(ecef, rot);
             }
         }
+        self.ser_for_height()?;
         let globals = &g;
         let t_lod = Instant::now();
         // Globe mode: the instances come from the streamed scene (below).
