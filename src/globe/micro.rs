@@ -1192,8 +1192,8 @@ impl Micro {
             // of a few metres, thin or bare in others (and thin towards water): a smooth field
             // again, the squares along a stretch's edge either way.
             let rank = ((field(i, j, 9.0, 0x1A7) * 0.5 + field(i, j, 31.0, 0x2B9) * 0.5 - 0.5) * 1.8 + 0.5 + (unit(pcg(hash)) - 0.5) * 0.45 - 0.6 * w[3]).clamp(0.0, 0.999);
-            // (a desert's bare ground is sand: a pebble here and there, not a gravel bed)
-            let rank = if kind == 2 && w[4] > 0.5 { rank * 0.3 } else { rank };
+            // (a stony desert's bare ground keeps its pebbles and stones: it is gravel and soil,
+            // globe.rchit; only a sand sea's is clean sand, kind 3)
             // (a dune's sand: any of its layings, square by square)
             let lay = if kind == 3 { ((hash >> 9) & 3) as u8 } else { LUSH[((rank * LAYINGS as f32) as usize).min(LAYINGS - 1)] };
             Some(Tile { origin: p - (x + z) * (0.5 * t) + up * LIFT as f64, x, up, z, kind, hash, lay })

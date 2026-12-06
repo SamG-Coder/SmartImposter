@@ -202,6 +202,10 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     // gravel, scree, rock and soil that bare desert is elsewhere (a slip face at 33 degrees is
     // steep enough for the scree rule), and not the map's specks of other cover.
     float erg = desert * sandSea().w;
+    // Everywhere else a desert is stony (reg, hamada, the bajadas of the Sonoran and the Mojave,
+    // the Atacama's plains): gravel and bare soil with stones, rock on the hills; sand only in
+    // patches where the wind has dropped it. Most of the world's desert is this, not dunes.
+    float stony = desert * (1.0 - erg);
     float hot = (biome == 1 || biome == 2 || biome == 7) ? 1.0 : 0.0;
     float med = biome == 12 ? 1.0 : 0.0;
     float arctic = biome == 11 ? 1.0 : 0.0;
@@ -271,7 +275,9 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     float jungle = biome == 1 ? 0.2 : 0.0;
     // (and no rock in a sand sea: a crest's edge is steep for a few metres, and is sand)
     float cliff = smoothstep(0.38 + jungle, 0.55 + jungle, slope + (nA - 0.5) * 0.15) * (1.0 - erg);
-    float rockBare = bare * smoothstep(0.1, 0.3, slope + (nA - 0.5) * 0.2) * (1.0 - erg);
+    // (a stony desert's hills are rock from a gentler slope: no soil holds on them, and the
+    // rocks stand out of their own debris)
+    float rockBare = bare * smoothstep(mix(0.1, 0.025, stony), mix(0.3, 0.12, stony), slope + (nA - 0.5) * 0.2) * (1.0 - erg);
     float high = smoothstep(1900.0, 2600.0, elev);
     float w[LAYERS];
     for (int l = 12; l < LAYERS; ++l) w[l] = 0.0;
@@ -284,7 +290,7 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     w[6] = snow;                                                                  // snow / ice
     // flat bare ground in the mountains is scree: rock debris and grey gravel
     // (only up in the mountains: lowland bare ground is the biome's soil, sand or gravel below)
-    float scree = 0.5 * max(smoothstep(1400.0, 2400.0, elev), smoothstep(0.08, 0.2, slope)) * (1.0 - 0.6 * desert) * (1.0 - erg);
+    float scree = 0.5 * max(smoothstep(1400.0, 2400.0, elev), smoothstep(0.08, 0.2, slope)) * (1.0 - erg);
     w[4] += (bare - rockBare) * scree * nB;
     w[5] += (bare - rockBare) * scree * (1.0 - nB);
     // built-up land (no buildings yet): the local soil with gravel, and gardens where it is not dry
@@ -364,13 +370,16 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     // grey marl and mud, not gravel
     float wetTrop = (biome == 9 && abs(degrees(asin(clamp(normalize(mat3(gl_WorldToObjectEXT) * up).z, -1.0, 1.0)))) < 31.0) || biome == 14 ? 1.0 : 0.0;
     w[20] += bareFlat * wetTrop * 0.65;
-    w[13] = bareFlat * desert * (0.55 + 0.3 * nB);
-    w[14] = bareFlat * (desert * (0.45 - 0.3 * nB) + hot * 0.4 + med * 0.8);
+    // (a sand sea: dune sand; a stony desert: gravel (w[7], below) and bare tan soil, no sand:
+    // the pale sand scan in drifts read from the air as blotches on it)
+    w[13] = bareFlat * erg * (0.55 + 0.3 * nB);
+    w[14] = bareFlat * (erg * (0.45 - 0.3 * nB) + stony * (0.42 + 0.3 * (nB - 0.5)) + hot * 0.4 + med * 0.8);
     w[15] += bareFlat * hot * 0.5;
     if (erg > 0.0) { w[13] += w[14] * erg; w[14] *= 1.0 - erg; }
     // (under a desert's trees the ground is still sand, with a little litter: not a forest's
     // dark floor)
-    if (desert > 0.5) { w[13] += 0.75 * w[0]; w[0] *= 0.25; }
+    // (a stony desert's: its bare soil)
+    if (desert > 0.5) { w[13] += 0.75 * w[0] * erg; w[14] += 0.75 * w[0] * stony; w[0] *= 0.25; }
     // (tundra: sedge, moss and dwarf shrubs over most of the ground, lichen and stones in patches)
     w[16] = bareFlat * arctic * 0.55 + moss * 0.08;
     w[17] = bareFlat * arctic * 0.35 + moss * 0.18;                               // lichen
@@ -379,7 +388,7 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
     w[1] += moss * 0.5;                                                           // moss, sedge
     w[2] += moss * 0.25;                                                          // sedge
     w[3] += moss * 0.1;
-    w[7] *= max(1.0 - desert - hot * 0.9 - med * 0.8 - arctic * 0.9 - wetTrop * 0.65, 0.0);
+    w[7] *= max(1.0 - erg - stony * (0.58 - 0.3 * (nB - 0.5)) - hot * 0.9 - med * 0.8 - arctic * 0.9 - wetTrop * 0.65, 0.0);
     w[8] *= 1.0 - 0.6 * arctic;
     // towns: grey gravel (never the biome's red earth or sand), on dry land half the local soil
     // (towns without their buildings yet: yards of worn earth and grass; a little gravel)
@@ -531,8 +540,14 @@ vec3 groundMaterial(vec4 A, vec4 B, vec2 C, vec2 uvm, float elev, vec3 up, inout
             rel = dot(c, vec3(0.3, 0.59, 0.11)) / dot(mean, vec3(0.3, 0.59, 0.11));
             c *= GAIN[l];
             if (l == 7) c = mix(c, vec3(dot(c, vec3(0.33))), 0.7) * mix(1.1, 0.62, built); // grey the reddish gravel scan (towns: worn, darker)
+            // (a stony desert's gravel: tan-brown stones on tan soil, not the grey of a river's)
+            if (l == 7 && stony > 0.0) c = mix(c, vec3(dot(c, vec3(0.3, 0.59, 0.11))) * vec3(1.32, 0.98, 0.7) * 0.82, stony);
+            // (and its rock: dark red-brown, the desert varnish on its hills)
+            if ((l == 4 || l == 5) && stony > 0.0) c = mix(c, vec3(dot(c, vec3(0.3, 0.59, 0.11))) * vec3(1.3, 0.9, 0.7) * 0.72, 0.8 * stony);
             // the arid soil scan is a saturated brick red: dusty red-brown earth instead
             if (l == 14) c = mix(c, vec3(dot(c, vec3(0.3, 0.59, 0.11))) * vec3(1.25, 0.95, 0.7), 0.55) * 0.85;
+            // (a stony desert's soil: tan-brown, salmon at most; the brick red is a savanna's)
+            if (l == 14 && stony > 0.0) c = mix(c, vec3(dot(c, vec3(0.3, 0.59, 0.11))) * vec3(1.34, 0.96, 0.7) * 0.86, 0.8 * stony);
             // (mud: a warm grey-brown, not slate)
             if (l == 20) c = mix(c, vec3(dot(c, vec3(0.3, 0.59, 0.11))) * vec3(1.14, 0.98, 0.8), 0.6) * 0.62;
             // the ploughed-soil scan as plain bare earth: grey-brown
