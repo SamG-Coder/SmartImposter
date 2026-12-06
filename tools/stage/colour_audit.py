@@ -1,7 +1,7 @@
 """The foliage colour audit (tools/stage/README.md): one place per sub-biome, a street and an air
 view each, with the colour changes on (colour=0) and off (colour=23: every look, the dryness
 tint and the far crown tints; the tree-to-tree tint stays), each at 10:30 local solar time, all
-in one engine process. Then a labelled sheet.
+in one engine process (through the shared lock helper, as capture.py). Then a labelled sheet.
 
     python tools/stage/colour_audit.py STAGE EXE TAG run|sheet
 """
@@ -40,7 +40,8 @@ def main():
         spec = ";".join(v[5] for v in views)
         opts = ";".join(f"colour={v[4]},solar=10.5" for v in views)
         with open(os.path.join(shots, "run.log"), "w") as log:
-            r = subprocess.run([exe, "--size", "1920x1080", "--frames", "240", "--globe", "--views", spec, "--view-opts", opts,
+            run = os.environ.get("SI_ENGINE_RUN", "D:/SmartImposter/.claude/engine-lock/engine_run.sh")
+        r = subprocess.run(["bash", run, stage, exe, "--size", "1920x1080", "--frames", "240", "--globe", "--views", spec, "--view-opts", opts,
                                 "--weather", "fair", "--wind", "0", "--shot", f"shots/audit_{tag}/v.png"], cwd=stage, stdout=log, stderr=subprocess.STDOUT)
         print(len(views), "views, exit", r.returncode)
     else:

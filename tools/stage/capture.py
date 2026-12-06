@@ -10,18 +10,16 @@ own `gpu:` line per view (SI_PROF_FRAMES=120).
 The globe's clock is 10:30 local solar time at the FIRST view's longitude (main.rs): places far
 apart in longitude are not all at 10:30, so give places of one region per run, or one place.
 
-It refuses to start while any smart_imposter.exe runs on this machine (the owner's window, another
-session's capture): one engine at a time on the GPU.
+It starts the engine only through the shared lock helper (SI_ENGINE_RUN, by default
+D:/SmartImposter/.claude/engine-lock/engine_run.sh): it waits its turn on the lock and while any
+other engine is up, the owner's window included. One engine at a time on the GPU.
 """
 import os, shutil, subprocess, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from places import ALL, VIEWS
 
-
-def engine_running():
-    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq smart_imposter.exe"], capture_output=True, text=True).stdout
-    return "smart_imposter.exe" in out
+ENGINE_RUN = os.environ.get("SI_ENGINE_RUN", "D:/SmartImposter/.claude/engine-lock/engine_run.sh")
 
 
 def main():
@@ -40,8 +38,6 @@ def main():
     todo = [p for p in ALL if any(p[0].startswith(x) for x in prefixes)]
     if not todo:
         sys.exit("no place matches " + " ".join(prefixes))
-    if engine_running():
-        sys.exit("a smart_imposter.exe is running: not starting another")
     bindir = os.path.join(stage, "bin", tag)
     os.makedirs(bindir, exist_ok=True)
     shutil.copy2(exe, os.path.join(bindir, "smart_imposter.exe"))
@@ -56,7 +52,7 @@ def main():
     log_path = os.path.join(stage, "shots", f"run_{tag}.log")
     t0 = time.time()
     with open(log_path, "w") as log:
-        r = subprocess.run([os.path.join(bindir, "smart_imposter.exe"), "--size", "1920x1080", "--frames", "240", "--globe",
+        r = subprocess.run(["bash", ENGINE_RUN, stage, os.path.join(bindir, "smart_imposter.exe"), "--size", "1920x1080", "--frames", "240", "--globe",
                             "--views", ";".join(spec), "--weather", "fair", "--wind", "0", "--shot", f"shots/v_{tag}.png"],
                            cwd=stage, env=env, stdout=log, stderr=subprocess.STDOUT)
     txt = open(log_path, errors="replace").read()
