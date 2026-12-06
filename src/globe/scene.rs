@@ -1377,7 +1377,9 @@ impl GlobeScene {
         for (id, t) in &self.trees {
             // tiles outside `keep` are evicted after the fence: not drawn
             if let (Some((_, addr, _)), true) = (&t.blas, self.keep.contains(id)) {
-                out.push(accel::make_instance(&place(t.center), t.base, 2, SBT_IMPOSTOR, vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE, *addr));
+                // (the tile's records and boxes are in its own frame, forest.rs tile_basis)
+                let tile = glam::Affine3A::from_mat3_translation(r * forest::tile_basis(t.center).as_mat3(), (rot * (t.center - cam)).as_vec3());
+                out.push(accel::make_instance(&tile, t.base, 2, SBT_IMPOSTOR, vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE, *addr));
                 trees_drawn += t.count as usize;
                 if forest::is_under(*id) {
                     under_drawn += t.count as usize;
@@ -1506,8 +1508,10 @@ impl GlobeScene {
             if t.recs.is_empty() || !self.keep.contains(id) || (t.center - ground).length() > radius + edge {
                 continue;
             }
+            // (the records are in the tile's own frame: to ECEF axes for the meshes)
+            let b = forest::tile_basis(t.center);
             for (i, r) in t.recs.iter().enumerate() {
-                f(t.base + i as u32, t.center, r);
+                f(t.base + i as u32, t.center, &forest::rec_to_ecef(&b, r));
             }
         }
     }
@@ -1521,9 +1525,10 @@ impl GlobeScene {
             if t.recs.is_empty() || !self.keep.contains(id) || (t.center - ground).length() > radius + edge {
                 continue;
             }
+            let b = forest::tile_basis(t.center);
             for r in &t.recs {
                 let v = (r[12] & 0xFF) as usize;
-                let p = t.center + DVec3::new(f32::from_bits(r[3]) as f64, f32::from_bits(r[7]) as f64, f32::from_bits(r[11]) as f64);
+                let p = t.center + b * DVec3::new(f32::from_bits(r[3]) as f64, f32::from_bits(r[7]) as f64, f32::from_bits(r[11]) as f64);
                 let d = (p - cam).length() as f32;
                 if v < out.len() && d < out[v] {
                     out[v] = d;

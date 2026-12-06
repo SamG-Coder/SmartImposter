@@ -259,8 +259,38 @@ pub fn under_tiles(cam: DVec3) -> Vec<(f64, TileId)> {
 /// Grass patches, ferns and shrubs of one understory tile from the 20 m land cover, as in the
 /// forest scene: meadows and fields get grass (dry on cropland), forest floor gets ferns and a
 /// few shrubs, shrubland heather and shrubs, wetland wet grass. Grass patches lie on the slope.
+/// A tree tile's own frame: columns east, up, north at its centre (ECEF). Its plant records and
+/// boxes are in this frame about the centre; scene.rs places the tile with it.
+pub fn tile_basis(center: DVec3) -> glam::DMat3 {
+    let up = center.normalize();
+    let e = DVec3::Z.cross(up);
+    let east = if e.length_squared() > 1e-12 { e.normalize() } else { DVec3::X };
+    glam::DMat3::from_cols(east, up, up.cross(east))
+}
+
+/// A plant's 3x4 rows (object -> tile, ECEF axes) taken into the tile's frame (tile_basis).
+fn to_tile(b: &glam::DMat3, rows: [[f64; 4]; 3]) -> [[f64; 4]; 3] {
+    let col = |c: usize| b.transpose() * DVec3::new(rows[0][c], rows[1][c], rows[2][c]);
+    let (x, y, z, t) = (col(0), col(1), col(2), col(3));
+    [[x.x, y.x, z.x, t.x], [x.y, y.y, z.y, t.y], [x.z, y.z, z.z, t.z]]
+}
+
+/// A plant record's rows back from the tile's frame to ECEF axes (what the near meshes use).
+pub fn rec_to_ecef(b: &glam::DMat3, r: &[u32; REC_WORDS]) -> [u32; REC_WORDS] {
+    let f = |k: usize| f32::from_bits(r[k]) as f64;
+    let mut out = *r;
+    for c in 0..4 {
+        let v = *b * DVec3::new(f(c), f(4 + c), f(8 + c));
+        out[c] = (v.x as f32).to_bits();
+        out[4 + c] = (v.y as f32).to_bits();
+        out[8 + c] = (v.z as f32).to_bits();
+    }
+    out
+}
+
 pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile {
     let center = id.center_dir() * R_EARTH;
+    let basis = tile_basis(center);
     let mut tile = TreeTile { id, center, recs: Vec::new(), aabbs: Vec::new() };
     if terrain.cover.is_empty() {
         return tile;
@@ -556,6 +586,11 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                 let sink = if layer == 5 { 0.2 } else if layer == 4 { 0.08 + 0.2 * (info.bmax[1] - info.bmin[1]) as f64 * sc } else if layer == 3 { 0.03 + 0.1 * (info.bmax[1] - info.bmin[1]) as f64 * sc } else { 0.03 };
                 let t = d * (R_EARTH + h - sink) - center;
                 let rows = [[x.x, y.x, z.x, t.x], [x.y, y.y, z.y, t.y], [x.z, y.z, z.z, t.z]];
+                // (into the tile's own frame, east, up, north at its centre: the hardware's boxes are
+                // square to that frame, and a tall narrow plant stands upright in it. In the Earth's
+                // fixed axes its box was that of a plant tilted by the latitude and longitude: at
+                // Yosemite some four times its volume, and most rays that entered it met only air.)
+                let rows = to_tile(&basis, rows);
                 let seed = 1 + (rng.f() * 8190.0) as u32;
                 // rocks keep their colour
                 let dry = if layer == 3 || layer == 4 { 0 } else { sub.dry.unwrap_or(dryness(biome)) };
@@ -597,9 +632,20 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                 {
                     let sc = (rows[0][1] * rows[0][1] + rows[1][1] * rows[1][1] + rows[2][1] * rows[2][1]).sqrt() as f32;
                     let pad = crate::renderer::wind_pad((bmax[1] - bmin[1]) * sc);
+                    // (the wind leans a plant along its own ground: across its up, never along it. So the box
+                    // grows by the pad along the plant's two level axes as the tile frame sees them, and not
+                    // up or down: a box padded upwards and downwards too held a slab of air above every crown
+                    // that low rays crossed for nothing (impostor.rint: a hit is only ever reported within its
+                    // box as the wind leans it; the boughs' own motion moves where it looks, not that range))
+                    let axis = |c: usize| {
+                        let l = (rows[0][c] * rows[0][c] + rows[1][c] * rows[1][c] + rows[2][c] * rows[2][c]).sqrt().max(1e-12);
+                        [rows[0][c] / l, rows[1][c] / l, rows[2][c] / l]
+                    };
+                    let (ax, az) = (axis(0), axis(2));
                     for k in 0..3 {
-                        lo[k] -= pad;
-                        hi[k] += pad;
+                        let e = pad * (ax[k] * ax[k] + az[k] * az[k]).sqrt() as f32;
+                        lo[k] -= e;
+                        hi[k] += e;
                     }
                 }
                 tile.aabbs.push([lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]]);
@@ -1658,6 +1704,7 @@ pub static STAGE_NS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::ato
 /// altitude), size class weighted towards mature trees.
 pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> TreeTile {
     let center = id.center_dir() * R_EARTH;
+    let basis = tile_basis(center);
     let mut tile = TreeTile { id, center, recs: Vec::new(), aabbs: Vec::new() };
     if roles.is_empty() || terrain.cover.is_empty() {
         return tile;
@@ -1844,6 +1891,11 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
             let (x, y, z) = (x * (sc * sub.width as f64), up * (sc * tall * sub.height as f64), z * (sc * sub.width as f64));
             let t = d * (R_EARTH + h - 0.2) - center;
             let rows = [[x.x, y.x, z.x, t.x], [x.y, y.y, z.y, t.y], [x.z, y.z, z.z, t.z]];
+            // (into the tile's own frame, east, up, north at its centre: the hardware's boxes are
+            // square to that frame, and a tall narrow plant stands upright in it. In the Earth's
+            // fixed axes its box was that of a plant tilted by the latitude and longitude: at
+            // Yosemite some four times its volume, and most rays that entered it met only air.)
+            let rows = to_tile(&basis, rows);
             // the tint's two numbers (shared.glsl treeTint: hue in the low 6 bits, brightness in
             // the 7 above): the stand's, and the tree's own share
             let mixed = |field: f64, r: f64| (((field - 0.5) * 1.7 + 0.5) * 0.6 + r * 0.4).clamp(0.0, 1.0);
@@ -1882,9 +1934,20 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
             {
                 let sc = (rows[0][1] * rows[0][1] + rows[1][1] * rows[1][1] + rows[2][1] * rows[2][1]).sqrt() as f32;
                 let pad = crate::renderer::wind_pad((bmax[1] - bmin[1]) * sc);
+                // (the wind leans a plant along its own ground: across its up, never along it. So the box
+                // grows by the pad along the plant's two level axes as the tile frame sees them, and not
+                // up or down: a box padded upwards and downwards too held a slab of air above every crown
+                // that low rays crossed for nothing (impostor.rint: a hit is only ever reported within its
+                // box as the wind leans it; the boughs' own motion moves where it looks, not that range))
+                let axis = |c: usize| {
+                    let l = (rows[0][c] * rows[0][c] + rows[1][c] * rows[1][c] + rows[2][c] * rows[2][c]).sqrt().max(1e-12);
+                    [rows[0][c] / l, rows[1][c] / l, rows[2][c] / l]
+                };
+                let (ax, az) = (axis(0), axis(2));
                 for k in 0..3 {
-                    lo[k] -= pad;
-                    hi[k] += pad;
+                    let e = pad * (ax[k] * ax[k] + az[k] * az[k]).sqrt() as f32;
+                    lo[k] -= e;
+                    hi[k] += e;
                 }
             }
             tile.aabbs.push([lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]]);

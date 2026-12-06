@@ -4293,7 +4293,8 @@ pub fn wind_pad(hgt: f32) -> f32 {
 
 fn plant_box(t: &crate::world::TreeInstance, asset: &crate::asset::TreeAsset) -> [f32; 6] {
     let pad = wind_pad((asset.bmax.y - asset.bmin.y) * t.xform.matrix3.y_axis.length()) / t.xform.matrix3.y_axis.length().max(1e-3);
-    let (lo, hi) = (asset.bmin - Vec3::splat(0.05) - Vec3::new(pad, 0.0, pad), asset.bmax + Vec3::splat(0.05) + Vec3::new(pad, 0.5 * pad, pad));
+    let (lo, hi) = (asset.bmin - Vec3::splat(0.05) - Vec3::new(pad, 0.0, pad), asset.bmax + Vec3::splat(0.05) + Vec3::new(pad, 0.0, pad));
+    // (not upwards: the wind leans a plant across its up, globe/forest.rs the same)
     let (mut mn, mut mx) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     for corner in 0..8 {
         let v = Vec3::new(if corner & 1 == 0 { lo.x } else { hi.x }, if corner & 2 == 0 { lo.y } else { hi.y }, if corner & 4 == 0 { lo.z } else { hi.z });
