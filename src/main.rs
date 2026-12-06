@@ -1035,6 +1035,7 @@ impl App {
             // (--view-opts: this view's own settings)
             let view_lon = v[1] as f64;
             s.seq_view = 0;
+            s.r.prof_skip = None;
             s.colour = std::env::var("SI_COLOUR").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
             for (k, v) in self.args.view_opts.get(view).cloned().unwrap_or_default() {
                 match k.as_str() {
@@ -1056,6 +1057,7 @@ impl App {
                     "wind" => self.args.wind = v.parse().ok(),
                     "move" => self.args.bench_move = v.parse().unwrap_or(0.0),
                     "mask" => s.r.set_mesh_mask(v != "0"),
+                    "skip" => s.r.prof_skip = v.parse().ok(),
                     "ser" if v == "auto" => s.r.set_ser_auto(true),
                     "count" => s.r.set_counting(v != "0")?,
                     "ser" => {

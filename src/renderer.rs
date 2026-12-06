@@ -826,6 +826,8 @@ pub struct Renderer {
     prof_clock: bool,
     /// the last captured frame's census of the TLAS (census_line)
     pub census: String,
+    /// --view-opts skip=N: main.rgen's profiling switch for this view (else SI_PROF_SKIP)
+    pub prof_skip: Option<u32>,
     pub profile: Profile,
     pub world: World,
     pub pack: TreePack,
@@ -1844,6 +1846,7 @@ impl Renderer {
             prof_mask,
             counting: prof_clock,
             census: String::new(),
+            prof_skip: None,
             profile: Profile::default(),
             world,
             pack,
@@ -3570,7 +3573,7 @@ census: impostor plants {} in {} tiles ({} in the {} tiles touching the view): {
         };
         // Profiling switch (main.rgen), bits: SI_PROF_SKIP=1 no sun shadow rays, 2 no AO rays, 4 no
         // traced sky light, 8 no clouds in the view, 16 none in reflections, 32 no cloud shadows.
-        g.params[0] = std::env::var("SI_PROF_SKIP").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0) as f32;
+        g.params[0] = self.prof_skip.or_else(|| std::env::var("SI_PROF_SKIP").ok().and_then(|v| v.parse::<u32>().ok())).unwrap_or(0) as f32;
         let dlss = self.dlss_mode.is_some();
         if dlss {
             g.iparams[0] = 0; // no still-camera accumulation: DLSS keeps its own history (and needs the Halton jitter)
