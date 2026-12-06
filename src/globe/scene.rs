@@ -85,6 +85,9 @@ struct TreeTileGpu {
     recs: Vec<[u32; forest::REC_WORDS]>,
     /// its plants by kind (GlobeScene::census: KINDS)
     kinds: [u32; KINDS.len()],
+    /// finest tiles: their plants' boxes too (mesh_mask.rs), and a number no other tile has had
+    aabbs: Vec<[f32; 6]>,
+    serial: u64,
 }
 
 /// The kinds of plant the census counts (GlobeScene::census)
@@ -621,6 +624,8 @@ pub struct GlobeScene {
     pub range: f64,
     /// per variant: its kind (KINDS), for the census
     kind_of: Vec<u8>,
+    /// tree tiles uploaded so far (TreeTileGpu serial)
+    serial: u64,
     /// this frame's tree tiles (prepare) and terrain tile table (written after the fence)
     keep: HashSet<TileId>,
     table_cpu: Vec<u64>,
@@ -783,6 +788,7 @@ impl GlobeScene {
             trees_drawn: 0,
             range: 0.0,
             kind_of,
+            serial: 0,
             keep: HashSet::new(),
             table_cpu: Vec::new(),
             held: 0,
@@ -1106,7 +1112,7 @@ impl GlobeScene {
             }
             let n = t.recs.len();
             if n == 0 {
-                self.trees.insert(t.id, TreeTileGpu { base: u32::MAX, count: 0, blas: None, center: t.center, recs: Vec::new(), kinds: [0; KINDS.len()] });
+                self.trees.insert(t.id, TreeTileGpu { base: u32::MAX, count: 0, blas: None, center: t.center, recs: Vec::new(), kinds: [0; KINDS.len()], aabbs: Vec::new(), serial: 0 });
                 continue;
             }
             let g = accel::aabb_geometry(0);
@@ -1139,8 +1145,12 @@ impl GlobeScene {
             for r in &t.recs {
                 kinds[self.kind_of.get((r[12] & 0xFF) as usize).copied().unwrap_or(0) as usize] += 1;
             }
-            let keep_recs = if t.id.level >= forest::TREE_LEVEL { t.recs } else { Vec::new() };
-            self.trees.insert(t.id, TreeTileGpu { base, count: n as u32, blas: Some((blas, addr, hs)), center: t.center, recs: keep_recs, kinds });
+            let finest = t.id.level >= forest::TREE_LEVEL;
+            let keep_recs = if finest { t.recs } else { Vec::new() };
+            let keep_boxes = if finest { t.aabbs } else { Vec::new() };
+            self.serial += 1;
+            let serial = self.serial;
+            self.trees.insert(t.id, TreeTileGpu { base, count: n as u32, blas: Some((blas, addr, hs)), center: t.center, recs: keep_recs, kinds, aabbs: keep_boxes, serial });
         }
         Ok(())
     }
@@ -1519,6 +1529,24 @@ impl GlobeScene {
     }
 
     /// Residency summary for the benchmark output.
+    /// The finest tree tiles drawn this frame (the only ones whose plants can be drawn as
+    /// meshes: near_trees), sorted by first plant record (mesh_mask.rs).
+    pub fn mesh_clusters(&self) -> Vec<crate::mesh_mask::Cluster> {
+        let mut v: Vec<crate::mesh_mask::Cluster> = self
+            .trees
+            .iter()
+            .filter(|(id, t)| !t.aabbs.is_empty() && self.keep.contains(*id))
+            .filter_map(|(_, t)| t.blas.as_ref().map(|b| crate::mesh_mask::Cluster { first: t.base, count: t.count, addr: b.1, serial: t.serial }))
+            .collect();
+        v.sort_by_key(|c| c.first);
+        v
+    }
+
+    /// A finest tree tile's plant boxes, its records in order (mesh_mask.rs).
+    pub fn tile_boxes(&self, serial: u64) -> Vec<[f32; 6]> {
+        self.trees.values().find(|t| t.serial == serial).map(|t| t.aabbs.clone()).unwrap_or_default()
+    }
+
     /// A plant variant's kind (KINDS)
     pub fn kind(&self, v: usize) -> usize {
         self.kind_of.get(v).copied().unwrap_or(0) as usize

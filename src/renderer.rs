@@ -803,6 +803,12 @@ pub struct Renderer {
     queries_pending: bool,
     /// SI_PROF_CLOCK: the shaders' counters (shaders/prof.glsl), read back after each frame
     prof_buf: Buffer,
+    /// the impostor boxes of plants their mesh draws (mesh_mask.rs); the forest scene's records
+    /// drawn as meshes, its permanent clusters, and a count of near cells' BLASes built
+    mesh_mask: crate::mesh_mask::MeshMask,
+    mesh_recs: std::collections::HashSet<u32>,
+    far_meta: Vec<crate::mesh_mask::Cluster>,
+    near_serial: u64,
     /// (the counters live in video memory, atomics over the bus stalled the GPU; copied here)
     prof_read: Buffer,
     prof_clock: bool,
@@ -1604,6 +1610,7 @@ impl Renderer {
         let bake_pipe = create_rt_pipeline_with(&gpu, pipe_layout, spv!("bake.rgen"), 0, 0)?;
         let prof_bytes = (PROF_SLOTS * PROF_COPIES * 8) as u64;
         let prof_buf = gpu.create_buffer(prof_bytes, vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuOnly, "prof counters")?;
+        let mesh_mask = crate::mesh_mask::MeshMask::new(&gpu, spv!("mask.comp"))?;
         let mut prof_read = gpu.create_buffer(prof_bytes, vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "prof readback")?;
         prof_read.mapped().fill(0);
         gpu.one_time(|cb| unsafe { gpu.device.cmd_fill_buffer(cb, prof_buf.raw, 0, vk::WHOLE_SIZE, 0) })?;
@@ -1808,6 +1815,10 @@ impl Renderer {
             query_pool,
             queries_pending: false,
             prof_buf,
+            mesh_mask,
+            mesh_recs: std::collections::HashSet::new(),
+            far_meta: clusters.far_meta,
+            near_serial: 0,
             prof_read,
             prof_clock,
             census: String::new(),
@@ -2016,8 +2027,10 @@ impl Renderer {
         let mesh_flags = vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE | vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE;
         let mut insts = vec![accel::make_instance(&glam::Affine3A::IDENTITY, terrain_id as u32, 1, 0, mesh_flags, terrain_blas)];
         let mut far_inst: Vec<Option<vk::AccelerationStructureInstanceKHR>> = vec![None; cells.len()];
+        let mut far_meta = Vec::new();
         for (&c, b) in kept.iter().zip(&blas) {
             far_inst[c] = Some(cluster_instance(cells[c].first, b.addr));
+            far_meta.push(crate::mesh_mask::Cluster { first: cells[c].first, count: cells[c].keep, addr: b.addr, serial: c as u64 });
         }
         let mut near = Vec::new();
         let (mut near_plants, mut scratch) = (0usize, 0u64);
@@ -2040,7 +2053,7 @@ impl Renderer {
             near_plants,
             t0.elapsed().as_secs_f32()
         );
-        Ok((Clusters { rec_of, tree_of: order, rec, state, blas, insts, near, near_scratch }, max_ls))
+        Ok((Clusters { far_meta, rec_of, tree_of: order, rec, state, blas, insts, near, near_scratch }, max_ls))
     }
 
     /// A cell with draw-distance plants has come within their reach: its complete BLAS (every
@@ -2063,7 +2076,8 @@ impl Renderer {
         input.mapped()[..bytes.len()].copy_from_slice(bytes);
         let (size, _) = accel::blas_sizes(&self.gpu, &accel::aabb_geometry(input.addr), c.count);
         let accel = accel::create_accel(&self.gpu, vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL, size)?;
-        self.near_cells[ci].full = Some(NearBlas { accel, input });
+        self.near_serial += 1;
+        self.near_cells[ci].full = Some(NearBlas { accel, input, serial: (1u64 << 40) + self.near_serial });
         self.near_builds.push(ci);
         Ok(())
     }
@@ -2106,6 +2120,50 @@ impl Renderer {
 
     pub fn pipe_key(&self) -> (u8, u8) {
         self.pipe_key
+    }
+
+    /// --view-opts mask=0/1: the impostor boxes of plants drawn as meshes left as they are, or
+    /// taken out of the rays' way (mesh_mask.rs)
+    pub fn set_mesh_mask(&mut self, on: bool) {
+        self.mesh_mask.set_on(on);
+        self.force_rebuild = true;
+        self.upload_pending = true;
+    }
+
+    /// Point the impostor clusters that hold plants drawn as meshes at their twins
+    /// (mesh_mask.rs), with this frame's instances and plant states final (before the upload).
+    fn apply_mesh_mask(&mut self) -> Result<()> {
+        let (gpu, insts, mm) = (&self.gpu, &mut self.insts, &mut self.mesh_mask);
+        if let Some(scene) = self.globe.as_ref() {
+            let clusters = scene.mesh_clusters();
+            let mesh = self.globe_states.iter().filter(|(_, v)| **v & 2 != 0).map(|(k, _)| *k);
+            return mm.apply(gpu, insts, &clusters, mesh, |c| scene.tile_boxes(c.serial));
+        }
+        for &(k, v) in &self.state_writes {
+            if v & 2 != 0 {
+                self.mesh_recs.insert(k);
+            } else {
+                self.mesh_recs.remove(&k);
+            }
+        }
+        // the cells as drawn: a near cell's complete BLAS while it is on, else its permanent one
+        let full: std::collections::HashMap<u32, crate::mesh_mask::Cluster> = self
+            .near_cells
+            .iter()
+            .filter(|c| c.on)
+            .filter_map(|c| c.full.as_ref().map(|f| (c.first, crate::mesh_mask::Cluster { first: c.first, count: c.count, addr: f.accel.addr, serial: f.serial })))
+            .collect();
+        let mut clusters: Vec<crate::mesh_mask::Cluster> = self.far_meta.iter().filter(|c| !full.contains_key(&c.first)).copied().chain(full.values().copied()).collect();
+        clusters.sort_by_key(|c| c.first);
+        let (world, pack, tree_of) = (&self.world, &self.pack, &self.tree_of);
+        mm.apply(gpu, insts, &clusters, self.mesh_recs.iter().copied(), |c| {
+            (c.first..c.first + c.count)
+                .map(|r| {
+                    let t = &world.trees[tree_of[r as usize] as usize];
+                    plant_box(t, &pack.trees[t.variant as usize])
+                })
+                .collect()
+        })
     }
 
     /// The BLAS builds of the cells that came into reach, before this frame's TLAS build.
@@ -3405,6 +3463,12 @@ impl Renderer {
             other,
             by_sbt[4]
         );
+        let ms = self.mesh_mask.stats;
+        out += &format!(
+            "
+mesh mask: {} twins, {} boxes folded this frame; since the start {} twins built (at most {} in a frame), {} refits, {:.1} ms CPU (slowest frame {:.2} ms)",
+            ms.twins, ms.folded, ms.built, ms.built_max, ms.refits, ms.cpu_ms, ms.cpu_max
+        );
         if let (Some(scene), Some((ecef, rot, _))) = (self.globe.as_ref(), self.globe_view) {
             let (all, inv, tiles, tiles_in) = scene.census(ecef, rot, seen);
             out += &format!(
@@ -3754,6 +3818,9 @@ census: impostor plants {} in {} tiles ({} in the {} tiles touching the view): {
             scene.write_globals(&gg);
             self.upload_pending = true;
         }
+        if self.upload_pending {
+            self.apply_mesh_mask()?;
+        }
         self.upload_instances();
         if capture {
             self.census = self.census_line(globals);
@@ -3777,6 +3844,11 @@ census: impostor plants {} in {} tiles ({} in the {} tiles touching the view): {
             }
             self.record_atlas_uploads(cb);
             self.record_near_builds(cb);
+            let state_addr = match &self.globe {
+                Some(g) => g.plant_state.addr,
+                None => self.plant_state.addr,
+            };
+            self.mesh_mask.record(&self.gpu, cb, state_addr);
             d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::ALL_COMMANDS, qp, 1);
             // The wind (wind.comp): the near plants' parts as it has them this frame, and the
             // structure built from those. In a calm it is built from the instances at rest,
@@ -4107,6 +4179,8 @@ impl PlantRecGpu {
 }
 
 struct Clusters {
+    /// the permanent cell BLASes as clusters of plant records (mesh_mask.rs)
+    far_meta: Vec<crate::mesh_mask::Cluster>,
     /// plant -> record, record -> plant
     rec_of: Vec<u32>,
     tree_of: Vec<u32>,
@@ -4135,6 +4209,8 @@ struct NearCell {
 
 struct NearBlas {
     accel: Accel,
+    /// a number no other cluster has had (mesh_mask.rs)
+    serial: u64,
     /// its boxes (build input)
     input: Buffer,
 }

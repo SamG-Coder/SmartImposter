@@ -90,6 +90,40 @@ pub fn blas_sizes(gpu: &Gpu, g: &vk::AccelerationStructureGeometryKHR, count: u3
     (size.acceleration_structure_size, size.build_scratch_size)
 }
 
+/// An impostor cluster's twin (mesh_mask.rs): refitted in place as its plants' boxes change.
+const TWIN_FLAGS: vk::BuildAccelerationStructureFlagsKHR =
+    vk::BuildAccelerationStructureFlagsKHR::from_raw(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE.as_raw() | vk::BuildAccelerationStructureFlagsKHR::ALLOW_UPDATE.as_raw());
+
+/// A twin's sizes: storage, build scratch, update scratch.
+pub fn twin_sizes(gpu: &Gpu, count: u32) -> (u64, u64, u64) {
+    let gs = [aabb_geometry(0)];
+    let info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
+        .ty(vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL)
+        .flags(TWIN_FLAGS)
+        .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
+        .geometries(&gs);
+    let mut size = vk::AccelerationStructureBuildSizesInfoKHR::default();
+    unsafe { gpu.accel_fn.get_acceleration_structure_build_sizes(vk::AccelerationStructureBuildTypeKHR::DEVICE, &info, &[count], &mut size) };
+    (size.acceleration_structure_size, size.build_scratch_size, size.update_scratch_size)
+}
+
+/// Record a twin's build (`update` false) or its refit in place from new boxes (`update` true).
+pub fn cmd_build_twin(gpu: &Gpu, cb: vk::CommandBuffer, aabbs: u64, count: u32, dst: vk::AccelerationStructureKHR, scratch: u64, update: bool) {
+    let gs = [aabb_geometry(aabbs)];
+    let mut info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
+        .ty(vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL)
+        .flags(TWIN_FLAGS)
+        .mode(if update { vk::BuildAccelerationStructureModeKHR::UPDATE } else { vk::BuildAccelerationStructureModeKHR::BUILD })
+        .dst_acceleration_structure(dst)
+        .geometries(&gs)
+        .scratch_data(vk::DeviceOrHostAddressKHR { device_address: scratch });
+    if update {
+        info = info.src_acceleration_structure(dst);
+    }
+    let range = [vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(count)];
+    unsafe { gpu.accel_fn.cmd_build_acceleration_structures(cb, &[info], &[&range[..]]) };
+}
+
 /// Record one BLAS build into `cb` (no waiting): geometry, primitive count, target, scratch address.
 pub fn cmd_build_blas(gpu: &Gpu, cb: vk::CommandBuffer, g: &vk::AccelerationStructureGeometryKHR, count: u32, dst: vk::AccelerationStructureKHR, scratch: u64) {
     let gs = [*g];
