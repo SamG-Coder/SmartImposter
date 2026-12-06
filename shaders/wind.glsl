@@ -8,9 +8,11 @@
 //   downwind at the wind's own speed (g.windB.xy: how far they have come). They are what one sees
 //   run over a field of grass or through a forest's crowns.
 // - A plant leans downwind by the drag on it, which goes with the square of the wind: a tall
-//   tree a degree or two in a fresh breeze and no more than three in a gale, a sapling more,
-//   grass most (to 20 degrees). And it swings about that lean at its own pace, a 25 m tree once
-//   in three seconds, a shrub once a second, each plant out of step with its neighbours.
+//   tree a fraction of a degree in a fresh breeze and little over one in a gale, a sapling
+//   more, grass most (some 5 degrees in a breeze, 9 at most). And it swings a little about that
+//   lean at its own pace, a 25 m tree once in three or four seconds, grass and shrubs about once
+//   a second, each plant out of step with its neighbours. (It was twice this, and grass shook
+//   three times a second at its full lean in an ordinary breeze: far more than plants move.)
 // - A tree's boughs move on their own besides (windWarp): a hand's breadth in a breeze, a
 //   forearm's length in a gale, more the higher and the further from the trunk, in waves a few
 //   metres long that pass through the crown.
@@ -81,15 +83,15 @@ vec2 windLeanAt(float U, uint seed, float hgt, float t) {
     uint h = pcg(seed);
     float r0 = float(h & 255u) / 255.0, r1 = float((h >> 8) & 255u) / 255.0, r2 = float((h >> 16) & 255u) / 255.0;
     // (drag against stiffness: a trunk's goes with the cube of its thickness)
-    float stiff = clamp(36.0 / (hgt * hgt), 1.0, 30.0);
-    float th = min(0.00035 * stiff * U * U, 0.68 * windLeanMax(hgt));
+    float stiff = clamp(36.0 / (hgt * hgt), 1.0, 16.0);
+    float th = min(0.00016 * stiff * U * U, 0.45 * windLeanMax(hgt));
     if ((windDbg() & 2u) != 0u) th = 0.0;
     // (its own pace, in whole turns of the 1024 s the sway's clock wraps at)
-    float f = clamp(2.2 * inversesqrt(max(hgt, 0.3)), 0.25, 3.0) * (0.85 + 0.3 * r0);
+    float f = clamp(1.4 * inversesqrt(max(hgt, 0.3)), 0.2, 1.4) * (0.85 + 0.3 * r0);
     f = floor(f * 1024.0 + 0.5) / 1024.0;
     float f2 = floor(f * 0.77 * 1024.0 + 0.5) / 1024.0;
     vec2 dir = toGround(g.wind.xyz);
-    return dir * (th * (1.0 + 0.45 * sin(6.2831853 * (f * t + r1)))) + vec2(-dir.y, dir.x) * (th * 0.3 * sin(6.2831853 * (f2 * t + r2)));
+    return dir * (th * (1.0 + 0.25 * sin(6.2831853 * (f * t + r1)))) + vec2(-dir.y, dir.x) * (th * 0.15 * sin(6.2831853 * (f2 * t + r2)));
 }
 
 vec2 windLean(float U, uint seed, float hgt) { return windLeanAt(U, seed, hgt, g.windB.z); }
@@ -98,16 +100,16 @@ vec2 windLean(float U, uint seed, float hgt) { return windLeanAt(U, seed, hgt, g
 // of its own pace: the blades lie over with the gusts that pass and shiver as they do, the
 // shiver running on from square to square.
 vec2 windLeanSward(vec2 q, float U) {
-    float th = min(0.006 * U * U, 0.24);
-    const float F = 1638.0 / 1024.0; // 1.6 Hz, whole turns in 1024 s
-    return toGround(g.wind.xyz) * (th * (1.0 + 0.35 * sin(6.2831853 * (F * g.windB.z + 3.0 * wnoise(q / 4.0, 256)))));
+    float th = min(0.0035 * U * U, 0.2);
+    const float F = 1126.0 / 1024.0; // 1.1 Hz, whole turns in 1024 s
+    return toGround(g.wind.xyz) * (th * (1.0 + 0.2 * sin(6.2831853 * (F * g.windB.z + 3.0 * wnoise(q / 4.0, 256)))));
 }
 
 // How far the bough at x (the plant's own space, m, its foot at the origin) is from its place of
 // rest (m, the plant's axes). Nothing for what is lower than a tree, nor for the trunk.
 vec3 windWarpAt(vec3 x, float U, uint seed, float hgt, float t) {
     if (hgt < 3.0 || (windDbg() & 1u) != 0u) return vec3(0.0);
-    float A = min(0.011 * U, 0.26) * clamp(x.y / hgt, 0.0, 1.0) * smoothstep(0.3, 1.5, length(x.xz));
+    float A = min(0.008 * U, 0.2) * clamp(x.y / hgt, 0.0, 1.0) * smoothstep(0.3, 1.5, length(x.xz));
     if (A <= 0.0) return vec3(0.0);
     float s = float(seed & 1023u);
     // (0.70, 0.89 and 0.54 Hz: whole turns in 1024 s)
