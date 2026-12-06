@@ -41,7 +41,7 @@ uint windDbg() { return uint(g.windB.w); }
 // The foliage colour switches of a view (--view-opts colour=N, main.rs; the debug word's bits
 // from 8 up): 1 the greens' hue pull (looks 1, 2, 3, 11, and their bark) off, 2 every look off,
 // 4 the dryness tint off, 8 the tree-to-tree tint off, 16 globe.rchit's far crown tints off,
-// 32 impostor leaves by the old colour guess instead of the baked leaf share.
+// 32 impostor leaves by the colour guess alone, 64 by the baked leaf share alone (impostor.rchit).
 uint colourDbg() { return uint(g.windB.w) >> 8u; }
 // (a look as the switches leave it: 0 where it is switched off)
 uint lookOn(uint look) { uint c = colourDbg(); return ((c & 2u) != 0u || ((c & 1u) != 0u && (look == 1u || look == 2u || look == 3u || look == 11u))) ? 0u : look; }

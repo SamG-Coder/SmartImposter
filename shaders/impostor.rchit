@@ -56,8 +56,13 @@ void main() {
     bool foliageOnly = imps[vid].bmin.w > 0.5 && !solid;
     // (that was a guess, and olive needles, a spruce's at g/r 0.85-0.95, fell under it: 77% of a
     // spruce stand's texels at Yosemite took none of the look. The bake knows which rays met a
-    // leaf: the visibility atlas's fourth channel, bake.rgen.)
-    float leafiness = solid ? 0.0 : foliageOnly ? 1.0 : (colourDbg() & 32u) != 0u ? smoothstep(0.85, 1.0, alb.g / max(alb.r, 1e-4)) : unpackUnorm4x8(hit.vis).w; // (colour=32: the old guess, to compare)
+    // leaf: the visibility atlas's fourth channel, bake.rgen. Alone it tints too little: a
+    // needle cluster's texels are half twig and its edges blend with the empty texels round it.
+    // The more of the two came closest to the same trees drawn as meshes, near by, in the
+    // Cascades: far against near r/g + b/g gap 0.040, the guess 0.150, the baked share 0.184.)
+    float guess = smoothstep(0.85, 1.0, alb.g / max(alb.r, 1e-4)), share = unpackUnorm4x8(hit.vis).w;
+    // (colour=32: the guess alone; 64: the baked share alone; to compare)
+    float leafiness = solid ? 0.0 : foliageOnly ? 1.0 : (colourDbg() & 32u) != 0u ? guess : (colourDbg() & 64u) != 0u ? share : max(guess, share);
     // Winter (the snow scene; on the globe the plants of snowed-in land, forest.rs look()):
     // 7 = an evergreen in the cold (and rocks and logs: snow lies on them), 8 = a broadleaf that
     // has dropped its leaves (impostor.rint lets most of its crown through: what is left of it
