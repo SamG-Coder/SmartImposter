@@ -38,6 +38,14 @@ vec3 fromGround(vec2 v) { return g.planet.w > 0.5 ? vec3(v.x, 0.0, -v.y) : vec3(
 bool windOn() { return g.wind.w * g.weather.w > 0.05; }
 // (SI_WIND_DBG, for measuring: 1 no boughs' own motion, 2 no lean, 4 no motion told to the denoiser)
 uint windDbg() { return uint(g.windB.w); }
+// The foliage colour switches of a view (--view-opts colour=N, main.rs; the debug word's bits
+// from 8 up): 1 the greens' hue pull (looks 1, 2, 3, 11, and their bark) off, 2 every look off,
+// 4 the dryness tint off, 8 the tree-to-tree tint off, 16 globe.rchit's far crown tints off.
+uint colourDbg() { return uint(g.windB.w) >> 8u; }
+// (a look as the switches leave it: 0 where it is switched off)
+uint lookOn(uint look) { uint c = colourDbg(); return ((c & 2u) != 0u || ((c & 1u) != 0u && (look == 1u || look == 2u || look == 3u || look == 11u))) ? 0u : look; }
+float dryOn(float dry) { return (colourDbg() & 4u) != 0u ? 0.0 : dry; }
+vec3 tintOn(vec3 t) { return (colourDbg() & 8u) != 0u ? vec3(1.0) : t; }
 
 // Where a tree's boughs are asked how far they have moved: where the ray o + d t (the plant's
 // space) passes nearest the plant's upright axis through c. The same for the ray that finds the

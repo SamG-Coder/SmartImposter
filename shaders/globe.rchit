@@ -1130,7 +1130,8 @@ void main() {
         // ground showing through)
         // (the sub-biomes' crowns from far off: the wet tropics and the spire forests are
         // darker and bluer than a temperate wood, a beech forest a deeper green)
-        vec3 crown = gSub == 1 ? vec3(0.024, 0.047, 0.019) : gSub == 2 ? vec3(0.034, 0.050, 0.020) : gSub == 5 ? vec3(0.018, 0.036, 0.024) : gSub == 4 ? vec3(0.026, 0.046, 0.019) : gSub == 6 ? vec3(0.022, 0.040, 0.024) : gSub == 9 ? vec3(0.026, 0.040, 0.018) : gSub == 14 ? vec3(0.020, 0.040, 0.018) : gSub == 12 ? vec3(0.030, 0.045, 0.022) : vec3(0.040, 0.062, 0.024);
+        int gSubC = ((uint(g.windB.w) >> 8u) & 16u) != 0u ? 0 : gSub;
+        vec3 crown = gSubC == 1 ? vec3(0.024, 0.047, 0.019) : gSubC == 2 ? vec3(0.034, 0.050, 0.020) : gSubC == 5 ? vec3(0.018, 0.036, 0.024) : gSubC == 4 ? vec3(0.026, 0.046, 0.019) : gSubC == 6 ? vec3(0.022, 0.040, 0.024) : gSubC == 9 ? vec3(0.026, 0.040, 0.018) : gSubC == 14 ? vec3(0.020, 0.040, 0.018) : gSubC == 12 ? vec3(0.030, 0.045, 0.022) : vec3(0.040, 0.062, 0.024);
         alb = mix(alb, mix(crown, vec3(0.25, 0.27, 0.29), snowClim), canopy);
         ao = mix(ao, 0.55, canopy);
         snowS *= 1.0 - canopy;
