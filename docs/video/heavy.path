@@ -1,0 +1,15 @@
+# The heavy tree: from the whole beech (the orbit's first view) in to one bough, then to 2 m from
+# its leaves, lit and with its triangle edges drawn (debug view 14).
+# SI_PARTS=1 smart_imposter --gallery --species Beech --path docs/video/heavy.path --shot shots/vid/tree --size 936x1080 --wind 0 --path-warm 120
+clip heavy_lit
+0   -0.771,6,25.5,-20,11.6 lod=1000 debug=0
+0.8 -0.771,6,25.5,-20,11.6
+3.8 -9.32,13,1.99,-20,6
+6.4 -11.37,13.6,-3.65,-20,6
+7.0 -11.37,13.6,-3.65,-20,6
+clip heavy_wire
+0   -0.771,6,25.5,-20,11.6 lod=1000 debug=14
+0.8 -0.771,6,25.5,-20,11.6
+3.8 -9.32,13,1.99,-20,6
+6.4 -11.37,13.6,-3.65,-20,6
+7.0 -11.37,13.6,-3.65,-20,6

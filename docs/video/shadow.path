@@ -1,0 +1,9 @@
+# The shadow clips alone (the same as in tree.path), lit:
+# smart_imposter --gallery --species Beech --path docs/video/shadow.path --shot shots/vid/tree --size 936x1080 --wind 0 --path-warm 120
+clip shadow_mesh
+0   -20,30,27.8,-8,-58 lod=1000 debug=0
+6.5 -26,30,27.5,6,-58
+
+clip shadow_imp
+0   -20,30,27.8,-8,-58 lod=1 debug=0
+6.5 -26,30,27.5,6,-58

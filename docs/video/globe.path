@@ -1,0 +1,7 @@
+# The globe: from 8,000 km (north up) down to Lake Como at 300 m (README's view 46.05,9.25,300,200,-8),
+# turning to face down the lake on the way.
+# smart_imposter --globe --path docs/video/globe.path --shot shots/vid/globe --size 1440x960 --weather fair --wind 0 --path-warm 120
+clip descent
+0   46.05,9.25,8000000,0,-89.5
+3.5 46.05,9.25,30000,110,-55
+6.6 46.05,9.25,300,200,-8

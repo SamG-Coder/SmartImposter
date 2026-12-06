@@ -18,3 +18,7 @@ __pycache__/
 # local build settings (e.g. DLSS_SDK path) - the NVIDIA DLSS SDK is not redistributed
 /.cargo/config.toml
 captures/
+
+# the explainer video and its full contact sheet (the video is posted; see README)
+/docs/video/*.mp4
+/docs/video/contact_sheet_1s.jpg

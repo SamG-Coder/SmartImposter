@@ -35,6 +35,13 @@ same GPU, with the same ray tracing pipeline, once, and cached.
 
 **At 1440p on an RTX 5080: about 10 ms per frame with DLSS-RR Quality, 15–20 ms with DLAA.**
 
+**How it works, in 77 seconds:** [the explainer video](https://x.com/SamGCoder/status/2129392169513615430)
+(the heavy tree, the bake, the box and the depth march, shadows, the hand-over to the mesh, the
+cost and the globe, all in the engine's own pictures; storyboard and sources in
+[docs/video/STORYBOARD.md](docs/video/STORYBOARD.md)).
+
+[![The explainer video, one frame per slide](docs/video/contact_sheet.jpg)](https://x.com/SamGCoder/status/2129392169513615430)
+
 | ![Forest interior](docs/images/canopy.jpg) | ![Flyover](docs/images/overview.jpg) |
 |---|---|
 | Beech, aspen and alder over leaf litter, with bracken and huckleberry in the understory | From 55 m up. Every tree past ~50 m is an impostor |
@@ -1124,6 +1131,7 @@ cargo run --release
 | `--ev 1.5` | exposure, in stops over the scene's own |
 | `--tree-thinning smooth\|stepped` | globe: how distant trees thin out (see [Trees to the horizon](#the-earth-a-11-globe-and-real-places)); key N toggles it |
 | `--shot out.png --frames N --cam x,y,z,yaw,pitch` | render N frames, save, print timings and the GPU profile, exit |
+| `--path file --shot folder [--path-every 2] [--path-warm 90]` | record scripted camera paths frame by frame and exit (`src/campath.rs`): a file of `clip name` sections, each a list of `seconds a,b,c,yaw,pitch [lod=m] [debug=n]` keys (forest scenes: x, height above ground, z; the globe: lat, lon, height, blended on a log scale) on a smooth spline; each clip is warmed up, then stepped 1/60 s a frame and every `--path-every`th frame saved as `folder/name/00000.png`; on the globe a frame waits for its view to stream in. The explainer video's clips are in `docs/video/*.path` |
 | `--views "x,h,z,yaw,pitch[,lod,debug];..."` | several cameras in one run (h above ground), one screenshot each |
 | `--bench-move 0.25` | move every frame and print frame-time statistics |
 | `--gallery` | every variant on flat ground, one row per species |
@@ -1131,8 +1139,8 @@ cargo run --release
 | `--foliage natural\|lush\|mangrove\|boreal\|autumn\|spring\|dusty` | every tree and shrub takes this leaf colour instead of its biome's own (the globe gives the wet tropics a deep green, mangroves dark olive crowns, the taiga blue-green; autumn turns each tree gold, orange, red or keeps it green). Four bits per plant and one table lookup in the shader: no re-bake, no textures, nothing measurable per frame |
 | `--walk on\|off` | start on foot instead of flying, in any scene: the forest, a site, the gallery, the globe, the park (its default). Key V switches |
 | `--test-flight` | fly an F-16C over the globe (see [Test flight](#the-earth-a-11-globe-and-real-places)); `--at lat,lon,height,heading,0` sets the start. Needs `assets/aircraft/` from `tools/make_f16.py` |
-| `--dump-atlas prefix` | write the first variant's uncompressed albedo atlas as a PNG |
-| `--debug N` | 1 LOD view, 2 normals, 3 albedo, 4 AO, 5 sun visibility, 6/7 TAA history, 8 leaf transmission, 9 sheen (x16), 10 diffuse, 11 ground layers |
+| `--dump-atlas prefix` | write the first baked variant's uncompressed atlas as PNGs: albedo, normal, depth and sky visibility |
+| `--debug N` | 1 LOD view, 2 normals, 3 albedo, 4 AO, 5 sun visibility, 6/7 TAA history, 8 leaf transmission, 9 sheen (x16), 10 diffuse, 11 ground layers, 13 the lit picture with each impostor's box drawn, 14 the lit picture with the plants' triangle edges drawn |
 | `--biome temperate\|boreal\|rainforest\|savanna\|desert\|tundra\|mediterranean\|alpine` | what grows on the generated (eroded) terrain, its ground, treeline and light (see [Biomes](#7-terrain-rivers-forest-growth-and-ground)); `--sun` and `--haze` override the biome's |
 | `--lawn on\|off\|0.2\|meadow\|tall\|auto` | forest scene: grass as a parallax layer in the terrain shader, real blades near the camera (see [Lawn](#lawn-short-grass-with-no-geometry---lawn-on-experimental)); a number is how much of the short grass patches stays (default 0.2); `meadow` and `tall` are 22 and 45 cm grass; `auto` is long around trees, in hollows and in rough, short elsewhere. Off by default |
 | `--grass low\|medium\|high\|ultra` | how far the lawn is drawn, blades and layer (high is the default, ultra twice its distances); key B cycles |
@@ -1164,7 +1172,7 @@ cargo run --release
 | `SI_TOUR_STILLS` | `--tour`: save three stills per shot to `shots/` |
 | `SI_STREAM_LOG`, `SI_TREE_STATS` | globe: log streaming every frame; tree tile statistics |
 | `SI_NO_UNDER` | globe: no understory (profiling) |
-| `SI_PARTS` | list every variant's parts and triangle counts at startup |
+| `SI_PARTS` | list every variant's parts and triangle counts at startup, and its parts by size (largest, median, smallest) |
 | `SI_FOREST_MAP` | print a coarse plant-count map |
 | `SI_DUMP_ATLAS` | same as `--dump-atlas` |
 
@@ -1239,6 +1247,7 @@ cargo run --release
 | `tools/make_f16.py`, `tools/f16_paint.py` | run in Blender: build the F-16C of `--test-flight` from published dimensions and a digitised three-view, paint its skin atlas, write it for the renderer (`.acm`) and as glTF |
 | `tools/record_tour.ps1` | record a `--tour` with OBS Studio (profile setup in the script header) |
 | `tools/tour_post.py` | recorded tour → finished video: finds the shots, drops repeated frames (paced recording), dips to black between shots, title cards and lower thirds from the tour file, H.264 60 fps |
+| `tools/explainer_video.py` | the explainer video: slides drawn round the clips recorded with `--path` and the atlas from `--dump-atlas` (1080 × 1080, 30 fps PNG frames for ffmpeg; see `docs/video/STORYBOARD.md`) |
 
 ## Code layout
 

@@ -1,0 +1,7 @@
+# The lod sweep alone (as in tree_wide.path):
+# smart_imposter --gallery --species Beech --path docs/video/lod_sweep.path --shot shots/vid/tree --size 1440x900 --wind 0 --path-warm 120
+clip lod_sweep
+0   -45,7,4,76,4 lod=4 debug=1
+0.8 -45,7,4,76,4 lod=4
+6.2 -44,7,3.5,76,4 lod=60
+7.5 -44,7,3.5,76,4 lod=60
