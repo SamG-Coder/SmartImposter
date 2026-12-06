@@ -1824,7 +1824,16 @@ impl App {
                 s.weather_off[1][0].to_radians() as f32,
                 s.weather_off[1][1].to_radians() as f32,
             ],
-            weather_d: [if s.weather_shift < 1.0 { let t = s.weather_shift; t * t * (3.0 - 2.0 * t) } else { 0.0 }, s.weather_mix, 0.0, 0.0],
+            // (z: the ground under the camera, m over the sea; w: 1 on the globe, where the sky dome is made, skydome.glsl)
+            weather_d: [
+                if s.weather_shift < 1.0 { let t = s.weather_shift; t * t * (3.0 - 2.0 * t) } else { 0.0 },
+                s.weather_mix,
+                match (s.geo.as_ref(), s.r.globe.as_ref()) {
+                    (Some(geo), Some(scene)) => (globe::tiles::ground_radius(&scene.terrain, geo.ecef) - globe::tiles::R_EARTH) as f32,
+                    _ => 0.0,
+                },
+                s.geo.is_some() as u32 as f32,
+            ],
             weather_b: {
                 let q = match s.geo.as_ref() {
                     Some(geo) => globe::micro::on_ground(geo.ecef),

@@ -1,0 +1,43 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// The sky dome (skydome.glsl): for each direction over the ground under the camera, what the
+// clouds scatter towards it (rgb) and how much of the sky behind them they let through (a):
+// cloudScatter as main.rgen's sky light asked it per pixel, in the same 8 steps, four rays to a
+// texel with their own jitter every frame.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, rgba16f) uniform writeonly image2D domeImg;
+#include "shared.glsl"
+#include "globals.glsl"
+layout(set = 0, binding = 3) uniform GlobalsUBO { Globals g; };
+#include "atmosphere.glsl"
+#define CLOUDS_NO_RT
+#include "clouds.glsl"
+#include "skydome.glsl"
+
+uint dhash(uint x) {
+    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+    return x;
+}
+float dnext(inout uint s) {
+    s = dhash(s + 0x9e3779b9u);
+    return float(s >> 8) * (1.0 / 16777216.0);
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(domeImg);
+    if (px.x >= sz.x || px.y >= sz.y) return;
+    vec3 up, t1, t2;
+    domeFrame(up, t1, t2);
+    vec3 O = domeOrigin();
+    uint seed = dhash(uint(px.x) + uint(px.y) * 4099u + g.iparams.z * 26699u);
+    vec4 acc = vec4(0.0);
+    const int NS = 4;
+    for (int s = 0; s < NS; ++s) {
+        vec2 uv = (vec2(px) + vec2(dnext(seed), dnext(seed))) / vec2(sz);
+        vec3 d = domeDir(uv, up, t1, t2);
+        float tF;
+        acc += cloudScatter(O, d, 1e30, 8, dnext(seed), tF);
+    }
+    imageStore(domeImg, px, acc / float(NS));
+}

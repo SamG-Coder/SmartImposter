@@ -17,6 +17,8 @@ layout(set = 0, binding = 3) uniform GlobalsUBO { Globals g; };
 #include "snow.glsl"
 #include "aircraft.glsl"
 #include "prof.glsl"
+#include "skydome.glsl"
+layout(set = 0, binding = 41) uniform sampler2D skyDome; // skydome.comp, this frame's
 
 // ---- the sea's waves (globe/ocean.rs): CASCADES FFT patches, texture A = (Dx, h, Dz, foam),
 // B = (dh/dx, dh/dz, dDx/dx, dDz/dz) per cascade, in patch coordinates along the water's (u, v)
@@ -940,7 +942,19 @@ void main() {
                     if (cloudsOn()) {
                         float tF;
                         PROF_BEGIN(pSky)
-                        vec4 cl = cloudScatter(gq, d2, 1e30, 8, rnd(rng), tF);
+                        float jit2 = rnd(rng);
+                        vec4 cl;
+                        // (the globe: from the sky dome, this frame's sky through the clouds over the
+                        // ground under the camera, looked up where this direction meets the clouds'
+                        // level; profiling bit 8192: marched per pixel, as before)
+                        if (g.weatherD.w > 0.5 && (profSkip & 8192u) == 0u && length(gq) < domeLevel() - 100.0) {
+                            vec3 dUp, dT1, dT2;
+                            domeFrame(dUp, dT1, dT2);
+                            vec3 pRef = gq + d2 * max(raySphere(gq, d2, domeLevel()).y, 0.0);
+                            cl = textureLod(skyDome, domeUV(normalize(pRef - domeOrigin()), dUp, dT1, dT2), 0.0);
+                        } else {
+                            cl = cloudScatter(gq, d2, 1e30, 8, jit2, tF);
+                        }
                         PROF_END(P_SKYLIGHT, pSky)
                         Ls = Ls * cl.a + cl.rgb;
                     }
