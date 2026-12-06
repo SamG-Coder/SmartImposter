@@ -1054,7 +1054,12 @@ void main() {
             bool shrubby = gSub == 15 || gSub == 16 || gSub == 20 || gSub == 21;
             float gone = shrubby ? smoothstep(290.0, 445.0, t) : smoothstep(264.0, 330.0, t);
             float rockG = biome == 13 ? max(smoothstep(0.025, 0.12, slope0), smoothstep(0.38, 0.55, slope0)) * (1.0 - sandSea().w) : smoothstep(0.38, 0.55, slope0);
-            alb = mix(alb, pc.rgb, pc.a * gone * (1.0 - rockG) * (1.0 - snowS));
+            float kf = gone * (1.0 - rockG) * (1.0 - snowS);
+            // (22, measured: the lit ground from 100 m straight down with its tufts at grass 5 was
+            // (0.870, 0.885, 0.868) of the same ground without them, 6 Dec; at grass 0.5, a tenth
+            // of the tufts, a tenth of that darkening. A computed colour and cover turned it grey.)
+            if (gSub == 22) alb *= mix(vec3(1.0), vec3(0.987, 0.989, 0.987), kf);
+            else alb = mix(alb, pc.rgb, pc.a * kf);
         }
         if (gSub == 14) alb = mix(alb, mix(vec3(0.080, 0.070, 0.042), vec3(0.050, 0.048, 0.032), smoothstep(0.4, 0.7, fbmN(uvm * 0.03 + 7.0, 3))) * (0.75 + 0.5 * fbmN(uvm * 0.5 + 7.0, 2)), 0.8 * (1.0 - snowS));
         float damp = max(smoothstep(1.2 + 0.6 * nW0, 0.0, sd), seaSide ? 0.75 * smoothstep(4.5 + 3.0 * nW0, 0.6, sd) : 0.0);

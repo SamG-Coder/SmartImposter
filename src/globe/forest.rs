@@ -410,6 +410,9 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                     (2, lc::TREE) if sub.sward == 2 => (0.12, &sp.dry_grass),
                     (2, lc::GRASS) | (2, lc::SHRUB) if sub.sward == 2 => (if g == lc::GRASS { 0.85 } else { 0.5 }, &sp.dry_grass),
                     (2, lc::GRASS) => (0.9, &sp.grass),
+                    // (a desert's verges, towns, fields and woods: its own dry tufts, not a lawn; the
+                    // Red Centre's road verge was a clump of bright green grass)
+                    (2, _) if arid => (0.12, &sp.dry_grass),
                     // (towns, until they have their buildings: yards and verges, grass and the odd shrub)
                     (2, lc::BUILT) => (0.6, &sp.grass),
                     (0, lc::BUILT) => (0.04, &sp.shrubs),
@@ -460,10 +463,6 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                 } else {
                     p
                 };
-                // (nothing grows on a desert's bare rock: where globe.rchit draws its hills as rock)
-                if layer != 4 && aside(&rng, 0x50C4_F1A7) < desert_rock(terrain, lat, lon, biome) {
-                    continue;
-                }
                 let list = if list.is_empty() && layer < 3 && !(layer == 0 && g == lc::BARE) { if layer == 2 { &sp.grass } else { &sp.shrubs } } else { list };
                 // (the place's sub-biome: how thick its shrubs, ferns and grass stand)
                 let p = p * match layer {
@@ -473,6 +472,10 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                     _ => 1.0,
                 } as f64;
                 if list.is_empty() || r_keep > p {
+                    continue;
+                }
+                // (nothing grows on a desert's bare rock: where globe.rchit draws its hills as rock)
+                if layer != 4 && aside(&rng, 0x50C4_F1A7) < desert_rock(terrain, lat, lon, biome) {
                     continue;
                 }
                 // only what belongs in this biome
@@ -611,7 +614,7 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
 /// 0.025 to 0.12, about 13 to 28 degrees, its stony-desert rule; elsewhere (the high plateau,
 /// the High Arctic) its cliff rule, 0.38 to 0.55, about 52 to 63 degrees; none in a sand sea. The
 /// shader's ragging noise is left out: the plants thin over the ramp by chance instead. The slope
-/// is the terrain's over 8 m.
+/// is the terrain's over 8 m. In the Red Centre (22) a monolith is rock all over (below).
 fn desert_rock(terrain: &Terrain, lat: f64, lon: f64, biome: u8) -> f64 {
     let sub = terrain.sub_biome(lat, lon);
     if sub != 13 && !(15..=23).contains(&sub) {
@@ -626,7 +629,22 @@ fn desert_rock(terrain: &Terrain, lat: f64, lon: f64, biome: u8) -> f64 {
     if biome != b::DESERT {
         return cliff;
     }
-    let rock = smooth(0.025, 0.12, slope).max(cliff);
+    let mut rock = smooth(0.025, 0.12, slope).max(cliff);
+    // (the Red Centre's monoliths, Uluru and Kata Tjuta: bare rock all over, their rounded tops
+    // too, not only their steep flanks. Ground standing 40-60 m and more above the lowest of the
+    // plain 1.2 km round it; the sand ridges are 10-30 m. The owner: "Uluru should have no grass
+    // too and trees on it".)
+    if sub == 22 && rock < 1.0 {
+        let h0 = terrain.height(lat, lon) as f64;
+        let r = 1200.0 / 111_320.0;
+        let low = (0..8)
+            .map(|k| {
+                let a = k as f64 * std::f64::consts::FRAC_PI_4;
+                terrain.height(lat + r * a.sin(), lon + r * a.cos() / c) as f64
+            })
+            .fold(f64::MAX, f64::min);
+        rock = rock.max(smooth(40.0, 60.0, h0 - low));
+    }
     if rock <= 0.0 {
         return 0.0;
     }
@@ -1435,8 +1453,9 @@ pub const SUBS: &[Sub] = &[
         grass_look: Some(6),
         skip: &["Palm", "Xanadu", "Fern", "Spindle", "Bilberry", "Heather", "Poppy", "Dandelion", "Tall_Grass", "Wild_Grass", "Cotton", "Ribbon", "Wheat", "Marram", "Grass_Clumps", "Cacti", "Huckleberry"],
     },
-    // 22: Australia's Red Centre: spinifex hummocks 0.3-0.6 m, straw to grey-green, over 35-50% of red sand 1-2 m apart
-    // (grass 5 x 0.12 x 1.6 = 0.96 of the 2.3 m candidates; tufts 0.55 of the 2.9 m dry-grass patch: ~40% of the ground in their outlines), grey-green shrubs, small trees in groves in the swales and singly between (stand-in trees: desert oak, mulga and eucalypt are missing; Aleppo pine and birch in the eucalypt look)
+    // 22: Australia's Red Centre: red dirt with a tuft here and there (the owner, flying it: "that desert has barely any
+    // grass", "faraway = dirt then you have heaps of grass close"; at grass 5 the near ground was a field of tufts)
+    // (grass 0.5 x 0.12 x 1.6: one 2.3 m candidate in ten keeps a tuft, 0.7 of the 2.9 m dry-grass patch: ~6% of the ground in outline), grey-green shrubs, small trees in groves in the swales and singly between (stand-in trees: desert oak, mulga and eucalypt are missing; Aleppo pine and birch in the eucalypt look)
     Sub {
         name: "spinifex and desert groves",
         trees: &[("Aleppo_Pine", 0.5), ("Silver_Birch", 0.3), ("English_Oak", 0.2)],
@@ -1447,12 +1466,12 @@ pub const SUBS: &[Sub] = &[
         look: Some(9),
         shrubs: 1.5,
         ferns: 0.0,
-        grass: 5.0,
+        grass: 0.5,
         scatter: 0.04,
         no_palms: true,
         saplings: Some(0.0),
         open_shrubs: 0.0,
-        grass_size: 0.55,
+        grass_size: 0.7,
         sward: 2,
         open_saplings: 0.0,
         clumps: 0.7,
