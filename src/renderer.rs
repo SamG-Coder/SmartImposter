@@ -764,8 +764,11 @@ pub struct Renderer {
     main_pipe: RtPipeline,
     /// --view-opts ser=, march=: the pipelines made so far besides main_pipe, by (Shader
     /// Execution Reordering, impostor.rint's diagnostic order-free march), and main_pipe's own
-    pipes: std::collections::HashMap<(u8, u8), RtPipeline>,
+    pipes: std::collections::HashMap<(u8, u8, bool), RtPipeline>,
     pipe_key: (u8, u8),
+    /// SI_PROF_CLOCK: its mask, and whether the pipeline drawn with now counts (--view-opts count=)
+    prof_mask: u32,
+    counting: bool,
     /// Shader Execution Reordering chosen by the camera's height (ser_for_height); false once
     /// --view-opts ser= sets it by hand (ser=auto gives it back)
     ser_auto: bool,
@@ -979,6 +982,7 @@ fn create_rt_pipeline_with(gpu: &Gpu, layout: vk::PipelineLayout, rgen: &[u8], p
         gpu.shader_module(&pick(8, spv!("tri.rchit"), spv!("tri_prof.rchit")))?,
         gpu.shader_module(&match (prof, march) {
             (0, 1) => spv!("impostor_fullseg.rint").to_vec(),
+            (p, 1) if p & 2 != 0 => spv!("impostor_prof_fullseg.rint").to_vec(),
             (0, 2) => spv!("impostor_ref8.rint").to_vec(),
             (0, 3) => spv!("impostor_ref16.rint").to_vec(),
             _ => pick(2, spv!("impostor.rint"), spv!("impostor_prof.rint")),
@@ -1621,7 +1625,7 @@ impl Renderer {
         // ser_for_height switches without a stall)
         let mut pipes = std::collections::HashMap::new();
         if gpu.ser && !prof_clock {
-            pipes.insert((0u8, std::env::var("SI_RINT_FULLSEG").is_ok() as u8), create_rt_pipeline(&gpu, pipe_layout, spv!("main.rgen"), 0)?);
+            pipes.insert((0u8, std::env::var("SI_RINT_FULLSEG").is_ok() as u8, false), create_rt_pipeline(&gpu, pipe_layout, spv!("main.rgen"), 0)?);
         }
         let prof_bytes = (PROF_SLOTS * PROF_COPIES * 8) as u64;
         let prof_buf = gpu.create_buffer(prof_bytes, vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuOnly, "prof counters")?;
@@ -1837,6 +1841,8 @@ impl Renderer {
             near_serial: 0,
             prof_read,
             prof_clock,
+            prof_mask,
+            counting: prof_clock,
             census: String::new(),
             profile: Profile::default(),
             world,
@@ -2108,28 +2114,41 @@ impl Renderer {
     /// `ser`: 0 off, 1 on, 2 on with the pixel's place as a coherence hint; `march`: see
     /// create_rt_pipeline_with.
     pub fn set_pipeline(&mut self, ser: u8, march: u8) -> Result<()> {
+        self.set_pipeline_counting(ser, march, self.counting)
+    }
+
+    /// --view-opts count=0/1 under SI_PROF_CLOCK: the counting variants of the shaders, or the
+    /// plain ones (the same process times both)
+    pub fn set_counting(&mut self, on: bool) -> Result<()> {
+        self.set_pipeline_counting(self.pipe_key.0, self.pipe_key.1, on && self.prof_clock)
+    }
+
+    fn set_pipeline_counting(&mut self, ser: u8, march: u8, counting: bool) -> Result<()> {
         let key = (if self.gpu.ser { ser.min(2) } else { 0 }, march.min(3));
-        if key == self.pipe_key {
+        if key == self.pipe_key && counting == self.counting {
             return Ok(());
         }
-        if self.prof_clock {
-            println!("--view-opts ser/march: ignored under SI_PROF_CLOCK (the counting pipeline stays)");
+        if counting && key.0 == 2 {
+            println!("--view-opts: no counting variant of the pixel hint; not changed");
             return Ok(());
         }
-        let next = match self.pipes.remove(&key) {
+        let next = match self.pipes.remove(&(key.0, key.1, counting)) {
             Some(p) => p,
             None => {
-                let rgen: &[u8] = match key.0 {
-                    0 => spv!("main.rgen"),
-                    1 => spv!("main_ser.rgen"),
+                let rgen: &[u8] = match (key.0, counting && self.prof_mask & 1 != 0) {
+                    (0, false) => spv!("main.rgen"),
+                    (0, true) => spv!("main_prof.rgen"),
+                    (1, false) => spv!("main_ser.rgen"),
+                    (1, true) => spv!("main_ser_prof.rgen"),
                     _ => spv!("main_ser_hint.rgen"),
                 };
-                create_rt_pipeline_with(&self.gpu, self.pipe_layout, rgen, 0, key.1)?
+                create_rt_pipeline_with(&self.gpu, self.pipe_layout, rgen, if counting { self.prof_mask } else { 0 }, key.1)?
             }
         };
         let old = std::mem::replace(&mut self.main_pipe, next);
-        self.pipes.insert(self.pipe_key, old);
+        self.pipes.insert((self.pipe_key.0, self.pipe_key.1, self.counting), old);
         self.pipe_key = key;
+        self.counting = counting;
         println!(
             "ray tracing pipeline: Shader Execution Reordering {}, impostor march {}",
             ["off", "on", "on, pixel hint"][key.0 as usize],
@@ -2147,7 +2166,7 @@ impl Renderer {
     /// their rays hit (all the ground) only scatters neighbouring pixels across warps: 23.2 ms
     /// with it, 14.1 without (1500 km over Germany). Near the ground it pays (1-4 ms).
     fn ser_for_height(&mut self) -> Result<()> {
-        if !self.ser_auto || !self.gpu.ser || self.prof_clock {
+        if !self.ser_auto || !self.gpu.ser {
             return Ok(());
         }
         let Some((ecef, _, _)) = self.globe_view else { return Ok(()) };
@@ -4274,7 +4293,8 @@ pub fn wind_pad(hgt: f32) -> f32 {
 
 fn plant_box(t: &crate::world::TreeInstance, asset: &crate::asset::TreeAsset) -> [f32; 6] {
     let pad = wind_pad((asset.bmax.y - asset.bmin.y) * t.xform.matrix3.y_axis.length()) / t.xform.matrix3.y_axis.length().max(1e-3);
-    let (lo, hi) = (asset.bmin - Vec3::splat(0.05) - Vec3::new(pad, 0.0, pad), asset.bmax + Vec3::splat(0.05) + Vec3::new(pad, 0.5 * pad, pad));
+    let (lo, hi) = (asset.bmin - Vec3::splat(0.05) - Vec3::new(pad, 0.0, pad), asset.bmax + Vec3::splat(0.05) + Vec3::new(pad, 0.0, pad));
+    // (not upwards: the wind leans a plant across its up, globe/forest.rs the same)
     let (mut mn, mut mx) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     for corner in 0..8 {
         let v = Vec3::new(if corner & 1 == 0 { lo.x } else { hi.x }, if corner & 2 == 0 { lo.y } else { hi.y }, if corner & 4 == 0 { lo.z } else { hi.z });
