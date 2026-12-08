@@ -14,7 +14,8 @@ layout(set = 0, binding = 23, scalar) readonly buffer Plants { PlantRec plants[]
 #include "wind.glsl"
 
 void main() {
-    PlantRec pr = plants[gl_InstanceCustomIndexEXT + gl_PrimitiveID];
+    uint baseIdx = (floatBitsToUint(g.lodParams.w) & 0x80000000u) != 0u ? (gl_InstanceCustomIndexEXT << 2) : gl_InstanceCustomIndexEXT;
+    PlantRec pr = plants[baseIdx + gl_PrimitiveID];
     uint vid = plantVariant(pr);
     vec4 a = unpackUnorm4x8(hit.albedoAo);
     vec3 alb = a.rgb * a.rgb; // atlas stores sqrt(albedo) for precision
@@ -25,7 +26,7 @@ void main() {
         // light on them)
         mat3 Mw = plantMatrix(pr);
         float wsc = length(Mw[0]);
-        uint tree = gl_InstanceCustomIndexEXT + gl_PrimitiveID;
+        uint tree = baseIdx + gl_PrimitiveID;
         vec3 po = plantOrigin(pr);
         float wU = windSpeed(groundQ(gl_ObjectToWorldEXT * vec4(po, 1.0)));
         vec3 lean = (transpose(Mw) / wsc) * (mat3(gl_WorldToObjectEXT) * fromGround(windLean(wU, plantSeed(pr) ^ (tree * 2654435761u), imps[plantVariant(pr)].bmax.y * wsc)));

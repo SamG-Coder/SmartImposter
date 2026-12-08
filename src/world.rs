@@ -34,7 +34,7 @@ pub const COVER_RES: usize = 2048;
 pub struct TreeInstance {
     pub xform: Affine3A,
     pub center: Vec3, // world-space bounding sphere centre, used for LOD distance
-    pub variant: u8,
+    pub variant: u16,
     pub seed: u16, // 13 bits, never 0 (0 = untinted, used by the baker)
     /// dryness tint 0..15 (rt.glsl plantDry; biome.rs Preset::dry_tint)
     pub dry: u8,
@@ -909,7 +909,7 @@ impl World {
                 let pos = Vec3::new(x + tw * 0.5 - (t.bmin.x + t.bmax.x) * 0.5, 0.0, z - depth * 0.5 - (t.bmin.z + t.bmax.z) * 0.5);
                 let xform = Affine3A::from_translation(pos);
                 let center = xform.transform_point3((t.bmin + t.bmax) * 0.5);
-                w.trees.push(TreeInstance { xform, center, variant: v as u8, seed: 0, dry: 0, look: 0 });
+                w.trees.push(TreeInstance { xform, center, variant: v as u16, seed: 0, dry: 0, look: 0 });
                 x += tw;
             }
             z -= depth + 2.0;
@@ -992,7 +992,7 @@ impl World {
             let seed = 1 + (rng.f() * 8190.0) as u16;
             canopy.push(world.trees.len());
             rng.next(); // (a draw kept so the forest's random sequence, and so the scene, stays the same)
-            world.trees.push(TreeInstance { xform, center, variant: variant as u8, seed, dry: bp.dry_tint, look: foliage_or(0) });
+            world.trees.push(TreeInstance { xform, center, variant: variant as u16, seed, dry: bp.dry_tint, look: foliage_or(0) });
             counts[0] += 1;
         }
         world.cover = world.splat_cover(trees, cat);
@@ -1149,7 +1149,7 @@ impl World {
                     let seed = 1 + (hs(gx, gz, 8) * 8190.0) as u16;
                     // (the boulder scans are mossy: in dry biomes they take the dry tint too)
                     let dry = bp.dry_tint;
-                    world.trees.push(TreeInstance { xform, center, variant: variant as u8, seed, dry, look: 0 });
+                    world.trees.push(TreeInstance { xform, center, variant: variant as u16, seed, dry, look: 0 });
                     counts[(layer as usize).min(4)] += 1;
                 }
             }
@@ -1234,7 +1234,7 @@ impl World {
                 let t = &trees[variant];
                 let center = xform.transform_point3((t.bmin + t.bmax) * 0.5);
                 let seed = 1 + (hs(gx, gz, 10) * 8190.0) as u16;
-                world.trees.push(TreeInstance { xform, center, variant: variant as u8, seed, dry: bp.dry_tint, look: foliage_or(0) });
+                world.trees.push(TreeInstance { xform, center, variant: variant as u16, seed, dry: bp.dry_tint, look: foliage_or(0) });
                 if in_grove {
                     grove_trees += 1;
                 } else {
@@ -1244,6 +1244,23 @@ impl World {
         }
         println!("Park: {grove_trees} trees in groves, {lone} on their own, within {PARK_RADIUS:.0} m ({:.2}s)", t0.elapsed().as_secs_f32());
         world
+    }
+
+    /// Build a World directly from imported KCD1 terrain heights and vegetation instances.
+    pub fn from_kcd(xs: Vec<f32>, heights: Vec<f32>, trees: Vec<TreeInstance>) -> Self {
+        let terrain = Self::mesh(&xs, &heights, &[], &[]);
+        World {
+            terrain,
+            trees,
+            xs,
+            heights,
+            water: Vec::new(),
+            bank: Vec::new(),
+            depth: Vec::new(),
+            cover: Vec::new(),
+            forest_radius: 2048.0,
+            grass: Vec::new(),
+        }
     }
 
     /// No terrain or plants of its own (globe mode: everything streams in, globe/scene.rs).

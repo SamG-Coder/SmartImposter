@@ -22,6 +22,9 @@ serde_json = "1"
 flate2 = "1"
 gilrs = "0.11.2"
 hidapi = "2.6.7"
+half = "2"
+rayon = "1"
+quick-xml = "0.37"
 
 [build-dependencies]
 cc = "1"

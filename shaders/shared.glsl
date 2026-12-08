@@ -19,8 +19,9 @@
 #define FLAG_SNOW 32768u  // snow lying on a plant (tools/snow_trees.py: triangles of material 3): main.rgen's snow light
 #define FLAG_SAND 524288u // a sand sea's dune sand (globe.rchit): how much of the hit in trans.y; main.rgen's sand light
 #define FLAG_AIRCRAFT 16384u // the aircraft (aircraft.rchit): roughness, metal in the payload's trans, emission in wtan
-#define MAX_VARIANTS 256 // atlas slots (one per plant variant)
+#define MAX_VARIANTS 512 // atlas slots (one per plant variant)
 #define MAX_SPECIES 64
+#define MAX_KCD_TEX 4096
 #define MAX_GROUND_TEX 84 // 3 per ground layer (27 layers); then the grass map (--lawn auto) and the far / near masks
 // world.rs: near ground mask over +-NEAR_HALF, far mask over +-TERRAIN_HALF, forest tiles to TILE_FAR
 #define NEAR_HALF 2048.0

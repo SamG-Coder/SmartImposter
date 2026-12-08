@@ -30,6 +30,9 @@ vec3 ueTint(vec3 t) { return mix(vec3(1.0), clamp(t * 2.0, 0.0, 2.0), 0.6); }
 //   biome mask (R canopy cover, G moisture, B dryness, A understory, World::ground_mask), slot
 //   MAX_GROUND_TEX-2 = far mask over the whole terrain (R forest site density, World::far_mask).
 layout(set = 0, binding = 16) uniform sampler2D groundTex[MAX_GROUND_TEX];
+layout(set = 0, binding = 42, scalar) readonly buffer KcdMats { KcdMat kcdMats[]; };
+layout(set = 0, binding = 43) uniform sampler2D kcdTex[MAX_KCD_TEX];
+layout(set = 0, binding = 44) uniform sampler2D kcdSurfaceMap;
 // the impostor atlases (impostor.rint): here for the lawn, whose atlas is one of the slots
 layout(set = 0, binding = 7) uniform sampler2D depthAtlas[MAX_VARIANTS];
 layout(set = 0, binding = 14) uniform sampler2D normalAtlas[MAX_VARIANTS];
@@ -366,7 +369,8 @@ void main() {
     uint mat = mbyte & 3u;       // low 2 bits: material
     uint leafId = mbyte >> 2;    // high 6 bits: random per individual leaf (from the converter)
     uint extraFlags = 0u;
-    bool textured = g.params.y > 0.5 && mat != MAT_TERRAIN;
+    bool kcdMat = (m.flags & 32u) != 0u;
+    bool textured = (g.params.y > 0.5 || kcdMat) && mat != MAT_TERRAIN;
 
     float ao = 1.0;
     vec3 trans = vec3(0.0);
@@ -374,7 +378,7 @@ void main() {
     // (the lawn moves the hit up to a blade, in the blades' own shade)
     float tHit = gl_HitTEXT, sunVis = 1.0;
     uint ts = m.texSet * 6u;
-    SpeciesInfo spc = species[m.texSet];
+    SpeciesInfo spc = species[kcdMat ? 0u : m.texSet];
     // What this instance is, for the per-leaf colour variation: the plant and which of its parts
     // (the same whenever the instance list is rebuilt, so the leaves keep their colours as the
     // camera moves), and its biome's dryness. The impostor bake has only the plant's parts, in
@@ -445,7 +449,90 @@ void main() {
         vec2 riv = RV.v[tri.x] * b.x + RV.v[tri.y] * b.y + RV.v[tri.z] * b.z;
         // (without the ground scans: grass wherever it is not steep)
         float lawnAmt = 1.0 - smoothstep(0.1, 0.3, 1.0 - n.y);
-        if ((layerMask & 15u) == 15u && spread > 0.0) groundMaterial(wp, n, gl_HitTEXT * spread, layerMask, riv.y, albedo, ao, lawnAmt);
+        if ((layerMask & 0x80000000u) != 0u) {
+            // KCD1 terrain: smooth 4-tap bilinear blend across neighboring cells in 4096x4096 kcdSurfaceMap
+            vec2 tc = clamp(wp.xz + 2048.0, vec2(0.0), vec2(4094.999));
+            vec2 base = floor(tc);
+            vec2 f = tc - base;
+            vec2 sf = f * f * (3.0 - 2.0 * f);
+            float w4[4] = float[4](
+                (1.0 - sf.x) * (1.0 - sf.y),
+                sf.x * (1.0 - sf.y),
+                (1.0 - sf.x) * sf.y,
+                sf.x * sf.y
+            );
+            vec2 off4[4] = vec2[4](vec2(0.5, 0.5), vec2(1.5, 0.5), vec2(0.5, 1.5), vec2(1.5, 1.5));
+            uint sids[4];
+            for (int k = 0; k < 4; ++k) {
+                sids[k] = uint(textureLod(kcdSurfaceMap, (base + off4[k]) / 4096.0, 0.0).r * 255.0 + 0.5);
+            }
+            float cosv = max(abs(dot(n, -gl_WorldRayDirectionEXT)), 0.05);
+            float footprint = spread > 0.0 ? gl_HitTEXT * spread : 0.05;
+            vec3 albAcc = vec3(0.0);
+            vec2 nxyAcc = vec2(0.0);
+            float wSum = 0.0;
+            for (int k = 0; k < 4; ++k) {
+                uint sid = sids[k];
+                bool dup = false;
+                for (int j = 0; j < k; ++j) {
+                    if (sids[j] == sid) { dup = true; break; }
+                }
+                if (dup) continue;
+                float wk = w4[k];
+                for (int j = k + 1; j < 4; ++j) {
+                    if (sids[j] == sid) wk += w4[j];
+                }
+                if (wk < 0.005) continue;
+                KcdMat km = kcdMats[min(sid, 255u)];
+                vec3 calb;
+                vec2 cnxy = vec2(0.0);
+                if ((km.flags & 8u) != 0u && km.diffTex > 0u) {
+                    vec2 detailUv = wp.xz * km.tile.xy;
+                    float texRes = float(textureSize(kcdTex[nonuniformEXT(km.diffTex)], 0).x);
+                    float lod = clamp(log2(max(footprint * km.tile.x * texRes, 1.0)) - 0.5 * log2(cosv), 0.0, 9.0);
+                    HexTile hx = hexTile(detailUv);
+                    vec3 a0 = textureLod(kcdTex[nonuniformEXT(km.diffTex)], hx.uv[0], lod).rgb;
+                    vec3 a1 = textureLod(kcdTex[nonuniformEXT(km.diffTex)], hx.uv[1], lod).rgb;
+                    vec3 a2 = textureLod(kcdTex[nonuniformEXT(km.diffTex)], hx.uv[2], lod).rgb;
+                    calb = (a0 * hx.w.x + a1 * hx.w.y + a2 * hx.w.z) * km.tint.rgb;
+                    if ((km.flags & 32u) != 0u && km.alphaTex > 0u) {
+                        vec2 dUv = detailUv * km.tile.zw;
+                        float dLod = clamp(lod + log2(max(km.tile.z, 1.0)), 0.0, 9.0);
+                        float dt = textureLod(kcdTex[nonuniformEXT(km.alphaTex)], dUv, dLod).r;
+                        calb *= clamp(0.65 + 0.7 * dt, 0.55, 1.45);
+                    }
+                    if (km.normTex > 1u) {
+                        for (int i = 0; i < 3; ++i) {
+                            if (hx.w[i] < 0.01) continue;
+                            vec2 rawN = textureLod(kcdTex[nonuniformEXT(km.normTex)], hx.uv[i], lod).rg;
+                            vec2 nt = (km.flags & 16u) != 0u ? rawN : rawN * 2.0 - 1.0;
+                            cnxy += (hx.rot[i] * nt) * hx.w[i];
+                        }
+                    }
+                } else {
+                    calb = terrainAlbedo(wp, n);
+                }
+                albAcc += calb * wk;
+                nxyAcc += cnxy * wk;
+                wSum += wk;
+            }
+            albedo = wSum > 0.0 ? albAcc / wSum : terrainAlbedo(wp, n);
+            uint coverTex = kcdMats[255].diffTex;
+            if (coverTex > 0u) {
+                vec2 covUv = clamp(vec2((2048.0 - wp.z) / 4096.0, (wp.x + 2048.0) / 4096.0), vec2(0.0), vec2(1.0));
+                vec3 covCol = textureLod(kcdTex[nonuniformEXT(coverTex)], covUv, 0.0).rgb;
+                float dLum = dot(albedo, vec3(0.30, 0.59, 0.11));
+                vec3 detailMod = albedo / max(dLum, 0.08);
+                albedo = mix(covCol * clamp(0.65 + 0.9 * dLum, 0.4, 1.7), covCol * detailMod * 0.85, 0.35);
+            }
+            if (wSum > 0.0 && dot(nxyAcc, nxyAcc) > 1e-6) {
+                nxyAcc /= wSum;
+                vec3 T = normalize(vec3(1.0, 0.0, 0.0) - n * n.x);
+                vec3 B = cross(T, n);
+                n = normalize(T * nxyAcc.x + B * nxyAcc.y + n * sqrt(max(1.0 - dot(nxyAcc, nxyAcc), 0.15)));
+            }
+            lawnAmt = 0.0;
+        } else if ((layerMask & 15u) == 15u && spread > 0.0) groundMaterial(wp, n, gl_HitTEXT * spread, layerMask, riv.y, albedo, ao, lawnAmt);
         else albedo = terrainAlbedo(wp, n);
         if (riv.x > 0.01) {
             // Under water: this is the bed (pebbles / mud from the bank layers, wet and dark);
@@ -585,6 +672,47 @@ void main() {
         albedo = vec3(0.90, 0.905, 0.915) * mix(1.0, mix(0.965, 1.0, vnoise(wp.xz * 60.0 + wp.y * 37.0)), grain);
         extraFlags = FLAG_SNOW;
         mat = MAT_BARK;
+    } else if (textured && kcdMat) {
+        KcdMat km = kcdMats[m.texSet];
+        Vec2Ref UV = Vec2Ref(m.uv);
+        vec2 t0 = UV.v[tri.x], t1 = UV.v[tri.y], t2 = UV.v[tri.z];
+        vec2 uv = (t0 * b.x + t1 * b.y + t2 * b.z) * km.tile.xy;
+        vec2 d1 = (t1 - t0) * km.tile.xy, d2 = (t2 - t0) * km.tile.xy;
+        float uvArea = abs(d1.x * d2.y - d1.y * d2.x);
+        float worldArea = length(cross(e1, e2));
+        float spread = g.camFwd.w;
+        float footprint = spread > 0.0 ? gl_HitTEXT * spread : -spread;
+        float texRes = float(textureSize(kcdTex[nonuniformEXT(km.diffTex)], 0).x);
+        float lod = log2(max(footprint, 1e-6)) + 0.5 * log2(max(uvArea, 1e-14) / max(worldArea, 1e-14)) + log2(texRes);
+        lod = clamp(lod, 0.0, 10.0);
+
+        bool underside = dot(ng, gl_WorldRayDirectionEXT) > 0.0;
+        vec3 col = textureLod(kcdTex[nonuniformEXT(km.diffTex)], uv, lod).rgb * km.tint.rgb;
+        if (mat == MAT_LEAF) {
+            albedo = col * treeTint(seed, 1.0);
+            if (underside) albedo *= vec3(1.15, 1.12, 1.18);
+            float sss = km.alphaTex > 0u ? textureLod(kcdTex[nonuniformEXT(km.alphaTex)], uv, lod).r : 0.45;
+            trans = albedo * (0.8 + 2.4 * sss);
+            extraFlags = underside ? 0u : FLAG_GLOSSY;
+        } else {
+            albedo = col;
+        }
+        if (km.normTex > 1u) {
+            float det = d1.x * d2.y - d1.y * d2.x;
+            if (abs(det) > 1e-12) {
+                float r = 1.0 / det;
+                vec3 T = (e1 * d2.y - e2 * d1.y) * r;
+                vec3 B = (e2 * d1.x - e1 * d2.x) * r;
+                T = normalize(T - n * dot(n, T) + 1e-9);
+                B = normalize(B - n * dot(n, B) + 1e-9);
+                vec2 rawN = textureLod(kcdTex[nonuniformEXT(km.normTex)], uv, lod).rg;
+                vec2 xy = (km.flags & 16u) != 0u ? rawN : rawN * 2.0 - 1.0;
+                float z = sqrt(max(1.0 - dot(xy, xy), 0.0));
+                vec3 nb = (underside && mat == MAT_LEAF) ? -n : n;
+                n = normalize(T * xy.x + B * xy.y + nb * z);
+                if (underside && mat == MAT_LEAF) n = -n;
+            }
+        }
     } else if (textured) {
         Vec2Ref UV = Vec2Ref(m.uv);
         vec2 t0 = UV.v[tri.x], t1 = UV.v[tri.y], t2 = UV.v[tri.z];

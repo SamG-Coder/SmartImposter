@@ -26,6 +26,7 @@ mod animals;
 mod cine;
 mod walk;
 mod gpu;
+mod kcd;
 mod mesh_mask;
 mod renderer;
 mod world;
@@ -151,6 +152,15 @@ struct Args {
     /// `--test-flight`: fly the F-16 (tools/make_f16.py) over the globe (flight.rs, pilot.rs),
     /// starting at `--at` (lat, lon, height above the ground, heading)
     test_flight: bool,
+    /// `--kcd [path]`: import and render Kingdom Come: Deliverance (`rataje`) directly from a local
+    /// retail installation's PAK archives (requires no pre-extraction).
+    kcd: bool,
+    kcd_dir: String,
+    kcd_tex_max: u32,
+    kcd_grass_stride: usize,
+    kcd_grass_dist: f32,
+    kcd_buildings: bool,
+    kcd_landmark: String,
 }
 
 fn parse_args() -> Args {
@@ -219,6 +229,13 @@ fn parse_args() -> Args {
         dlss: Some(1),
         sharpen: 0.5,
         test_flight: false,
+        kcd: false,
+        kcd_dir: kcd::default_kcd_dir(),
+        kcd_tex_max: 2048,
+        kcd_grass_stride: 1,
+        kcd_grass_dist: 220.0,
+        kcd_buildings: true,
+        kcd_landmark: "rattay".into(),
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -442,6 +459,26 @@ fn parse_args() -> Args {
                 a.globe = true;
                 i -= 1;
             }
+            "--kcd" => {
+                a.kcd = true;
+                if let Some(p) = args.get(i + 1) {
+                    if !p.starts_with("--") {
+                        a.kcd_dir = p.clone();
+                    } else {
+                        i -= 1;
+                    }
+                } else {
+                    i -= 1;
+                }
+            }
+            "--kcd-tex-max" => a.kcd_tex_max = next.parse().unwrap_or(2048),
+            "--kcd-grass-stride" => a.kcd_grass_stride = next.parse::<usize>().unwrap_or(1).max(1),
+            "--kcd-grass-dist" => a.kcd_grass_dist = next.parse::<f32>().unwrap_or(220.0).max(20.0),
+            "--no-buildings" => {
+                a.kcd_buildings = false;
+                i -= 1;
+            }
+            "--landmark" => a.kcd_landmark = next,
             other => eprintln!("unknown argument {other}"),
         }
         i += 2;
@@ -453,6 +490,19 @@ fn parse_args() -> Args {
     // the park is a lawn (unless `--lawn off` asks for the bare ground texture)
     if a.park && !lawn_given {
         a.imp.lawn = true;
+    }
+    // KCD1 loads ~508 plant variants + 2,898 DDS textures + 13k static BLASes: default to a compact
+    // impostor atlas budget (10x10 grid, 160 px max frame) so the full map fits comfortably in 16 GB VRAM.
+    if a.kcd {
+        if !args.iter().any(|s| s == "--imp-grid") {
+            a.imp.grid = 10;
+        }
+        if !args.iter().any(|s| s == "--imp-max") {
+            a.imp.max_res = 160;
+        }
+        if !args.iter().any(|s| s == "--imp-texel") {
+            a.imp.texel = 0.10;
+        }
     }
     a
 }
@@ -684,63 +734,108 @@ impl App {
             std::env::set_var("SI_DUMP_ATLAS", prefix);
         }
         let t = Instant::now();
-        let (pack, cat) = catalog::load("assets/species", &a.asset, "assets/textures", a.species.as_deref())?;
-        // (the snow scene, and the globe, where snow lies by the climate: the snow-laden forks of
-        // the conifers as well, tools/snow_trees.py)
-        let forks = if a.globe { globe::snow::enabled() } else { a.biome.as_deref() == Some("snow") };
-        let (pack, cat) = if forks { catalog::add_dir(pack, cat, "assets/species_snow")? } else { (pack, cat) };
-        // (the globe's coconut palms, grown from the scan of a young palm: tools/palm_trees.py)
-        let (pack, cat) = if a.globe { catalog::add_dir(pack, cat, "assets/species_palm")? } else { (pack, cat) };
-        let tris: usize = pack.meshes.iter().map(|m| m.tri_count() as usize).sum();
-        println!(
-            "Catalog: {} species, {} variants, {} unique meshes, {:.1}M unique triangles",
-            cat.species.len(),
-            pack.trees.len(),
-            pack.meshes.len(),
-            tris as f64 / 1e6
-        );
-        for sp in &cat.species {
-            let hs: Vec<String> = sp.variants.clone().map(|v| format!("{:.1}", cat.variants[v].height)).collect();
-            println!("  {:<24} {:?} heights [{}] m", sp.name, sp.kind, hs.join(", "));
-            if std::env::var("SI_PARTS").is_ok() {
-                for v in sp.variants.clone() {
-                    let t = &pack.trees[v];
-                    let uniq: std::collections::HashSet<u32> = t.parts.iter().map(|p| p.mesh).collect();
-                    let utris: u64 = uniq.iter().map(|m| pack.meshes[*m as usize].tri_count() as u64).sum();
-                    println!("      {:<40} {:>5} parts, {:>3} meshes, {:>7} unique tris, {:>8} expanded", t.name, t.parts.len(), uniq.len(), utris, t.expanded_tris(&pack.meshes));
+        let (pack, cat, world, kcd_scene) = if a.kcd {
+            let scene = kcd::scene::load_kcd_scene(
+                std::path::Path::new(&a.kcd_dir),
+                a.kcd_buildings,
+                a.kcd_tex_max,
+                a.kcd_grass_stride,
+                a.kcd_grass_dist,
+            )?;
+            let pack = asset::TreePack { meshes: scene.pack.meshes, trees: scene.pack.trees };
+            let cat = scene.catalog;
+            let world = scene.world;
+            println!("World: {} trees, terrain {} tris ({:.2}s)", world.trees.len(), world.terrain.tri_count(), t.elapsed().as_secs_f32());
+            let kcd_gpu_src = kcd::scene::KcdScene {
+                pack: asset::TreePack { meshes: Vec::new(), trees: Vec::new() },
+                catalog: catalog::Catalog { species: Vec::new(), variants: Vec::new(), mesh_species: Vec::new(), mesh_alpha: Vec::new(), ground: Vec::new() },
+                world: world::World::empty(),
+                mats: scene.mats,
+                textures: scene.textures,
+                surface_map: scene.surface_map,
+                static_meshes: scene.static_meshes,
+                static_mesh_infos: scene.static_mesh_infos,
+                static_instances: scene.static_instances,
+            };
+            (pack, cat, world, Some(kcd_gpu_src))
+        } else {
+            let (pack, cat) = catalog::load("assets/species", &a.asset, "assets/textures", a.species.as_deref())?;
+            // (the snow scene, and the globe, where snow lies by the climate: the snow-laden forks of
+            // the conifers as well, tools/snow_trees.py)
+            let forks = if a.globe { globe::snow::enabled() } else { a.biome.as_deref() == Some("snow") };
+            let (pack, cat) = if forks { catalog::add_dir(pack, cat, "assets/species_snow")? } else { (pack, cat) };
+            // (the globe's coconut palms, grown from the scan of a young palm: tools/palm_trees.py)
+            let (pack, cat) = if a.globe { catalog::add_dir(pack, cat, "assets/species_palm")? } else { (pack, cat) };
+            let tris: usize = pack.meshes.iter().map(|m| m.tri_count() as usize).sum();
+            println!(
+                "Catalog: {} species, {} variants, {} unique meshes, {:.1}M unique triangles",
+                cat.species.len(),
+                pack.trees.len(),
+                pack.meshes.len(),
+                tris as f64 / 1e6
+            );
+            for sp in &cat.species {
+                let hs: Vec<String> = sp.variants.clone().map(|v| format!("{:.1}", cat.variants[v].height)).collect();
+                println!("  {:<24} {:?} heights [{}] m", sp.name, sp.kind, hs.join(", "));
+                if std::env::var("SI_PARTS").is_ok() {
+                    for v in sp.variants.clone() {
+                        let t = &pack.trees[v];
+                        let uniq: std::collections::HashSet<u32> = t.parts.iter().map(|p| p.mesh).collect();
+                        let utris: u64 = uniq.iter().map(|m| pack.meshes[*m as usize].tri_count() as u64).sum();
+                        println!("      {:<40} {:>5} parts, {:>3} meshes, {:>7} unique tris, {:>8} expanded", t.name, t.parts.len(), uniq.len(), utris, t.expanded_tris(&pack.meshes));
+                    }
                 }
             }
-        }
-        let (pack, cat) = (pack, cat);
-        if let Some(v) = &a.cover_map {
-            // The land cover round a place, north up: T trees, s shrub, g grass, c crops, B built,
-            // b bare, W water, w wetland, m moss; then the heights (m) of the same cells.
-            let t = globe::dem::Terrain::load(std::path::Path::new("assets/earth"))?;
-            let (lat, lon, span) = (v[0], v[1], v.get(2).copied().unwrap_or(1000.0));
-            let n = v.get(3).copied().unwrap_or(40.0) as i32;
-            let cell = span / n as f64;
-            let (dlat, dlon) = (cell / 111_320.0, cell / (111_320.0 * lat.to_radians().cos()));
-            let mut heights = String::new();
-            for j in (-n / 2..n / 2).rev() {
-                let mut row = String::new();
-                for i in -n / 2..n / 2 {
-                    let (la, lo) = (lat + (j as f64 + 0.5) * dlat, lon + (i as f64 + 0.5) * dlon);
-                    let c = t.cover.fractions(la, lo, cell.max(10.0)).map(|f| {
-                        let k = (0..f.len()).max_by(|a, b| f[*a].total_cmp(&f[*b])).unwrap();
-                        // (F: land by its cover, but the flat of a water body in the heights)
-                        if k != 7 && t.glo.flat(la, lo) { 'F' } else { ['T', 's', 'g', 'c', 'B', 'b', 'S', 'W', 'w', 'm'][k] }
-                    });
-                    row.push(c.unwrap_or('?'));
-                    heights += &format!("{:4.0}", t.height(la, lo));
+            if let Some(v) = &a.cover_map {
+                // The land cover round a place, north up: T trees, s shrub, g grass, c crops, B built,
+                // b bare, W water, w wetland, m moss; then the heights (m) of the same cells.
+                let t = globe::dem::Terrain::load(std::path::Path::new("assets/earth"))?;
+                let (lat, lon, span) = (v[0], v[1], v.get(2).copied().unwrap_or(1000.0));
+                let n = v.get(3).copied().unwrap_or(40.0) as i32;
+                let cell = span / n as f64;
+                let (dlat, dlon) = (cell / 111_320.0, cell / (111_320.0 * lat.to_radians().cos()));
+                let mut heights = String::new();
+                for j in (-n / 2..n / 2).rev() {
+                    let mut row = String::new();
+                    for i in -n / 2..n / 2 {
+                        let (la, lo) = (lat + (j as f64 + 0.5) * dlat, lon + (i as f64 + 0.5) * dlon);
+                        let c = t.cover.fractions(la, lo, cell.max(10.0)).map(|f| {
+                            let k = (0..f.len()).max_by(|a, b| f[*a].total_cmp(&f[*b])).unwrap();
+                            // (F: land by its cover, but the flat of a water body in the heights)
+                            if k != 7 && t.glo.flat(la, lo) { 'F' } else { ['T', 's', 'g', 'c', 'B', 'b', 'S', 'W', 'w', 'm'][k] }
+                        });
+                        row.push(c.unwrap_or('?'));
+                        heights += &format!("{:4.0}", t.height(la, lo));
+                    }
+                    println!("{row}");
+                    heights.push(10 as char);
                 }
-                println!("{row}");
-                heights.push(10 as char);
+                println!("{heights}");
+                println!("biome {} (biomes.rs), clear sea {:.2}, etopo {:.0} m", t.biome(lat, lon), t.clear_sea(lat, lon), t.etopo.height(lat, lon));
+                std::process::exit(0);
             }
-            println!("{heights}");
-            println!("biome {} (biomes.rs), clear sea {:.2}, etopo {:.0} m", t.biome(lat, lon), t.clear_sea(lat, lon), t.etopo.height(lat, lon));
-            std::process::exit(0);
-        }
-        let globe_terrain = if a.globe { Some(std::sync::Arc::new(globe::dem::Terrain::load(std::path::Path::new("assets/earth"))?)) } else { None };
+            if let Some([lat, lon]) = a.site {
+                let terrain = std::sync::Arc::new(globe::dem::Terrain::load(std::path::Path::new("assets/earth"))?);
+                world::set_site(terrain, lat, lon);
+                println!("Site: {lat:.5}, {lon:.5}");
+            }
+            let park = a.park && !a.globe && !a.gallery && a.site.is_none();
+            if park {
+                world::set_park();
+            }
+            let world = if a.globe {
+                world::World::empty()
+            } else if a.gallery {
+                world::World::gallery(&pack.trees, &cat)
+            } else if park {
+                world::World::park(&pack.trees, &cat)
+            } else {
+                world::World::generate(&pack.trees, &cat, a.radius)
+            };
+            println!("World: {} trees, terrain {} tris ({:.2}s)", world.trees.len(), world.terrain.tri_count(), t.elapsed().as_secs_f32());
+            (pack, cat, world, None)
+        };
+        let globe_terrain = if a.globe && !a.kcd { Some(std::sync::Arc::new(globe::dem::Terrain::load(std::path::Path::new("assets/earth"))?)) } else { None };
         // the globe's clock: given, or 10:30 local solar time on the June solstice at the start
         // (the first of `--views` if there are any: a view on the other side of the world from
         // `--at` was shown at whatever hour that made it there, the middle of the night for some)
@@ -748,14 +843,9 @@ impl App {
         let globe_time = a.time.as_deref().and_then(globe::sky::parse_utc).unwrap_or_else(|| {
             globe::sky::parse_utc("2026-06-21").unwrap() + (10.5 - start_lon / 15.0).rem_euclid(24.0) * 3600.0
         });
-        if a.globe {
+        if a.globe && !a.kcd {
             // (the time of year the plants grow in: where snow lies now, snow.rs)
             globe::snow::set_season(globe_time);
-        }
-        if let Some([lat, lon]) = a.site {
-            let terrain = std::sync::Arc::new(globe::dem::Terrain::load(std::path::Path::new("assets/earth"))?);
-            world::set_site(terrain, lat, lon);
-            println!("Site: {lat:.5}, {lon:.5}");
         }
         // --biome: what grows on the generated terrain, its ground and light (biome.rs)
         if let Some(name) = &a.biome {
@@ -766,20 +856,7 @@ impl App {
         }
         let bp = biome::current();
         let (sun0, haze0) = (if a.sun_given { a.sun } else { bp.sun }, if a.haze_given { a.haze } else { bp.haze });
-        let park = a.park && !a.globe && !a.gallery && a.site.is_none();
-        if park {
-            world::set_park();
-        }
-        let world = if a.globe {
-            world::World::empty()
-        } else if a.gallery {
-            world::World::gallery(&pack.trees, &cat)
-        } else if park {
-            world::World::park(&pack.trees, &cat)
-        } else {
-            world::World::generate(&pack.trees, &cat, a.radius)
-        };
-        println!("World: {} trees, terrain {} tris ({:.2}s)", world.trees.len(), world.terrain.tri_count(), t.elapsed().as_secs_f32());
+        let park = a.park && !a.globe && !a.gallery && a.site.is_none() && !a.kcd;
         // Walking (not on the globe; a capture run keeps the camera it was given unless asked)
         let walk_on = a.walk.unwrap_or(park && a.shot.is_none() && a.bench_move == 0.0 && !a.fly);
 
@@ -804,6 +881,7 @@ impl App {
             a.dlss,
             globe_terrain.clone(),
             aircraft,
+            kcd_scene,
         )?;
         let mut r = r;
         if let (Some([x, z, heading]), false) = (a.rider, a.globe) {
@@ -818,10 +896,18 @@ impl App {
             r.place_model(glam::Affine3A::from_rotation_translation(tilt * yaw, Vec3::new(x, y, z)));
             println!("Rider at {x:.1}, {y:.1}, {z:.1}");
         }
-        let start_y = r.world.surface_at(0.0, 0.0) + 1.8;
         let cam = match a.cam {
             Some(c) => Camera { pos: Vec3::new(c[0], c[1], c[2]), yaw: c[3].to_radians(), pitch: c[4].to_radians(), fov_y: 60f32.to_radians() },
-            None => Camera { pos: Vec3::new(0.0, start_y, 0.0), yaw: 0.0, pitch: 0.05, fov_y: 60f32.to_radians() },
+            None if a.kcd => {
+                let (cx, cz, h_above, yaw, pitch) = kcd::scene::landmark(&a.kcd_landmark);
+                let y = r.world.surface_at(cx, cz) + h_above;
+                println!("KCD1 landmark '{}': ({cx:.0}, {y:.1}, {cz:.0}) — press F1..F5 to teleport", a.kcd_landmark);
+                Camera { pos: Vec3::new(cx, y, cz), yaw: yaw.to_radians(), pitch: pitch.to_radians(), fov_y: 60f32.to_radians() }
+            }
+            None => {
+                let start_y = r.world.surface_at(0.0, 0.0) + 1.8;
+                Camera { pos: Vec3::new(0.0, start_y, 0.0), yaw: 0.0, pitch: 0.05, fov_y: 60f32.to_radians() }
+            }
         };
         if walk_on {
             println!("Walk: click to look, W A S D walk, Shift run, Ctrl crouch, Space jump, V fly");
@@ -2253,6 +2339,25 @@ impl App {
             }
             KeyCode::Minus => s.exposure /= 1.15,
             KeyCode::Equal => s.exposure *= 1.15,
+            KeyCode::F1 | KeyCode::F2 | KeyCode::F3 | KeyCode::F4 | KeyCode::F5 if self.args.kcd => {
+                let name = match code {
+                    KeyCode::F1 => "rattay",
+                    KeyCode::F2 => "skalitz",
+                    KeyCode::F3 => "talmberg",
+                    KeyCode::F4 => "sasau",
+                    _ => "center",
+                };
+                let (cx, cz, h_above, yaw, pitch) = kcd::scene::landmark(name);
+                let y = s.r.world.surface_at(cx, cz) + h_above;
+                s.cam.pos = Vec3::new(cx, y, cz);
+                s.cam.yaw = yaw.to_radians();
+                s.cam.pitch = pitch.to_radians();
+                s.yaw_target = s.cam.yaw;
+                s.pitch_target = s.cam.pitch;
+                s.vel = Vec3::ZERO;
+                s.r.reset_taa();
+                println!("Teleported to KCD1 landmark '{name}' ({cx:.0}, {y:.1}, {cz:.0})");
+            }
             KeyCode::F12 => s.capture_next = true,
             KeyCode::KeyM => {
                 // back to the globe, above this place
@@ -2508,6 +2613,10 @@ fn main() -> Result<()> {
     let raw: Vec<String> = std::env::args().collect();
     if raw.get(1).map(String::as_str) == Some("--convert-dem") {
         return globe::dem::convert_cli(&raw[2..]);
+    }
+    if raw.get(1).map(String::as_str) == Some("--kcd-inspect") {
+        let dir = raw.get(2).cloned().unwrap_or_else(kcd::default_kcd_dir);
+        return kcd::inspect(std::path::Path::new(&dir));
     }
     let args = parse_args();
     let event_loop = EventLoop::new()?;

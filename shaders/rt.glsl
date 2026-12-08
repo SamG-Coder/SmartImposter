@@ -42,8 +42,8 @@ uint instSeed(uint ci) { return ci >> 11; }
 struct PlantRec { vec4 r0; vec4 r1; vec4 r2; uint data; };
 mat3 plantMatrix(PlantRec p) { return transpose(mat3(p.r0.xyz, p.r1.xyz, p.r2.xyz)); }
 vec3 plantOrigin(PlantRec p) { return vec3(p.r0.w, p.r1.w, p.r2.w); }
-uint plantVariant(PlantRec p) { return p.data & 0xFFu; }
-uint plantSeed(PlantRec p) { return (p.data >> 8) & 0x1FFFu; }
+uint plantVariant(PlantRec p) { return p.data & 0x1FFu; }
+uint plantSeed(PlantRec p) { return (p.data >> 9) & 0xFFFu; }
 // How dry the plant's biome is, 0..1 (forest.rs dryness): dusty, sun-bleached foliage.
 float plantDry(PlantRec p) { return float((p.data >> 21) & 15u) / 15.0; }
 // Globe tree tiles: how many levels coarser than the finest the plant's tile is (forest.rs: such a
@@ -92,7 +92,25 @@ struct InstInfo {
     vec3 base;    // a plant's part: the plant's foot (world)
     float hgt;    //   and its height (m; 0: nothing the wind moves): wind.comp
 };
-uint instVariant(uint data) { return data >> 24; }
+uint instVariant(uint data) { return data >> 23; }
+
+// KCD1 material record (binding 42) and static mesh header (binding 45).
+struct KcdMat {
+    uint diffTex;
+    uint normTex;
+    uint alphaTex;
+    uint flags; // 1 = alpha_test, 2 = leaf, 4 = water, 8 = terrain, 16 = snorm normal, 128 = road, 256 = waterfall, 512 = translucent
+    vec4 tint;  // rgb tint, w = alpha_test cutoff
+    vec4 tile;  // xy = tile_u, tile_v
+};
+struct KcdMeshInfo {
+    uint64_t pos;
+    uint64_t nrm;
+    uint64_t idx;
+    uint64_t uv;
+    uint matId;
+    uint flags;
+};
 
 // Cross-fade weights. Inside a band, every ray picks one representation per tree with this
 // probability, using the same random number in the mesh any-hit and the impostor intersection

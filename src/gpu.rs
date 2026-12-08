@@ -204,6 +204,8 @@ impl Gpu {
                 .buffer_device_address(true)
                 .descriptor_indexing(true)
                 .shader_sampled_image_array_non_uniform_indexing(true)
+                .descriptor_binding_partially_bound(true)
+                .descriptor_binding_sampled_image_update_after_bind(true)
                 .runtime_descriptor_array(true)
                 .scalar_block_layout(true);
             // SI_PROF_CLOCK (shaders/prof.glsl): the shaders' clock and 64-bit counters
