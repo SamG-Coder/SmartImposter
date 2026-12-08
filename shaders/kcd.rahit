@@ -1,0 +1,59 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "rt.glsl"
+
+// Any-hit for alpha-tested KCD1 static geometry (fences, ivy, hanging signs, windows).
+hitAttributeEXT vec2 bary;
+
+layout(set = 0, binding = 3) uniform GlobalsUBO { Globals g; };
+layout(set = 0, binding = 42, scalar) readonly buffer KcdMats { KcdMat kcdMats[]; };
+layout(set = 0, binding = 43) uniform sampler2D kcdTex[MAX_KCD_TEX];
+layout(set = 0, binding = 45, scalar) readonly buffer KcdMeshes { KcdMeshInfo kcdMeshes[]; };
+
+void main() {
+    KcdMeshInfo m = kcdMeshes[gl_InstanceCustomIndexEXT];
+    KcdMat mt = kcdMats[m.matId];
+    bool isRoad = (mt.flags & 128u) != 0u;
+    bool isWaterfall = (mt.flags & 256u) != 0u;
+    bool isTranslucent = (mt.flags & 512u) != 0u;
+    if ((mt.flags & 1u) == 0u && !isRoad && !isTranslucent) return;
+
+    uvec3 tri = UVec3Ref(m.idx).v[gl_PrimitiveID];
+    Vec2Ref UV = Vec2Ref(m.uv);
+    vec2 rawUv = UV.v[tri.x] * (1.0 - bary.x - bary.y) + UV.v[tri.y] * bary.x + UV.v[tri.z] * bary.y;
+    vec2 uv = rawUv * mt.tile.xy;
+    if (isWaterfall) {
+        uv.y -= g.extra.w * 0.45;
+    }
+    float spread = g.camFwd.w;
+    float footprint = spread > 0.0 ? gl_HitTEXT * spread : -spread;
+    float lod = clamp(log2(max(footprint * 512.0, 1e-4)), 0.0, 8.0);
+    if (isRoad || isTranslucent) {
+        // Ground decals, puddles, waterfalls and translucent sheets should not cast hard solid shadows
+        if (mt.diffTex == 0u || (gl_IncomingRayFlagsEXT & gl_RayFlagsTerminateOnFirstHitEXT) != 0u) {
+            ignoreIntersectionEXT;
+            return;
+        }
+        vec4 tex = textureLod(kcdTex[nonuniformEXT(mt.diffTex)], uv, lod);
+        float a = tex.a;
+        if (isWaterfall) {
+            // Blend rapids smoothly using foam luminance and soft UV edge feathering
+            float lum = dot(tex.rgb, vec3(0.3, 0.59, 0.11));
+            float edge = smoothstep(0.0, 0.15, rawUv.x) * smoothstep(1.0, 0.85, rawUv.x)
+                       * smoothstep(0.0, 0.15, rawUv.y) * smoothstep(1.0, 0.85, rawUv.y);
+            a = clamp(a * mix(0.35, 0.9, lum) * edge * mt.tint.w, 0.0, 0.92);
+        } else if (isRoad) {
+            float edge = smoothstep(0.0, 0.08, rawUv.x) * smoothstep(1.0, 0.92, rawUv.x);
+            a *= mix(1.0, edge, step(0.98, a));
+        } else {
+            a *= mt.tint.w;
+        }
+        uint s = hash2(gl_LaunchIDEXT.xy) ^ pcg(g.iparams.z * 7919u + uint(gl_PrimitiveID) * 17u);
+        if (a < rnd(s)) ignoreIntersectionEXT;
+        return;
+    }
+    float a = mt.alphaTex > 0u && (mt.flags & 32u) == 0u
+        ? textureLod(kcdTex[nonuniformEXT(mt.alphaTex)], uv, lod).r
+        : textureLod(kcdTex[nonuniformEXT(mt.diffTex)], uv, lod).a;
+    if (a < mt.tint.w) ignoreIntersectionEXT;
+}

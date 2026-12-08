@@ -181,7 +181,8 @@ vec2 pickFrame(Ctx m, vec3 v, float xi) {
 
 void main() {
     // ---- LOD selection for this (pixel, tree): dissolve against the mesh copy, then pick the tier.
-    uint tree = gl_InstanceCustomIndexEXT + gl_PrimitiveID; // plant record
+    uint baseIdx = (floatBitsToUint(g.lodParams.w) & 0x80000000u) != 0u ? (gl_InstanceCustomIndexEXT << 2) : gl_InstanceCustomIndexEXT;
+    uint tree = baseIdx + gl_PrimitiveID; // plant record
     uint st = plantState[tree];
 #ifdef PROF
     if ((st & 2u) != 0u) profAdd(P_RE_MESH, 1ul);

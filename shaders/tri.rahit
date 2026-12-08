@@ -15,6 +15,8 @@ layout(set = 0, binding = 5, scalar) readonly buffer Imps { ImpostorInfo imps[];
 layout(set = 0, binding = 12, scalar) readonly buffer Insts { InstInfo insts[]; };
 layout(set = 0, binding = 13) uniform sampler2D matTex[6 * MAX_SPECIES];
 layout(set = 0, binding = 16) uniform sampler2D groundTex[MAX_GROUND_TEX]; // (the grass map: lawnh.glsl)
+layout(set = 0, binding = 42, scalar) readonly buffer KcdMats { KcdMat kcdMats[]; };
+layout(set = 0, binding = 43) uniform sampler2D kcdTex[MAX_KCD_TEX];
 #include "lawnh.glsl"
 #include "micro.glsl"
 #include "animals.glsl"
@@ -98,9 +100,29 @@ void main() {
         float spread = g.camFwd.w;
         float footprint = spread > 0.0 ? gl_HitTEXT * spread : -spread;
         float lod = clamp(log2(max(footprint * 2048.0, 1e-4)), 0.0, 9.0);
-        float a = textureLod(matTex[nonuniformEXT(m.texSet * 6u)], uv, lod).a;
-        // Box-filtered mips thin the blades' coverage: lower the cutoff with distance.
-        if (a < mix(0.5, 0.25, clamp(lod / 6.0, 0.0, 1.0))) ignoreIntersectionEXT;
+        float a;
+        if ((m.flags & 32u) != 0u) {
+            KcdMat km = kcdMats[m.texSet];
+            Vec3Ref P = Vec3Ref(m.pos);
+            mat3 o2w = mat3(gl_ObjectToWorldEXT);
+            vec3 e1 = o2w * (P.v[tri.y] - P.v[tri.x]);
+            vec3 e2 = o2w * (P.v[tri.z] - P.v[tri.x]);
+            vec2 t0 = UV.v[tri.x], t1 = UV.v[tri.y], t2 = UV.v[tri.z];
+            vec2 d1 = (t1 - t0) * km.tile.xy, d2 = (t2 - t0) * km.tile.xy;
+            float uvArea = abs(d1.x * d2.y - d1.y * d2.x);
+            float worldArea = length(cross(e1, e2));
+            float texRes = float(textureSize(kcdTex[nonuniformEXT(km.diffTex)], 0).x);
+            float kcdLod = log2(max(footprint, 1e-6)) + 0.5 * log2(max(uvArea, 1e-14) / max(worldArea, 1e-14)) + log2(texRes);
+            kcdLod = clamp(kcdLod, 0.0, 6.0);
+            uv *= km.tile.xy;
+            // CryEngine Vegetation alpha cutout is always in Diffuse.a (Opacity map is _sss translucency)
+            a = textureLod(kcdTex[nonuniformEXT(km.diffTex)], uv, kcdLod).a;
+            if (a < max(km.tint.w, 0.45)) ignoreIntersectionEXT;
+        } else {
+            a = textureLod(matTex[nonuniformEXT(m.texSet * 6u)], uv, lod).a;
+            // Box-filtered mips thin the blades' coverage: lower the cutoff with distance.
+            if (a < mix(0.5, 0.25, clamp(lod / 6.0, 0.0, 1.0))) ignoreIntersectionEXT;
+        }
     }
     if (g.lodParams.z < -0.5) return; // impostor bake: no LOD dissolve
     InstInfo ii = insts[gl_InstanceID];
@@ -116,7 +138,7 @@ void main() {
     }
     if ((ii.flags & 1u) == 0u) return; // plain mesh instance (alpha-tested only)
     float f = meshFade(g, distance(g.camPos.xyz, ii.center) / imps[instVariant(ii.data)].lodScale);
-    if (lodRand(g, ii.data & 0xFFFFFFu, 1u) >= f) ignoreIntersectionEXT;
+    if (lodRand(g, ii.data & 0x7FFFFFu, 1u) >= f) ignoreIntersectionEXT;
 }
 
 #ifdef PROF

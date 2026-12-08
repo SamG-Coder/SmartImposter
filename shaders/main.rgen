@@ -858,7 +858,10 @@ void main() {
         gbRough = water ? 0.05 : glossy ? (imp ? 0.6 : 0.35) : 1.0;
         gbSpec = (glossy || water) ? specAlbedo(max(dot(n, -dir), 0.0), gbRough) : 0.0;
         // Sky fill is kept well below the sun so shaded crowns go properly dark.
-        vec3 skyUp = vec3(0.13, 0.20, 0.36), ground = vec3(0.05, 0.06, 0.035);
+        // KCD1 mode (bit 31 of lodParams.w) uses a warmer, balanced daylight sky fill.
+        bool kcdMode = (floatBitsToUint(g.lodParams.w) & 0x80000000u) != 0u;
+        vec3 skyUp = kcdMode ? vec3(0.19, 0.22, 0.28) : vec3(0.13, 0.20, 0.36);
+        vec3 ground = kcdMode ? vec3(0.08, 0.075, 0.06) : vec3(0.05, 0.06, 0.035);
         // (in a cloud's shadow the light from above is the cloud's, the sun's diffused through
         // it: grey, and more than the blue sky's)
         // (and under a sky closed by deep cloud less of it: clouds.glsl cloudDim)
@@ -1062,6 +1065,29 @@ void main() {
             // it is shallow, a ray-traced reflection by Fresnel, and the sun glint.
             vec3 ps = org + dir * tSurf;
             if (under < 0.0) under = pl.t - tSurf;     // view path through the water
+            vec3 bedCol = col;
+            if (kcdMode && under < 1e-3) {
+                // KCD1 WaterVolume hit: trace one ray through the surface to the real riverbed/rocks below for true transparency
+                HitPayload savedPl = pl;
+                pl.t = -1.0;
+                pl.sunVis = 1.0;
+                pl.shadowMask = 0xFFu;
+                pl.trans = vec3(0.0);
+                pl.wdepth = 0.0;
+                traceRayEXT(tlas, gl_RayFlagsNoneEXT, 0xFF, 0, 0, 0, ps + dir * 0.03, 0.01, dir, 40.0, 0);
+                if (pl.t > 0.0) {
+                    under = pl.t;
+                    wd = max(pl.t * abs(dir.y), 0.02);
+                    vec3 bn = dot(pl.n, dir) > 0.0 ? -pl.n : pl.n;
+                    float bndl = max(dot(bn, L), 0.0);
+                    bedCol = pl.albedo * (E * bndl * 0.75 + mix(ground, skyUp, bn.y * 0.5 + 0.5) * pl.ao);
+                } else {
+                    under = 6.0;
+                    wd = 4.0;
+                    bedCol = vec3(0.01, 0.015, 0.01);
+                }
+                pl = savedPl;
+            }
             // The bed's sunlight comes through the surface up-sun of it (refracted, steeper than
             // in air): shadows of reeds, trees and banks fall on the bed shifted by the depth, and
             // not on the surface (water has no diffuse surface of its own). The shadow ray starts
@@ -1078,6 +1104,7 @@ void main() {
                 shBed = traceShadow(entry + upW * 0.03, L, 1.0e4, 0xFFu) * pl.sunVis;
                 PROF_END(P_OTHERSH, pBed)
                 col += alb / PI * E * max(ndl, 0.0) * (shBed - sh);
+                bedCol = col;
             }
             float sunPath = wd / max(L.y, 0.08);       // sunlight down to the bed
             // clear, slightly green lake / river water; the sea is bluer and scatters more blue
@@ -1100,17 +1127,18 @@ void main() {
             // (an oasis's lake in the dunes: still, warm and green with algae, and murky)
             float oasisW = (globe() && !sea) ? g.sand.w : 0.0;
             SIGMA = mix(SIGMA, vec3(0.75, 0.30, 0.62), oasisW);
+            if (kcdMode) SIGMA = vec3(0.85, 0.42, 0.38);
             vec3 Tv = exp(-SIGMA * under);
             vec3 Ts = exp(-SIGMA * sunPath);
             // light scattered back out of deep water (globe: dark blue-green lakes, deep blue sea;
             // the bed shows only where it is shallow)
-            vec3 body = !globe() ? vec3(0.012, 0.035, 0.032) : sea ? mix(mix(vec3(0.0018, 0.0075, 0.012), vec3(0.0007, 0.0032, 0.0135), open), vec3(0.0042, 0.0115, 0.0068), bay) : vec3(0.003, 0.010, 0.010);
+            vec3 body = kcdMode ? vec3(0.005, 0.014, 0.011) : !globe() ? vec3(0.012, 0.035, 0.032) : sea ? mix(mix(vec3(0.0018, 0.0075, 0.012), vec3(0.0007, 0.0032, 0.0135), open), vec3(0.0042, 0.0115, 0.0068), bay) : vec3(0.003, 0.010, 0.010);
             // (the sunlight in the water is shaded with the bed: trees and banks cast their
             // shadows into it, not only onto the glitter)
             // (the water column under a shadow is lit from the sides: soft, and only partly dark)
             body = mix(body, vec3(0.010, 0.030, 0.014), oasisW);
             vec3 inscat = body * (E * max(L.y, 0.0) * 0.5 * (0.35 + 0.65 * mix(shBed, sh, 0.5)) + skyUp * 2.0);
-            vec3 refr = col * Ts * Tv + inscat * (1.0 - Tv);
+            vec3 refr = bedCol * Ts * Tv + inscat * (1.0 - Tv);
             // flowing ripples: two octaves drifting at different speeds and directions, fixed to
             // the ground (globe: the Earth-fixed water coordinates, not the camera frame)
             float tm = g.extra.w;

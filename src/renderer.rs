@@ -21,7 +21,8 @@ macro_rules! spv {
 }
 
 /// Atlas slots (one per plant variant) bound as sampler arrays. Must match shared.glsl.
-pub const MAX_VARIANTS: usize = 256; // PlantRec keeps the variant in 8 bits (rt.glsl plantVariant)
+pub const MAX_VARIANTS: usize = 512; // PlantRec keeps the variant in 9 bits (rt.glsl plantVariant)
+pub const MAX_KCD_TEX: usize = 4096;
 /// Texture sets (4 textures each) bound as a sampler array. Must match shared.glsl.
 pub const MAX_SPECIES: usize = 64;
 /// Ocean wave textures (globe/ocean.rs: A and B per cascade), binding 33.
@@ -162,7 +163,7 @@ struct InstInfo {
 }
 
 const INST_HAS_MESH: u32 = 1;
-const INST_VARIANT_SHIFT: u32 = 24;
+const INST_VARIANT_SHIFT: u32 = 23;
 /// InstInfo.flags: which part of its plant the instance is (from this bit up; tri.rchit's per-leaf
 /// colour variation).
 const INST_PART_SHIFT: u32 = 9;
@@ -297,6 +298,33 @@ const MESH_DROP: u32 = 16;
 /// Mesh flag: a part of an animal (animals.rs; tri.rchit colours it itself, the mesh's texture
 /// set is the kind of animal).
 const MESH_ANIMAL: u32 = 8;
+/// Mesh flag: KCD1 vegetation submesh whose `tex_set` indexes `kcdMats[]` directly.
+const MESH_KCD_MAT: u32 = 32;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct KcdMeshInfoGpu {
+    addr: [u64; 4], // pos, nrm, idx, uv
+    mat_id: u32,
+    flags: u32,
+}
+
+struct KcdStaticBufs {
+    _pos: Buffer,
+    _nrm: Buffer,
+    _idx: Buffer,
+    _uv: Buffer,
+}
+
+struct KcdGpu {
+    mats: Buffer,
+    meshes: Buffer,
+    tex: Vec<Image>,
+    surface_map: Image,
+    nearest_sampler: vk::Sampler,
+    _static_bufs: Vec<KcdStaticBufs>,
+    _static_blas: Vec<Accel>,
+}
 
 /// A part of an animal to draw this frame (cine.rs; set by the caller before `render`).
 pub struct AnimalDraw {
@@ -734,6 +762,7 @@ pub struct Renderer {
     /// volumetric cloud noise (cloudnoise.rs): 3D shape and detail textures, bindings 34 / 35
     cloud_noise: [Image; 2],
     ground_layers: u32,
+    kcd_gpu: KcdGpu,
     mat_sampler: vk::Sampler,
     has_tex: bool,
     lawn: Option<LawnGpu>,
@@ -998,6 +1027,8 @@ fn create_rt_pipeline_with(gpu: &Gpu, layout: vk::PipelineLayout, rgen: &[u8], p
         gpu.shader_module(&pick(8, spv!("globe.rchit"), spv!("globe_prof.rchit")))?,
         gpu.shader_module(spv!("aircraft.rchit"))?,
         gpu.shader_module(spv!("aircraft.rahit"))?,
+        gpu.shader_module(spv!("kcd.rchit"))?,
+        gpu.shader_module(spv!("kcd.rahit"))?,
     ];
     let kinds = [
         vk::ShaderStageFlags::RAYGEN_KHR,
@@ -1008,6 +1039,8 @@ fn create_rt_pipeline_with(gpu: &Gpu, layout: vk::PipelineLayout, rgen: &[u8], p
         vk::ShaderStageFlags::CLOSEST_HIT_KHR,
         vk::ShaderStageFlags::ANY_HIT_KHR,
         vk::ShaderStageFlags::CLOSEST_HIT_KHR,
+        vk::ShaderStageFlags::CLOSEST_HIT_KHR,
+        vk::ShaderStageFlags::ANY_HIT_KHR,
         vk::ShaderStageFlags::CLOSEST_HIT_KHR,
         vk::ShaderStageFlags::ANY_HIT_KHR,
     ];
@@ -1037,6 +1070,7 @@ fn create_rt_pipeline_with(gpu: &Gpu, layout: vk::PipelineLayout, rgen: &[u8], p
         group(vk::RayTracingShaderGroupTypeKHR::TRIANGLES_HIT_GROUP, u, 3, 6, u),
         group(vk::RayTracingShaderGroupTypeKHR::TRIANGLES_HIT_GROUP, u, 7, u, u),
         group(vk::RayTracingShaderGroupTypeKHR::TRIANGLES_HIT_GROUP, u, 8, 9, u),
+        group(vk::RayTracingShaderGroupTypeKHR::TRIANGLES_HIT_GROUP, u, 10, 11, u),
     ];
     let info = vk::RayTracingPipelineCreateInfoKHR::default()
         .stages(&stages)
@@ -1058,15 +1092,15 @@ fn create_rt_pipeline_with(gpu: &Gpu, layout: vk::PipelineLayout, rgen: &[u8], p
     let ba = gpu.rt.base_alignment as u64;
     let off_miss = align_up(stride, ba);
     let off_hit = align_up(off_miss + 2 * stride, ba);
-    let total = off_hit + 5 * stride;
-    let handles = unsafe { gpu.rt_fn.get_ray_tracing_shader_group_handles(pipe, 0, 8, 8 * hs as usize)? };
+    let total = off_hit + 6 * stride;
+    let handles = unsafe { gpu.rt_fn.get_ray_tracing_shader_group_handles(pipe, 0, 9, 9 * hs as usize)? };
     let mut sbt = gpu.create_buffer(total + ba, vk::BufferUsageFlags::SHADER_BINDING_TABLE_KHR, MemoryLocation::CpuToGpu, "sbt")?;
     let base = align_up(sbt.addr, ba);
     let shift = (base - sbt.addr) as usize;
     {
         let m = sbt.mapped();
         for (group, off) in
-            [(0usize, 0u64), (1, off_miss), (2, off_miss + stride), (3, off_hit), (4, off_hit + stride), (5, off_hit + 2 * stride), (6, off_hit + 3 * stride), (7, off_hit + 4 * stride)]
+            [(0usize, 0u64), (1, off_miss), (2, off_miss + stride), (3, off_hit), (4, off_hit + stride), (5, off_hit + 2 * stride), (6, off_hit + 3 * stride), (7, off_hit + 4 * stride), (8, off_hit + 5 * stride)]
         {
             let dst = shift + off as usize;
             m[dst..dst + hs as usize].copy_from_slice(&handles[group * hs as usize..(group + 1) * hs as usize]);
@@ -1077,9 +1111,287 @@ fn create_rt_pipeline_with(gpu: &Gpu, layout: vk::PipelineLayout, rgen: &[u8], p
         pipe,
         rgen: region(0, stride),
         miss: region(off_miss, 2 * stride),
-        hit: region(off_hit, 5 * stride),
+        hit: region(off_hit, 6 * stride),
         _sbt: sbt,
     })
+}
+
+fn upload_dds_batch(gpu: &Gpu, textures: &[crate::kcd::dds::DdsTexture]) -> Result<Vec<Image>> {
+    use crate::gpu::color_range;
+    let mut images = Vec::with_capacity(textures.len());
+    for (i, dt) in textures.iter().enumerate() {
+        let mips = dt.mips.len().max(1) as u32;
+        let img = gpu.create_image(
+            dt.width,
+            dt.height,
+            mips,
+            dt.format,
+            vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
+            &format!("kcd tex {i}"),
+        )?;
+        images.push(img);
+    }
+
+    const CHUNK_CAP: usize = 64 << 20;
+    let mut idx = 0usize;
+    while idx < textures.len() {
+        let mut chunk_bytes = 0usize;
+        let mut end = idx;
+        while end < textures.len() {
+            let need: usize = textures[end].mips.iter().map(|(_, _, b)| (b.len() + 15) & !15).sum();
+            if end > idx && chunk_bytes + need > CHUNK_CAP {
+                break;
+            }
+            chunk_bytes += need;
+            end += 1;
+        }
+        let mut staging = gpu.create_buffer(
+            chunk_bytes.max(16) as u64,
+            vk::BufferUsageFlags::TRANSFER_SRC,
+            MemoryLocation::CpuToGpu,
+            "kcd tex staging",
+        )?;
+        let mut copy_ops: Vec<(usize, u32, u32, u32, u64)> = Vec::new();
+        {
+            let dst = staging.mapped();
+            let mut off = 0usize;
+            for ti in idx..end {
+                for (ml, (mw, mh, bytes)) in textures[ti].mips.iter().enumerate() {
+                    dst[off..off + bytes.len()].copy_from_slice(bytes);
+                    copy_ops.push((ti, ml as u32, *mw, *mh, off as u64));
+                    off = (off + bytes.len() + 15) & !15;
+                }
+            }
+        }
+        let d = &gpu.device;
+        gpu.one_time(|cb| unsafe {
+            let mut to_dst = Vec::with_capacity(end - idx);
+            for ti in idx..end {
+                let mips = textures[ti].mips.len().max(1) as u32;
+                to_dst.push(
+                    vk::ImageMemoryBarrier2::default()
+                        .src_stage_mask(vk::PipelineStageFlags2::NONE)
+                        .src_access_mask(vk::AccessFlags2::NONE)
+                        .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+                        .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                        .old_layout(vk::ImageLayout::UNDEFINED)
+                        .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .image(images[ti].raw)
+                        .subresource_range(color_range(0, mips)),
+                );
+            }
+            d.cmd_pipeline_barrier2(cb, &vk::DependencyInfo::default().image_memory_barriers(&to_dst));
+            for &(ti, ml, mw, mh, buf_off) in &copy_ops {
+                let region = vk::BufferImageCopy {
+                    buffer_offset: buf_off,
+                    buffer_row_length: 0,
+                    buffer_image_height: 0,
+                    image_subresource: vk::ImageSubresourceLayers {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        mip_level: ml,
+                        base_array_layer: 0,
+                        layer_count: 1,
+                    },
+                    image_offset: vk::Offset3D::default(),
+                    image_extent: vk::Extent3D { width: mw, height: mh, depth: 1 },
+                };
+                d.cmd_copy_buffer_to_image(cb, staging.raw, images[ti].raw, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[region]);
+            }
+            let mut to_read = Vec::with_capacity(end - idx);
+            for ti in idx..end {
+                let mips = textures[ti].mips.len().max(1) as u32;
+                to_read.push(
+                    vk::ImageMemoryBarrier2::default()
+                        .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+                        .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                        .dst_stage_mask(vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR)
+                        .dst_access_mask(vk::AccessFlags2::SHADER_READ)
+                        .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                        .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .image(images[ti].raw)
+                        .subresource_range(color_range(0, mips)),
+                );
+            }
+            d.cmd_pipeline_barrier2(cb, &vk::DependencyInfo::default().image_memory_barriers(&to_read));
+        })?;
+        gpu.destroy_buffer(&mut staging);
+        idx = end;
+    }
+    Ok(images)
+}
+
+fn upload_kcd_gpu(gpu: &Gpu, kcd: Option<&crate::kcd::scene::KcdScene>) -> Result<(KcdGpu, Vec<vk::AccelerationStructureInstanceKHR>)> {
+    use crate::gpu::color_range;
+    let nearest_sampler = unsafe {
+        gpu.device.create_sampler(
+            &vk::SamplerCreateInfo::default()
+                .mag_filter(vk::Filter::NEAREST)
+                .min_filter(vk::Filter::NEAREST)
+                .mipmap_mode(vk::SamplerMipmapMode::NEAREST)
+                .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE),
+            None,
+        )?
+    };
+    let Some(scene) = kcd else {
+        let mats = gpu.upload_buffer(&[0u8; 48], vk::BufferUsageFlags::STORAGE_BUFFER, "kcd dummy mats")?;
+        let meshes = gpu.upload_buffer(&[0u8; 40], vk::BufferUsageFlags::STORAGE_BUFFER, "kcd dummy meshes")?;
+        let tex = vec![crate::textures::upload_with_mips(gpu, 1, 1, &[255, 255, 255, 255], vk::Format::R8G8B8A8_UNORM, "kcd dummy tex")?];
+        let surface_map = crate::textures::upload_with_mips(gpu, 1, 1, &[0, 0, 0, 255], vk::Format::R8G8B8A8_UNORM, "kcd dummy surf")?;
+        return Ok((
+            KcdGpu {
+                mats,
+                meshes,
+                tex,
+                surface_map,
+                nearest_sampler,
+                _static_bufs: Vec::new(),
+                _static_blas: Vec::new(),
+            },
+            Vec::new(),
+        ));
+    };
+
+    let t0 = Instant::now();
+    let tex = upload_dds_batch(gpu, &scene.textures)?;
+    println!("KCD1 GPU: uploaded {} DDS textures in {:.2}s", tex.len(), t0.elapsed().as_secs_f32());
+
+    let sdim = 4096u32;
+    let surface_map = gpu.create_image(
+        sdim,
+        sdim,
+        1,
+        vk::Format::R8_UNORM,
+        vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
+        "kcd surface map",
+    )?;
+    let mut s_staging = gpu.create_buffer(
+        scene.surface_map.len() as u64,
+        vk::BufferUsageFlags::TRANSFER_SRC,
+        MemoryLocation::CpuToGpu,
+        "kcd surf staging",
+    )?;
+    s_staging.mapped()[..scene.surface_map.len()].copy_from_slice(&scene.surface_map);
+    let d = &gpu.device;
+    gpu.one_time(|cb| unsafe {
+        let b0 = [vk::ImageMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::NONE)
+            .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+            .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+            .old_layout(vk::ImageLayout::UNDEFINED)
+            .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(surface_map.raw)
+            .subresource_range(color_range(0, 1))];
+        d.cmd_pipeline_barrier2(cb, &vk::DependencyInfo::default().image_memory_barriers(&b0));
+        let reg = vk::BufferImageCopy {
+            buffer_offset: 0,
+            buffer_row_length: 0,
+            buffer_image_height: 0,
+            image_subresource: vk::ImageSubresourceLayers {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                mip_level: 0,
+                base_array_layer: 0,
+                layer_count: 1,
+            },
+            image_offset: vk::Offset3D::default(),
+            image_extent: vk::Extent3D { width: sdim, height: sdim, depth: 1 },
+        };
+        d.cmd_copy_buffer_to_image(cb, s_staging.raw, surface_map.raw, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[reg]);
+        let b1 = [vk::ImageMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::RAY_TRACING_SHADER_KHR)
+            .dst_access_mask(vk::AccessFlags2::SHADER_READ)
+            .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(surface_map.raw)
+            .subresource_range(color_range(0, 1))];
+        d.cmd_pipeline_barrier2(cb, &vk::DependencyInfo::default().image_memory_barriers(&b1));
+    })?;
+    gpu.destroy_buffer(&mut s_staging);
+
+    let mats = gpu.upload_buffer(bytemuck::cast_slice(&scene.mats), vk::BufferUsageFlags::STORAGE_BUFFER, "kcd mats")?;
+
+    let t_b = Instant::now();
+    let vflags = vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS;
+    let blas_flags = vflags | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR;
+    let mut static_bufs = Vec::with_capacity(scene.static_meshes.len());
+    let mut geoms = Vec::with_capacity(scene.static_meshes.len());
+    for sm in &scene.static_meshes {
+        let pos = gpu.upload_buffer(bytemuck::cast_slice(&sm.positions), blas_flags, "kcd pos")?;
+        let nrm = gpu.upload_buffer(bytemuck::cast_slice(&sm.normals), vflags, "kcd nrm")?;
+        let idx = gpu.upload_buffer(bytemuck::cast_slice(&sm.indices), blas_flags, "kcd idx")?;
+        let uv = gpu.upload_buffer(bytemuck::cast_slice(&sm.uvs), vflags, "kcd uv")?;
+        geoms.push((
+            accel::triangles_geometry(pos.addr, (sm.positions.len() / 3) as u32, idx.addr),
+            (sm.indices.len() / 3) as u32,
+        ));
+        static_bufs.push(KcdStaticBufs { _pos: pos, _nrm: nrm, _idx: idx, _uv: uv });
+    }
+    let static_blas = if geoms.is_empty() {
+        Vec::new()
+    } else {
+        accel::build_blases(gpu, &geoms)?
+    };
+    let mut infos: Vec<KcdMeshInfoGpu> = scene
+        .static_mesh_infos
+        .iter()
+        .map(|&(bi, mat_id)| {
+            let b = &static_bufs[bi];
+            KcdMeshInfoGpu {
+                addr: [b._pos.addr, b._nrm.addr, b._idx.addr, b._uv.addr],
+                mat_id,
+                flags: 0,
+            }
+        })
+        .collect();
+    if infos.is_empty() {
+        infos.push(KcdMeshInfoGpu { addr: [0; 4], mat_id: 0, flags: 0 });
+    }
+    let meshes = gpu.upload_buffer(bytemuck::cast_slice(&infos), vk::BufferUsageFlags::STORAGE_BUFFER, "kcd meshes")?;
+    let mut insts = Vec::with_capacity(scene.static_instances.len());
+    for si in &scene.static_instances {
+        let flags = if si.alpha_tested {
+            vk::GeometryInstanceFlagsKHR::FORCE_NO_OPAQUE
+        } else {
+            vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE
+        };
+        insts.push(accel::make_instance(
+            &si.xform,
+            si.mesh_info_idx,
+            1,
+            5,
+            flags,
+            static_blas[si.blas_idx].addr,
+        ));
+    }
+    println!(
+        "KCD1 GPU: built {} static BLASes, {} instances in {:.2}s",
+        static_blas.len(),
+        insts.len(),
+        t_b.elapsed().as_secs_f32()
+    );
+
+    Ok((
+        KcdGpu {
+            mats,
+            meshes,
+            tex,
+            surface_map,
+            nearest_sampler,
+            _static_bufs: static_bufs,
+            _static_blas: static_blas,
+        },
+        insts,
+    ))
 }
 
 impl Renderer {
@@ -1099,6 +1411,7 @@ impl Renderer {
         dlss_mode: Option<usize>,
         globe: Option<std::sync::Arc<crate::globe::dem::Terrain>>,
         aircraft: Option<crate::aircraft::Model>,
+        kcd: Option<crate::kcd::scene::KcdScene>,
     ) -> Result<Self> {
         let t0 = Instant::now();
         let gpu = Gpu::new(display, window, validation)?;
@@ -1141,8 +1454,13 @@ impl Renderer {
             ]
         };
         let mut ground_tex = crate::textures::load_ground(&gpu, &catalog.ground, &used.ground)?;
-        // bit per scanned ground layer present (tri.rchit uses procedural stand-ins for the others)
-        let ground_layers = catalog.ground.iter().enumerate().map(|(i, g)| (g.is_some() as u32) << i).sum::<u32>();
+        // bit per scanned ground layer present (tri.rchit uses procedural stand-ins for the others);
+        // bit 31 flags KCD1 mode (kcdSurfaceMap + kcdMats terrain shading and water transparency).
+        let kcd_mode = kcd.is_some();
+        let ground_layers = catalog.ground.iter().enumerate().map(|(i, g)| (g.is_some() as u32) << i).sum::<u32>()
+            | if kcd_mode { 0x8000_0000 } else { 0 };
+        let (kcd_gpu, kcd_insts) = upload_kcd_gpu(&gpu, kcd.as_ref())?;
+        drop(kcd);
         {
             // biome mask in the last ground slot (see World::ground_mask)
             let t = Instant::now();
@@ -1212,7 +1530,7 @@ impl Renderer {
                     } else {
                         catalog.mesh_species.get(i).copied().unwrap_or(0)
                     },
-                    flags: alpha | if Some(i) == lawn_mesh { MESH_LAWN_BLADE } else { 0 } | if i >= animal_first {
+                    flags: alpha | if kcd_mode && i < pack.meshes.len() { MESH_KCD_MAT } else { 0 } | if Some(i) == lawn_mesh { MESH_LAWN_BLADE } else { 0 } | if i >= animal_first {
                         MESH_ANIMAL
                     } else if i >= micro_first {
                         // (dew: drops of water. Not a dune's sand, whose meshes there are sand)
@@ -1534,9 +1852,20 @@ impl Renderer {
             b(40, vk::DescriptorType::STORAGE_BUFFER, 1, rt_all),
             // the sky dome (skydome.glsl)
             b(41, vk::DescriptorType::COMBINED_IMAGE_SAMPLER, 1, rt_all),
+            // KCD1 bindless materials, DDS textures, 4096x4096 surface map, and static mesh headers
+            b(42, vk::DescriptorType::STORAGE_BUFFER, 1, rt_all),
+            b(43, vk::DescriptorType::COMBINED_IMAGE_SAMPLER, MAX_KCD_TEX as u32, rt_all),
+            b(44, vk::DescriptorType::COMBINED_IMAGE_SAMPLER, 1, rt_all),
+            b(45, vk::DescriptorType::STORAGE_BUFFER, 1, rt_all),
         ];
+        let mut binding_flags = vec![vk::DescriptorBindingFlags::empty(); bindings.len()];
+        binding_flags[bindings.len() - 3] = vk::DescriptorBindingFlags::PARTIALLY_BOUND;
+        let mut flags_info = vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&binding_flags);
         let set_layout = unsafe {
-            gpu.device.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)?
+            gpu.device.create_descriptor_set_layout(
+                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings).push_next(&mut flags_info),
+                None,
+            )?
         };
         let push = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::RAYGEN_KHR)
@@ -1596,10 +1925,10 @@ impl Renderer {
             vk::DescriptorPoolSize { ty: vk::DescriptorType::ACCELERATION_STRUCTURE_KHR, descriptor_count: 2 },
             vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_IMAGE, descriptor_count: 72 },
             vk::DescriptorPoolSize { ty: vk::DescriptorType::UNIFORM_BUFFER, descriptor_count: 16 },
-            vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_BUFFER, descriptor_count: 30 },
+            vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_BUFFER, descriptor_count: 36 },
             vk::DescriptorPoolSize {
                 ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
-                descriptor_count: 2 * (4 * nvar + (crate::textures::SPECIES_SLOTS * MAX_SPECIES) as u32 + MAX_GROUND_TEX as u32 + 1 + OCEAN_TEX as u32 + 2 + 3 + 1) + 24,
+                descriptor_count: 2 * (4 * nvar + (crate::textures::SPECIES_SLOTS * MAX_SPECIES) as u32 + MAX_GROUND_TEX as u32 + 1 + OCEAN_TEX as u32 + 2 + 3 + 1 + MAX_KCD_TEX as u32 + 1) + 24,
             },
         ];
         let desc_pool = unsafe {
@@ -1763,7 +2092,8 @@ impl Renderer {
             gpu.device.create_query_pool(&vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(TIMESTAMPS), None)?
         };
         let lod_state = vec![Lod::Impostor; world.trees.len()];
-        let (clusters, max_lod_scale) = Self::build_clusters(&gpu, &world, &pack, &catalog, blas[pack.meshes.len()].addr)?;
+        let (mut clusters, max_lod_scale) = Self::build_clusters(&gpu, &world, &pack, &catalog, blas[pack.meshes.len()].addr, kcd_mode)?;
+        clusters.insts.extend(kcd_insts);
         let grid = PlantGrid::new(&world);
 
         let mut r = Renderer {
@@ -1795,6 +2125,7 @@ impl Renderer {
             ground_tex,
             cloud_noise,
             ground_layers,
+            kcd_gpu,
             mat_sampler,
             has_tex,
             lawn,
@@ -2013,7 +2344,7 @@ impl Renderer {
     /// (impostor.rint drops them beyond it) are only in the BLAS a cell gets while the camera is
     /// within that distance (build_near): rays in the far field do not stop at boxes that can
     /// never be hit, and those boxes take no memory.
-    fn build_clusters(gpu: &Gpu, world: &World, pack: &TreePack, catalog: &Catalog, terrain_blas: u64) -> Result<(Clusters, f32)> {
+    fn build_clusters(gpu: &Gpu, world: &World, pack: &TreePack, catalog: &Catalog, terrain_blas: u64, kcd_mode: bool) -> Result<(Clusters, f32)> {
         const CLUSTER: f32 = 192.0;
         let t0 = Instant::now();
         let n = world.trees.len();
@@ -2039,14 +2370,20 @@ impl Renderer {
         }
         let mut cells: Vec<Cell> = Vec::new();
         let mut last_cell = None;
-        for (k, &i) in order.iter().enumerate() {
+        for &i in &order {
             let t = &world.trees[i as usize];
-            rec_of[i as usize] = k as u32;
             let (cell, far) = key(t);
             if last_cell != Some(cell) {
-                cells.push(Cell { first: k as u32, keep: 0, count: 0, lo: Vec3::splat(f32::MAX), hi: Vec3::splat(f32::MIN), cull: 0.0 });
+                if kcd_mode {
+                    while recs.len() & 3 != 0 {
+                        recs.push(PlantRecGpu::zeroed());
+                        aabbs.push([0.0; 6]);
+                    }
+                }
+                cells.push(Cell { first: recs.len() as u32, keep: 0, count: 0, lo: Vec3::splat(f32::MAX), hi: Vec3::splat(f32::MIN), cull: 0.0 });
                 last_cell = Some(cell);
             }
+            rec_of[i as usize] = recs.len() as u32;
             let c = cells.last_mut().unwrap();
             c.count += 1;
             if far {
@@ -2054,7 +2391,7 @@ impl Renderer {
             } else {
                 c.keep += 1;
             }
-            let data = t.variant as u32 | ((t.seed as u32 & 0x1FFF) << 8) | ((t.dry as u32 & 15) << 21) | ((t.look as u32 & 15) << 28);
+            let data = (t.variant as u32 & 0x1FF) | ((t.seed as u32 & 0xFFF) << 9) | ((t.dry as u32 & 15) << 21) | ((t.look as u32 & 15) << 28);
             recs.push(PlantRecGpu::new(t.xform.matrix3.into(), t.xform.translation.into(), data));
             aabbs.push(plant_box(t, &pack.trees[t.variant as usize]));
         }
@@ -2068,7 +2405,7 @@ impl Renderer {
         let blas = accel::build_blases(gpu, &geoms)?;
         gpu.destroy_buffer(&mut aabb_buf); // build input only
         let rec = gpu.upload_buffer(bytemuck::cast_slice(&recs), vk::BufferUsageFlags::STORAGE_BUFFER, "plant records")?;
-        let mut state = gpu.create_buffer((n.max(1) * 4) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu, "plant state")?;
+        let mut state = gpu.create_buffer((recs.len().max(1) * 4) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu, "plant state")?;
         state.mapped().fill(0);
         let terrain_id = pack.meshes.len();
         let mesh_flags = vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE | vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE;
@@ -2076,7 +2413,7 @@ impl Renderer {
         let mut far_inst: Vec<Option<vk::AccelerationStructureInstanceKHR>> = vec![None; cells.len()];
         let mut far_meta = Vec::new();
         for (&c, b) in kept.iter().zip(&blas) {
-            far_inst[c] = Some(cluster_instance(cells[c].first, b.addr));
+            far_inst[c] = Some(cluster_instance(cells[c].first, b.addr, kcd_mode));
             far_meta.push(crate::mesh_mask::Cluster { first: cells[c].first, count: cells[c].keep, addr: b.addr, serial: c as u64 });
         }
         let mut near = Vec::new();
@@ -2399,6 +2736,24 @@ impl Renderer {
         let ground_tex = tex(&self.ground_tex, MAX_GROUND_TEX);
         let ac_tex = tex(&self.ac_tex, 3);
         let ac_mats = buf(&self.ac_mats);
+        let kcd_mats = buf(&self.kcd_gpu.mats);
+        let kcd_meshes = buf(&self.kcd_gpu.meshes);
+        let kcd_tex: Vec<vk::DescriptorImageInfo> = self
+            .kcd_gpu
+            .tex
+            .iter()
+            .take(MAX_KCD_TEX)
+            .map(|img| {
+                vk::DescriptorImageInfo::default()
+                    .sampler(self.mat_sampler)
+                    .image_view(img.view)
+                    .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+            })
+            .collect();
+        let kcd_surf = [vk::DescriptorImageInfo::default()
+            .sampler(self.kcd_gpu.nearest_sampler)
+            .image_view(self.kcd_gpu.surface_map.view)
+            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
         let prof = buf(&self.prof_buf);
         let dome = [vk::DescriptorImageInfo::default().sampler(self.mat_sampler).image_view(self.sky_dome.view).image_layout(vk::ImageLayout::GENERAL)];
         let sampled = |pick: fn(&BcAtlas) -> vk::ImageView| -> Vec<vk::DescriptorImageInfo> {
@@ -2448,6 +2803,10 @@ impl Renderer {
             w(39, vk::DescriptorType::STORAGE_BUFFER).buffer_info(&globe_roads),
             w(40, vk::DescriptorType::STORAGE_BUFFER).buffer_info(&prof),
             w(41, vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&dome),
+            w(42, vk::DescriptorType::STORAGE_BUFFER).buffer_info(&kcd_mats),
+            w(43, vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&kcd_tex),
+            w(44, vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&kcd_surf),
+            w(45, vk::DescriptorType::STORAGE_BUFFER).buffer_info(&kcd_meshes),
         ];
         let gbuf = [img(self.tg.viewz.view), img(self.tg.motion.view), img(self.tg.nrm.view), img(self.tg.diff.view), img(self.tg.spec.view)];
         for (k, info) in gbuf.iter().enumerate() {
@@ -3089,8 +3448,9 @@ impl Renderer {
             self.insts.clear();
             self.inst_data.clear();
             self.insts.extend_from_slice(&self.static_insts);
+            let kcd_mode = (self.ground_layers & 0x8000_0000) != 0;
             self.insts.extend(self.near_cells.iter().filter_map(|c| match (&c.full, c.on) {
-                (Some(f), true) => Some(cluster_instance(c.first, f.accel.addr)),
+                (Some(f), true) => Some(cluster_instance(c.first, f.accel.addr, kcd_mode)),
                 _ => c.far,
             }));
             // (the terrain and the clusters have no per-instance info: tri.rahit never runs on
@@ -3113,7 +3473,7 @@ impl Renderer {
                 let base = Vec3::from(t.xform.translation).to_array();
                 let hgt = if self.imp_infos[t.variant as usize].bmin[3] > 1.5 { 0.0 } else { variant.bmax.y * t.xform.matrix3.y_axis.length() };
                 let rec = self.rec_of[i];
-                let tree = (rec & 0xFF_FFFF) | ((t.variant as u32) << INST_VARIANT_SHIFT);
+                let tree = (rec & 0x7F_FFFF) | ((t.variant as u32) << INST_VARIANT_SHIFT);
                 // tri.rahit: dissolve; bits 1..4 the biome's dryness tint, 5..8 the foliage look (tri.rchit)
                 let band = if state == Lod::Both { INST_HAS_MESH } else { 0 } | ((t.dry as u32 & 15) << 1) | ((t.look as u32 & 15) << 5);
                 for (pi, p) in variant.parts.iter().enumerate() {
@@ -3646,7 +4006,7 @@ census: impostor plants {} in {} tiles ({} in the {} tiles touching the view): {
                 let roads = scene.road_now.clone();
                 scene.near_trees(ecef, reach, |rec, tile_c, r| {
                     let f = |k: usize| f32::from_bits(r[k]);
-                    let v = (r[12] & 0xFF) as usize;
+                    let v = (r[12] & 0x1FF) as usize;
                     // (nothing grows on a road: impostor.rint leaves its impostor out the same way)
                     if roads.as_ref().is_some_and(|b| {
                         let p = tile_c + glam::DVec3::new(f(3) as f64, f(7) as f64, f(11) as f64) - b.anchor;
@@ -3668,8 +4028,8 @@ census: impostor plants {} in {} tiles ({} in the {} tiles touching the view): {
                     let (a, b) = ((lod - band * 0.5) * ls, (lod + band * 0.5) * ls);
                     let state = if d < a { 2u32 } else if d < b { 1 } else { return };
                     states.insert(rec, state);
-                    let seed = ((r[12] >> 8) & 0x1FFF) << 11;
-                    let data = (rec & 0xFF_FFFF) | ((v as u32) << INST_VARIANT_SHIFT);
+                    let seed = ((r[12] >> 9) & 0xFFF) << 11;
+                    let data = (rec & 0x7F_FFFF) | ((v as u32) << INST_VARIANT_SHIFT);
                     let iflags = if state == 1 { INST_HAS_MESH } else { 0 } | ((r[12] >> 21) & 15) << 1 | ((r[12] >> 28) & 15) << 5;
                     // (a broadleaf in winter: tri.rahit takes its leaves off)
                     let bare = (r[12] >> 28) & 15 == crate::globe::forest::LOOK_BARE;
@@ -4313,8 +4673,9 @@ struct NearBlas {
 
 /// A cell's TLAS instance. Mask bit 1: impostors; hit record 1: impostor intersection + closest
 /// hit; custom index: the cell's first plant record.
-fn cluster_instance(first: u32, blas: u64) -> vk::AccelerationStructureInstanceKHR {
-    accel::make_instance(&glam::Affine3A::IDENTITY, first, 2, 1, vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE, blas)
+fn cluster_instance(first: u32, blas: u64, kcd_mode: bool) -> vk::AccelerationStructureInstanceKHR {
+    let custom = if kcd_mode { first >> 2 } else { first };
+    accel::make_instance(&glam::Affine3A::IDENTITY, custom, 2, 1, vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE, blas)
 }
 
 /// The world box of a plant's impostor: the box of its turned bounding box.

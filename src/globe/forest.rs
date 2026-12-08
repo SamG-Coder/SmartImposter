@@ -608,7 +608,7 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                 } else if layer == 5 {
                     if crate::world::foliage().is_none() { sub.look.unwrap_or(look(biome, false)) } else { look(biome, false) }
                 } else if layer <= 1 { look(biome, true) } else if layer == 2 && crate::world::foliage().is_none() { sub.grass_look.unwrap_or(10) } else { 0 };
-                rec[12] = vid as u32 | seed << 8 | dry << 21 | lk << 28;
+                rec[12] = (vid as u32 & 0x1FF) | ((seed & 0xFFF) << 9) | dry << 21 | lk << 28;
                 let (bmin, bmax) = (info.bmin, info.bmax);
                 let mut lo = [f32::MAX; 3];
                 let mut hi = [f32::MIN; 3];
@@ -1914,7 +1914,7 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
             // levels coarser than the finest (impostor.rint thins the trees on with distance)
             let k = (TREE_LEVEL - id.level).min(7) as u32;
             let sub_look = if crate::world::foliage().is_none() { sub.look } else { None };
-            rec[12] = vid as u32 | seed << 8 | sub.dry.unwrap_or(dryness(biome)) << 21 | k << 25 | (if wintry { winter_look } else if leafless { LOOK_BARE } else if list == LIST_EUCALYPT && crate::world::foliage().is_none() { LOOK_EUCALYPT } else { sub_look.unwrap_or(look(biome, false)) }) << 28;
+            rec[12] = (vid as u32 & 0x1FF) | ((seed & 0xFFF) << 9) | sub.dry.unwrap_or(dryness(biome)) << 21 | k << 25 | (if wintry { winter_look } else if leafless { LOOK_BARE } else if list == LIST_EUCALYPT && crate::world::foliage().is_none() { LOOK_EUCALYPT } else { sub_look.unwrap_or(look(biome, false)) }) << 28;
             // tile-local bounds of the transformed box
             let (bmin, bmax) = (info.bmin, info.bmax);
             let mut lo = [f32::MAX; 3];
