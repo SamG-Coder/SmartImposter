@@ -450,8 +450,12 @@ void main() {
         // (without the ground scans: grass wherever it is not steep)
         float lawnAmt = 1.0 - smoothstep(0.1, 0.3, 1.0 - n.y);
         if ((layerMask & 0x80000000u) != 0u) {
-            // KCD1 terrain: smooth 4-tap bilinear blend across neighboring cells in 4096x4096 kcdSurfaceMap
-            vec2 tc = clamp(wp.xz + 2048.0, vec2(0.0), vec2(4094.999));
+            // Imported terrain (KCD1 or Skyrim): smooth 4-tap bilinear blend across 4096x4096 kcdSurfaceMap
+            bool customBounds = (kcdMats[254].flags & 1024u) != 0u;
+            vec2 customUv = customBounds
+                ? clamp((wp.xz - kcdMats[254].tile.xy) * kcdMats[254].tile.zw, vec2(0.0), vec2(0.99975))
+                : vec2(0.0);
+            vec2 tc = customBounds ? customUv * 4095.0 : clamp(wp.xz + 2048.0, vec2(0.0), vec2(4094.999));
             vec2 base = floor(tc);
             vec2 f = tc - base;
             vec2 sf = f * f * (3.0 - 2.0 * f);
@@ -519,11 +523,16 @@ void main() {
             albedo = wSum > 0.0 ? albAcc / wSum : terrainAlbedo(wp, n);
             uint coverTex = kcdMats[255].diffTex;
             if (coverTex > 0u) {
-                vec2 covUv = clamp(vec2((2048.0 - wp.z) / 4096.0, (wp.x + 2048.0) / 4096.0), vec2(0.0), vec2(1.0));
-                vec3 covCol = textureLod(kcdTex[nonuniformEXT(coverTex)], covUv, 0.0).rgb;
-                float dLum = dot(albedo, vec3(0.30, 0.59, 0.11));
-                vec3 detailMod = albedo / max(dLum, 0.08);
-                albedo = mix(covCol * clamp(0.65 + 0.9 * dLum, 0.4, 1.7), covCol * detailMod * 0.85, 0.35);
+                if (customBounds) {
+                    vec3 vclr = textureLod(kcdTex[nonuniformEXT(coverTex)], customUv, 0.0).rgb;
+                    albedo *= mix(vec3(1.0), vclr * 1.45, 0.75);
+                } else {
+                    vec2 covUv = clamp(vec2((2048.0 - wp.z) / 4096.0, (wp.x + 2048.0) / 4096.0), vec2(0.0), vec2(1.0));
+                    vec3 covCol = textureLod(kcdTex[nonuniformEXT(coverTex)], covUv, 0.0).rgb;
+                    float dLum = dot(albedo, vec3(0.30, 0.59, 0.11));
+                    vec3 detailMod = albedo / max(dLum, 0.08);
+                    albedo = mix(covCol * clamp(0.65 + 0.9 * dLum, 0.4, 1.7), covCol * detailMod * 0.85, 0.35);
+                }
             }
             if (wSum > 0.0 && dot(nxyAcc, nxyAcc) > 1e-6) {
                 nxyAcc /= wSum;

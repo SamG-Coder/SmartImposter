@@ -27,6 +27,7 @@ mod cine;
 mod walk;
 mod gpu;
 mod kcd;
+mod skyrim;
 mod mesh_mask;
 mod renderer;
 mod world;
@@ -161,6 +162,10 @@ struct Args {
     kcd_grass_dist: f32,
     kcd_buildings: bool,
     kcd_landmark: String,
+    /// `--skyrim [path]`: import and render Skyrim Special Edition (`Tamriel` + 5 walled cities)
+    /// directly from a local retail installation's BSA/ESM archives.
+    skyrim: bool,
+    skyrim_dir: String,
 }
 
 fn parse_args() -> Args {
@@ -236,6 +241,8 @@ fn parse_args() -> Args {
         kcd_grass_dist: 220.0,
         kcd_buildings: true,
         kcd_landmark: "rattay".into(),
+        skyrim: false,
+        skyrim_dir: skyrim::default_skyrim_dir(),
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -479,6 +486,19 @@ fn parse_args() -> Args {
                 i -= 1;
             }
             "--landmark" => a.kcd_landmark = next,
+            "--skyrim" => {
+                a.skyrim = true;
+                a.kcd = false;
+                if let Some(p) = args.get(i + 1) {
+                    if !p.starts_with("--") {
+                        a.skyrim_dir = p.clone();
+                    } else {
+                        i -= 1;
+                    }
+                } else {
+                    i -= 1;
+                }
+            }
             other => eprintln!("unknown argument {other}"),
         }
         i += 2;
@@ -493,7 +513,7 @@ fn parse_args() -> Args {
     }
     // KCD1 loads ~508 plant variants + 2,898 DDS textures + 13k static BLASes: default to a compact
     // impostor atlas budget (10x10 grid, 160 px max frame) so the full map fits comfortably in 16 GB VRAM.
-    if a.kcd {
+    if a.kcd || a.skyrim {
         if !args.iter().any(|s| s == "--imp-grid") {
             a.imp.grid = 10;
         }
@@ -734,7 +754,29 @@ impl App {
             std::env::set_var("SI_DUMP_ATLAS", prefix);
         }
         let t = Instant::now();
-        let (pack, cat, world, kcd_scene) = if a.kcd {
+        let (pack, cat, world, kcd_scene) = if a.skyrim {
+            let scene = skyrim::scene::load_skyrim_scene(
+                std::path::Path::new(&a.skyrim_dir),
+                a.kcd_buildings,
+                a.kcd_tex_max,
+            )?;
+            let pack = asset::TreePack { meshes: scene.pack.meshes, trees: scene.pack.trees };
+            let cat = scene.catalog;
+            let world = scene.world;
+            println!("World: {} trees, terrain {} tris ({:.2}s)", world.trees.len(), world.terrain.tri_count(), t.elapsed().as_secs_f32());
+            let kcd_gpu_src = kcd::scene::KcdScene {
+                pack: asset::TreePack { meshes: Vec::new(), trees: Vec::new() },
+                catalog: catalog::Catalog { species: Vec::new(), variants: Vec::new(), mesh_species: Vec::new(), mesh_alpha: Vec::new(), ground: Vec::new() },
+                world: world::World::empty(),
+                mats: scene.mats,
+                textures: scene.textures,
+                surface_map: scene.surface_map,
+                static_meshes: scene.static_meshes,
+                static_mesh_infos: scene.static_mesh_infos,
+                static_instances: scene.static_instances,
+            };
+            (pack, cat, world, Some(kcd_gpu_src))
+        } else if a.kcd {
             let scene = kcd::scene::load_kcd_scene(
                 std::path::Path::new(&a.kcd_dir),
                 a.kcd_buildings,
@@ -835,7 +877,7 @@ impl App {
             println!("World: {} trees, terrain {} tris ({:.2}s)", world.trees.len(), world.terrain.tri_count(), t.elapsed().as_secs_f32());
             (pack, cat, world, None)
         };
-        let globe_terrain = if a.globe && !a.kcd { Some(std::sync::Arc::new(globe::dem::Terrain::load(std::path::Path::new("assets/earth"))?)) } else { None };
+        let globe_terrain = if a.globe && !a.kcd && !a.skyrim { Some(std::sync::Arc::new(globe::dem::Terrain::load(std::path::Path::new("assets/earth"))?)) } else { None };
         // the globe's clock: given, or 10:30 local solar time on the June solstice at the start
         // (the first of `--views` if there are any: a view on the other side of the world from
         // `--at` was shown at whatever hour that made it there, the middle of the night for some)
@@ -898,6 +940,12 @@ impl App {
         }
         let cam = match a.cam {
             Some(c) => Camera { pos: Vec3::new(c[0], c[1], c[2]), yaw: c[3].to_radians(), pitch: c[4].to_radians(), fov_y: 60f32.to_radians() },
+            None if a.skyrim => {
+                let (cx, cz, h_above, yaw, pitch) = skyrim::scene::landmark(&a.kcd_landmark);
+                let y = r.world.surface_at(cx, cz) + h_above;
+                println!("Skyrim landmark '{}': ({cx:.0}, {y:.1}, {cz:.0}) — press F1..F5 to teleport", a.kcd_landmark);
+                Camera { pos: Vec3::new(cx, y, cz), yaw: yaw.to_radians(), pitch: pitch.to_radians(), fov_y: 60f32.to_radians() }
+            }
             None if a.kcd => {
                 let (cx, cz, h_above, yaw, pitch) = kcd::scene::landmark(&a.kcd_landmark);
                 let y = r.world.surface_at(cx, cz) + h_above;
@@ -2339,6 +2387,25 @@ impl App {
             }
             KeyCode::Minus => s.exposure /= 1.15,
             KeyCode::Equal => s.exposure *= 1.15,
+            KeyCode::F1 | KeyCode::F2 | KeyCode::F3 | KeyCode::F4 | KeyCode::F5 if self.args.skyrim => {
+                let name = match code {
+                    KeyCode::F1 => "whiterun",
+                    KeyCode::F2 => "riverwood",
+                    KeyCode::F3 => "solitude",
+                    KeyCode::F4 => "hrothgar",
+                    _ => "riften",
+                };
+                let (cx, cz, h_above, yaw, pitch) = skyrim::scene::landmark(name);
+                let y = s.r.world.surface_at(cx, cz) + h_above;
+                s.cam.pos = Vec3::new(cx, y, cz);
+                s.cam.yaw = yaw.to_radians();
+                s.cam.pitch = pitch.to_radians();
+                s.yaw_target = s.cam.yaw;
+                s.pitch_target = s.cam.pitch;
+                s.vel = Vec3::ZERO;
+                s.r.reset_taa();
+                println!("Teleported to Skyrim landmark '{name}' ({cx:.0}, {y:.1}, {cz:.0})");
+            }
             KeyCode::F1 | KeyCode::F2 | KeyCode::F3 | KeyCode::F4 | KeyCode::F5 if self.args.kcd => {
                 let name = match code {
                     KeyCode::F1 => "rattay",
@@ -2617,6 +2684,10 @@ fn main() -> Result<()> {
     if raw.get(1).map(String::as_str) == Some("--kcd-inspect") {
         let dir = raw.get(2).cloned().unwrap_or_else(kcd::default_kcd_dir);
         return kcd::inspect(std::path::Path::new(&dir));
+    }
+    if raw.get(1).map(String::as_str) == Some("--skyrim-inspect") {
+        let dir = raw.get(2).cloned().unwrap_or_else(skyrim::default_skyrim_dir);
+        return skyrim::inspect(std::path::Path::new(&dir));
     }
     let args = parse_args();
     let event_loop = EventLoop::new()?;

@@ -25,6 +25,7 @@ hidapi = "2.6.7"
 half = "2"
 rayon = "1"
 quick-xml = "0.37"
+lz4_flex = "0.11"
 
 [build-dependencies]
 cc = "1"
