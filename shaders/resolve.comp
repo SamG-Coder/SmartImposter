@@ -156,10 +156,11 @@ void main() {
     // Rain between the eye and what this pixel shows.
     float rainA = 0.0;
     vec3 rainL = vec3(0.0);
-    if (pc.tonemap != 0u && g.weather.z > 0.5 && cloudsOn() && g.optic.x < 0.5) {
+    if (pc.tonemap != 0u && g.weather.z > 0.5 && cloudsOn() && g.optic.x < 0.5 && (uint(g.params.x) & 64u) == 0u) {
         vec3 ro = g.camPos.xyz - g.planet.xyz;
         vec3 e0 = cloudEarth(ro);
-        float rate = rainNear(e0) && length(ro) - R_GROUND < LOW_BASE ? rainRate(e0) : 0.0;
+        float below = rainBelowCloud(length(ro) - R_GROUND);
+        float rate = below > 0.0 && rainNear(e0) ? rainRate(e0) * below : 0.0;
         if (rate > 0.05) {
             vec2 ndc = (vec2(p) + 0.5) / vec2(outSize) * 2.0 - 1.0;
             vec3 dir = normalize(g.camFwd.xyz + g.camRight.xyz * (ndc.x * g.camRight.w) - g.camUp.xyz * (ndc.y * g.camUp.w));

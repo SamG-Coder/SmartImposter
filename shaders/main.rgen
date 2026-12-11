@@ -12,6 +12,7 @@ layout(set = 0, binding = 1, r32f) uniform writeonly image2D depthImg;
 layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D curImg;
 layout(set = 0, binding = 3) uniform GlobalsUBO { Globals g; };
 #include "clouds.glsl"
+#include "surf.glsl"
 #include "wind.glsl"
 #define SNOW_CLIMATE_ONLY
 #include "snow.glsl"
@@ -295,13 +296,18 @@ vec3 rainLight(vec3 ro) {
     vec3 skyZ = atmosphere(x, up, 1e30, L, g.sunDir.w, Tz);
     return (vec3(g.sunDir.w) * extinction(lightDepth(x, L)) * max(dot(L, up), 0.0) * (SKY_OVERCAST_R / PI) + skyZ * 0.35) * (RAIN_LIT * dim);
 }
-// Falling rain between the eye and what it sees (clouds.glsl rainDepth), over `col`.
-vec3 rainVeil(vec3 col, vec3 ro, vec3 rd, float tmax, float jitter) {
-    if (!cloudsOn() || (uint(g.params.x) & 64u) != 0u) return col;
+// Radiance and optical depth of the rain between the eye and the hit.
+vec4 rainVeil(vec3 ro, vec3 rd, float tmax, float jitter) {
+    if (!cloudsOn() || (uint(g.params.x) & 64u) != 0u) return vec4(0.0);
     float od = rainDepth(ro, rd, tmax, jitter);
-    if (od < 1e-3) return col;
-    float T = exp(-od);
-    return col * T + rainLight(ro) * (1.0 - T);
+    if (od < 1e-3) return vec4(0.0);
+    return vec4(rainLight(ro), od);
+}
+
+vec3 applyRain(vec3 col, vec4 veil, float fraction) {
+    if (veil.a <= 0.0) return col;
+    float T = exp(-veil.a * fraction);
+    return col * T + veil.rgb * (1.0 - T);
 }
 
 float traceShadow(vec3 o, vec3 d, float tmax, uint mask) {
@@ -619,13 +625,11 @@ void main() {
         // rock by half; a leaf, which takes no water in, hardly.
         vec2 wetG = vec2(0.0);
         float rainHere = 0.0;
-        bool wettable = (pl.flags & (FLAG_WATER | FLAG_SNOW | FLAG_AIRCRAFT)) == 0u;
+        bool liquid = (pl.flags & FLAG_WATER) != 0u || pl.wdepth > 0.0;
+        bool wettable = !liquid && (pl.flags & (FLAG_SNOW | FLAG_AIRCRAFT)) == 0u;
         if (dbg == 0u && cloudsOn() && (uint(g.params.x) & 64u) == 0u) {
             vec3 eq = cloudEarth(p - g.planet.xyz);
-            if (rainNear(eq)) {
-                wetG = groundWet(eq);
-                if ((pl.flags & FLAG_WATER) != 0u || wetG.y > 0.0) rainHere = rainRate(eq);
-            }
+            if (liquid || wettable) wetG = groundWet(eq, wettable, rainHere);
         }
         float wetF = wettable ? wetG.x : 0.0;
         if (wetF > 0.0) {
@@ -844,7 +848,8 @@ void main() {
             float cosV = max(dot(-dir, normalize(gq)), 0.02);
             tSurf = max(pl.t - pl.wlevel / cosV, pl.t * 0.5);
             wd = max(wd, 0.02);
-            under = wd / max(cosV, 0.05);
+            // A grazing ray still turns downward on entering the water.
+            under = wd * inversesqrt(1.0 - max(1.0 - cosV * cosV, 0.0) / (1.333 * 1.333));
             if (seaFFT) {
                 // the waves feel the bottom near the shore: long ones die out first
                 // (by the water's depth here, on the shelf; the sea floor's 1.8 km soundings only
@@ -857,6 +862,9 @@ void main() {
                 // is a breeze's chop, no swell and no whitecaps)
                 float lagoon = g.micro.w * (1.0 - smoothstep(20.0, 60.0, wfloor));
                 oAmp.xyz *= mix(vec3(1.0), vec3(0.1, 0.2, 0.4), lagoon);
+                // Swell dissipates before the shorter, steeper breaking faces.
+                float nearBreak = smoothstep(0.15, 1.3, dep) * (1.0 - smoothstep(2.0, 5.0, dep));
+                oAmp.zw *= 1.0 + 0.24 * nearBreak * surfEnergy();
                 // Real wave geometry: march the ray through the slab the waves fill (+-A around
                 // the mean level) against the height field, first crossing refined by bisection.
                 // Crests hide the troughs behind them at grazing angles; within 1.5 km.
@@ -871,7 +879,7 @@ void main() {
                     vec2 qA = wq.xy + (tA - pl.t) * dq; // (wq is at the bed point, t = pl.t)
                     oWeights(wq.xy + (tSurf - pl.t) * dq);
                     // (the 64 m cascade's centimetre waves only shape the silhouette up close)
-                    vec4 mAmp = vec4(oAmp.xy, oAmp.z * smoothstep(150.0, 60.0, tSurf), 0.0);
+                    vec4 mAmp = vec4(oAmp.xy, oAmp.z * (1.0 - smoothstep(60.0, 150.0, tSurf)), 0.0);
                     const int STEPS = 20;
                     float dt = (tB - tA) / float(STEPS), j = rnd(rng);
                     float lo = tA, hi = -1.0;
@@ -1171,7 +1179,8 @@ void main() {
                 PROF_END(P_OTHERSH, pBed)
                 col += alb / PI * E * max(ndl, 0.0) * (shBed - sh);
             }
-            float sunPath = wd / (globeWater ? max(L.y, 0.08) : sqrt(1.0 - (1.0 - L.y * L.y) / (1.333 * 1.333)));       // sunlight down to the bed
+            float sunCos = globeWater ? max(dot(L, normalize(gq)), 0.0) : max(L.y, 0.0);
+            float sunPath = wd * inversesqrt(1.0 - (1.0 - sunCos * sunCos) / (1.333 * 1.333));
             // clear, slightly green lake / river water; the sea is bluer and scatters more blue
             // the sea: clear deep blue over the open ocean (pure water absorbs red, barely blue),
             // greener and murkier over the shelf (plankton, dissolved matter); by floor depth
@@ -1206,7 +1215,7 @@ void main() {
             // (the water column under a shadow is lit from the sides: soft, and only partly dark)
             body = mix(body, vec3(0.010, 0.030, 0.014), oasisW);
             body = mix(body, vec3(0.034, 0.046, 0.026), sediment);
-            vec3 inscat = body * (E * max(L.y, 0.0) * 0.5 * (0.35 + 0.65 * mix(shBed, sh, 0.5)) + skyUp * 2.0);
+            vec3 inscat = body * (E * sunCos * 0.5 * (0.35 + 0.65 * mix(shBed, sh, 0.5)) + skyUp * 2.0);
             vec3 refr = col * Ts * Tv + inscat * (1.0 - Tv);
             // flowing ripples: two octaves drifting at different speeds and directions, fixed to
             // the ground (globe: the Earth-fixed water coordinates, not the camera frame)
@@ -1249,7 +1258,7 @@ void main() {
                 // (cat's paws), drifting downwind; the chop and its glitter follow them, so the
                 // surface never reads as one repeating texture
                 vec2 wdg = g.ocean1.xy;
-                float gust = 0.45 + 0.9 * smoothstep(0.25, 0.8, vnoise(q * 0.007 - wdg * tm * 0.035) * 0.65 + vnoise(q * 0.021 + 3.1 - wdg * tm * 0.1) * 0.35);
+                float gust = 0.68 + 0.58 * smoothstep(0.25, 0.8, vnoise(q * 0.007 - wdg * tm * 0.035) * 0.65 + vnoise(q * 0.021 + 3.1 - wdg * tm * 0.1) * 0.35);
                 gr *= gust;
                 lostVar *= gust * gust;
                 // whitecaps where the crests fold (ocean.rs: the coverage for the wind)
@@ -1310,15 +1319,8 @@ void main() {
             if (globeWater) {
                 vec3 wup = normalize(gq);
                 n = normalize(wup - wtan * gr.x - wvd * gr.y);
-                // lapping foam at the waterline, as much as there are waves to break: a bay's
-                // chop leaves a thin broken line, the open coast a wide swash. White lace with
-                // holes (bubbles of 10-30 cm), running up and back.
-                float sdW = wq.z;
-                float waveA = seaFFT ? clamp(g.ocean0.z / 0.8, 0.0, 1.0) : 0.15;
-                float swash = (0.25 + 0.9 * waveA) * (0.6 + 0.4 * sin(tm * 0.9 + vnoise(q * 0.12) * 6.2831853));
-                float band = smoothstep(-swash - 0.3 - 1.5 * waveA, -swash * 0.3, sdW) * (1.0 - smoothstep(-0.05, 0.1, sdW));
-                float laceS = smoothstep(0.55, 0.78, vnoise(q * 6.0 + vec2(0.3, 0.5) * tm) * 0.55 + vnoise(q * 15.0 - vec2(0.2, 0.4) * tm) * 0.45);
-                foam = band * laceS * (sea ? 0.3 + 0.65 * waveA : 0.25) * smoothstep(200.0, 40.0, tSurf);
+                float surfacePixel = tSurf * g.camFwd.w / max(abs(dot(dir, wup)), 0.25);
+                foam = surfFoam(q, wq.z, wd, surfacePixel, tm, sea);
                 // whitecaps (FFT sea): a breaking crest is a lace of bubbles and streaks, not a
                 // solid patch; finer near the camera, an even mix further out (mips)
                 // fresh foam on the breaking crest is dense and bright; older foam trails behind
@@ -1448,7 +1450,7 @@ void main() {
             // (white: lit by the sun and the whole sky, not tinted blue by the zenith)
             // (a still pool in the dunes has no foam at its edge)
             foam *= 1.0 - oasisW;
-            vec3 foamCol = vec3(0.78) * (E * max(L.y, 0.0) / PI * sh + vec3(dot(skyUp, vec3(0.2126, 0.7152, 0.0722))));
+            vec3 foamCol = vec3(0.78) * (E * sunCos / PI * sh + vec3(dot(skyUp, vec3(0.2126, 0.7152, 0.0722))));
             col = mix(col, foamCol, foam * 0.6);
             gbN = n;
             gbAlb = puddleHit ? alb : mix(alb, mix(vec3(0.02, 0.04, 0.04), vec3(0.75), foam), film);
@@ -1526,29 +1528,36 @@ void main() {
         float od = contrailDepth(org, dir, pl.t < 0.0 ? 1e30 : pl.t);
         if (od > 1e-3) col = mix(col, vapourLight(), 1.0 - exp(-od));
     }
-    // Clouds in front of whatever the ray found (sky or ground), jittered per pixel and frame.
-    // Falling rain: under the clouds. From below it is in front of them, from above behind.
-    bool underCloud = length(g.planet.xyz) - R_GROUND < LOW_BASE + 200.0;
-    PROF_BEGIN(pRain1)
-    if (dbg == 0u && !underCloud) col = rainVeil(col, org - g.planet.xyz, dir, pl.t < 0.0 ? 1e30 : pl.t, rnd(rng));
-    PROF_END(P_RAIN, pRain1)
-    PROF_BEGIN(pCv)
-    if (globe() && dbg == 0u && cloudsOn() && (uint(g.params.x) & 8u) == 0u) {
-        vec4 cl = cloudMarch(-g.planet.xyz, dir, pl.t < 0.0 ? 1e30 : pl.t, 40, rnd(rng));
-        col = col * cl.a + cl.rgb;
-    } else if (!globe() && dbg == 0u) {
-        if (pl.t > 0.0 && g.extra.x > 0.0) {
-            // (the forest scene's haze; the globe has its atmosphere above)
-            vec3 beta = (vec3(5.8e-6, 13.5e-6, 33.1e-6) + 2.0e-6) * g.extra.x;
-            vec3 T = exp(-beta * pl.t);
-            col = col * T + hazeColor(dir) * (1.0 - T);
-        }
-        if (cloudsOn()) col = forestClouds(col, org - g.planet.xyz, dir, pl.t, 40, rnd(rng));
+    // Local haze belongs behind the rainfall, like the globe atmosphere.
+    if (!globe() && dbg == 0u && pl.t > 0.0 && g.extra.x > 0.0) {
+        vec3 beta = (vec3(5.8e-6, 13.5e-6, 33.1e-6) + 2.0e-6) * g.extra.x;
+        vec3 T = exp(-beta * pl.t);
+        col = col * T + hazeColor(dir) * (1.0 - T);
     }
-    PROF_END(P_CLOUDVIEW, pCv)
-    PROF_BEGIN(pRain2)
-    if (dbg == 0u && underCloud) col = rainVeil(col, org - g.planet.xyz, dir, pl.t < 0.0 ? 1e30 : pl.t, rnd(rng));
-    PROF_END(P_RAIN, pRain2)
+    if (dbg == 0u && cloudsOn()) {
+        // Use the eye, which can be kilometres from the local scene origin.
+        // Split one rain march around the cloud as we cross its base.
+        vec3 from = org - g.planet.xyz;
+        float front = rainBelowCloud(length(from) - R_GROUND);
+        float tmax = pl.t < 0.0 ? 1e30 : pl.t;
+        // Retain the sampling order used by the near and aerial views.
+        float first = rnd(rng);
+        float second = rnd(rng);
+        PROF_BEGIN(pRain)
+        vec4 veil = rainVeil(from, dir, tmax, front < 1.0 ? first : second);
+        if (front < 1.0) col = applyRain(col, veil, 1.0 - front);
+        PROF_END(P_RAIN, pRain)
+        PROF_BEGIN(pCv)
+        float jitter = front < 1.0 ? second : first;
+        if (!globe()) {
+            col = forestClouds(col, from, dir, pl.t, 40, jitter);
+        } else if ((uint(g.params.x) & 8u) == 0u) {
+            vec4 cl = cloudMarch(-g.planet.xyz, dir, tmax, 40, jitter);
+            col = col * cl.a + cl.rgb;
+        }
+        PROF_END(P_CLOUDVIEW, pCv)
+        if (front > 0.0) col = applyRain(col, veil, front);
+    }
     // The afterburner's flame and the vapour round the aircraft, in front of it all.
     if (craftOn() && dbg == 0u) {
         vec4 cv = craftVolumes(org, dir, pl.t < 0.0 ? 1e30 : pl.t, rnd(rng));

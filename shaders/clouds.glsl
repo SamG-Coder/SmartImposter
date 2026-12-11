@@ -99,7 +99,8 @@ vec3 cloudDrift(vec3 e, float speed) {
     vec3 u = normalize(e);
     vec3 east = normalize(cross(vec3(0.0, 0.0, 1.0), u) + vec3(1e-5, 0.0, 0.0));
     float lat = abs(u.z);
-    float dirSign = lat > 0.5 ? 1.0 : -1.0; // westerlies poleward of 30 degrees, easterly trades within
+    // Avoid a discontinuity across the boundary between trades and westerlies.
+    float dirSign = 2.0 * smoothstep(0.37, 0.63, lat) - 1.0;
     return east * dirSign * speed * cloudTime() * 1e-3;
 }
 
@@ -193,8 +194,8 @@ float lowNearC(vec3 e, float h, vec4 W, float cov, bool detail) {
     vec3 p = e - cloudDrift(e, 8.0);
     float t = cloudTime();
     // height profile: flat base, rounded top; stratus thin and even, towers anvil-wide at the top
-    float prof = smoothstep(0.0, 0.08 + 0.1 * W.y, hn) * smoothstep(1.0, mix(0.55, 0.75, W.y), hn);
-    if (W.y > 0.85) prof = max(prof, smoothstep(0.82, 0.9, hn) * smoothstep(1.0, 0.94, hn)); // anvil
+    float prof = smoothstep(0.0, 0.08 + 0.1 * W.y, hn) * (1.0 - smoothstep(mix(0.55, 0.75, W.y), 1.0, hn));
+    if (W.y > 0.85) prof = max(prof, smoothstep(0.82, 0.9, hn) * (1.0 - smoothstep(0.94, 1.0, hn))); // anvil
     vec4 s = textureLod(cloudShape, p / 9.0 + vec3(0.0, 0.0, t / 1200.0), max(log2(cFoot / 70.0), 0.0));
     float wf = s.g * 0.625 + s.b * 0.25 + s.a * 0.125;
     float base = cremap(s.r, wf - 1.0, 1.0, 0.0, 1.0) * prof;
@@ -226,7 +227,7 @@ float lowDensityC(vec3 e, float h, vec4 W, float cov, bool detail) {
     float top = lowTop(W.y);
     float hn = (h - LOW_BASE) / (top - LOW_BASE);
     if (hn <= 0.0 || hn >= 1.0 || cov <= 0.02) return 0.0;
-    float prof = smoothstep(0.0, 0.08 + 0.1 * W.y, hn) * smoothstep(1.0, mix(0.55, 0.75, W.y), hn);
+    float prof = smoothstep(0.0, 0.08 + 0.1 * W.y, hn) * (1.0 - smoothstep(mix(0.55, 0.75, W.y), 1.0, hn));
     float f = pow(smoothstep(0.2, 0.5, cov), 1.4);
     float dField = -log(max(1.0 - f, 0.003)) / (SIGMA_LOW * 0.7 * (top - LOW_BASE)) * smoothstep(0.0, 0.15, prof);
     // (how deep the cloud is there, for the light it turns back: a veil at the edge of a cloud
@@ -248,13 +249,13 @@ float midDensity(vec3 e, float h, vec4 W, bool detail) {
     if (hn <= 0.0 || hn >= 1.0 || W.z <= 0.0) return 0.0;
     vec3 p = e - cloudDrift(e, 15.0);
     float t = cloudTime();
-    vec4 s = textureLod(cloudShape, p / 5.0 + vec3(0.0, 0.0, t / 1500.0), 0.0);
-    float cell = textureLod(cloudShape, p / 30.0 + vec3(0.0, 0.0, t / 3000.0), 0.0).g;
+    vec4 s = textureLod(cloudShape, p / 5.0 + vec3(0.0, 0.0, t / 1500.0), log2(max(cFoot / 39.0, 1.0)));
+    float cell = textureLod(cloudShape, p / 30.0 + vec3(0.0, 0.0, t / 3000.0), log2(max(cFoot / 234.0, 1.0))).g;
     float cov = clamp(W.z + (cell - 0.5) * 0.9, 0.0, 1.0);
-    float prof = smoothstep(0.0, 0.25, hn) * smoothstep(1.0, 0.6, hn);
+    float prof = smoothstep(0.0, 0.25, hn) * (1.0 - smoothstep(0.6, 1.0, hn));
     float base = cremap(s.r, s.g - 1.0, 1.0, 0.0, 1.0) * prof;
     float d = clamp(cremap(base, 1.0 - cov, 1.0, 0.0, 1.0), 0.0, 1.0) * cov;
-    if (d > 0.0 && detail) d = clamp(cremap(d, textureLod(cloudDetail, p / 0.8, 0.0).r * 0.4, 1.0, 0.0, 1.0), 0.0, 1.0);
+    if (d > 0.0 && detail) d = clamp(cremap(d, textureLod(cloudDetail, p / 0.8, log2(max(cFoot / 25.0, 1.0))).r * 0.4, 1.0, 0.0, 1.0), 0.0, 1.0);
     return d;
 }
 
@@ -262,14 +263,18 @@ float midDensity(vec3 e, float h, vec4 W, bool detail) {
 float highDensity(vec3 e, float h, vec4 W) {
     float hn = (h - HIGH_BASE) / (HIGH_TOP - HIGH_BASE);
     if (hn <= 0.0 || hn >= 1.0 || W.w <= 0.0) return 0.0;
-    vec3 p = e - cloudDrift(e, 30.0);
-    vec3 u = normalize(e);
-    vec3 east = normalize(cross(vec3(0.0, 0.0, 1.0), u) + vec3(1e-5, 0.0, 0.0)), north = cross(u, east);
-    // streak frame: long along east (the jet), short across
-    vec3 sp = vec3(dot(p, east) / 40.0, dot(p, north) / 6.0, dot(p, u) / 6.0);
-    float s = textureLod(cloudShape, sp + vec3(0.0, 0.0, cloudTime() / 4000.0), 0.0).g;
-    float f = textureLod(cloudDetail, vec3(dot(p, east) / 8.0, dot(p, north) / 1.0, 0.5), 0.0).r;
-    float prof = smoothstep(0.0, 0.3, hn) * smoothstep(1.0, 0.5, hn);
+    // A radius vector dotted with its own east and north axes is zero.
+    // Stretch Earth-fixed noise in longitude instead. This also joins at
+    // the date line. Shear the fine filaments with height through the layer.
+    vec3 p = e - cloudDrift(e, 27.0 + 5.0 * hn);
+    float polar = smoothstep(0.72, 0.99, abs(normalize(e).z));
+    vec3 scale = mix(vec3(40.0, 40.0, 6.0), vec3(14.0, 14.0, 12.0), polar);
+    vec3 sp = p / scale;
+    sp.z += 0.24 * cnoise3(p * 0.037);
+    float s = textureLod(cloudShape, sp + vec3(0.0, 0.0, cloudTime() / 4000.0),
+                         log2(max(cFoot / 47.0, 1.0))).g;
+    float f = textureLod(cloudDetail, sp * vec3(5.0, 5.0, 6.0), log2(max(cFoot / 32.0, 1.0))).r;
+    float prof = smoothstep(0.0, 0.3, hn) * (1.0 - smoothstep(0.5, 1.0, hn));
     return clamp(cremap(s * 0.7 + f * 0.3, 1.0 - W.w, 1.0, 0.0, 1.0), 0.0, 1.0) * prof;
 }
 
@@ -341,19 +346,35 @@ float rainRate(vec3 e) {
 // water in the better part of an hour). The ground darkens within a minute of a shower's
 // arrival, puddles gather over the next ten, and both outlast the cloud that made them: wet
 // streets behind a shower, seen from the air as its track.
-vec2 groundWet(vec3 e) {
-    if (!rainNear(e)) return vec2(0.0);
+vec2 groundWet(vec3 e, bool needsFilm, out float currentRate) {
+    currentRate = 0.0;
+    // Water needs only the present rain rate. For soil, allow the recent
+    // track of a departing front to stay wet even in clear air.
+    float savedShift = cTimeShift;
+    bool nearby = rainNear(e);
+    if (nearby) currentRate = rainRate(e);
+    if (!needsFilm) return vec2(0.0);
+    if (!nearby) {
+        cTimeShift = savedShift - 1800.0;
+        bool recent = rainNear(e);
+        cTimeShift = savedShift;
+        if (!recent) return vec2(0.0);
+    }
     const float TAU[5] = float[5](0.0, 90.0, 300.0, 800.0, 1800.0);
     const float SPAN[5] = float[5](45.0, 150.0, 355.0, 750.0, 1000.0);
     float film = 0.0, pool = 0.0;
     for (int i = 0; i < 5; ++i) {
-        cTimeShift = -TAU[i];
-        float mm = rainRate(e) * SPAN[i] / 3600.0;
+        cTimeShift = savedShift - TAU[i];
+        float mm = (i == 0 ? currentRate : rainRate(e)) * SPAN[i] / 3600.0;
         film += mm * exp(-TAU[i] / 600.0);
         pool += mm * exp(-TAU[i] / 2400.0);
     }
-    cTimeShift = 0.0;
+    cTimeShift = savedShift;
     return vec2(1.0 - exp(-film / 0.03), clamp((pool - 0.05) / 0.6, 0.0, 1.0));
+}
+
+float rainBelowCloud(float height) {
+    return 1.0 - smoothstep(LOW_BASE - 100.0, LOW_BASE + 300.0, height);
 }
 
 // The rain's own shade: what it takes of the light along ro + rd * [0, tmax] (ro from the
@@ -363,7 +384,13 @@ vec2 groundWet(vec3 e) {
 float rainDepth(vec3 ro, vec3 rd, float tmax, float jitter) {
     vec3 e0 = cloudEarth(ro);
     float tFar = min(tmax, 60000.0);
-    if (!rainNear(e0) && !rainNear(cloudEarth(ro + rd * min(tFar, 25000.0)))) return 0.0;
+    // Only the nearest 60 km can contribute. Reject segments that stay
+    // entirely above the rain before looking up any weather.
+    float closest = clamp(-dot(ro, rd), 0.0, tFar);
+    if (length(ro + rd * closest) > R_GROUND + LOW_BASE + 301.0) return 0.0;
+    // Include rain shafts crossing the middle of an otherwise clear view.
+    if (!rainNear(e0) && !rainNear(cloudEarth(ro + rd * tFar))
+            && (tFar < 3000.0 || !rainNear(cloudEarth(ro + rd * (0.5 * tFar))))) return 0.0;
     float od = 0.0, ta = 0.0;
     const int N = 10;
     for (int i = 0; i < N; ++i) {
@@ -373,7 +400,7 @@ float rainDepth(vec3 ro, vec3 rd, float tmax, float jitter) {
         vec3 x = ro + rd * mix(ta, tb, jitter);
         float h = length(x) - R_GROUND;
         if (h < LOW_BASE + 300.0) {
-            float r = rainRate(cloudEarth(x)) * smoothstep(LOW_BASE + 300.0, LOW_BASE - 100.0, h);
+            float r = rainRate(cloudEarth(x)) * rainBelowCloud(h);
             // (0.21 R^0.67 per km: a visibility of some 7 km in a front's 3 mm/h, the hills
             // across a lake grey but there, and a kilometre in a cloudburst. Atlas's 0.365
             // R^0.63 had them gone at a mile in ordinary rain.)
@@ -603,6 +630,11 @@ vec2 cloudSlab(vec3 ro, vec3 rd, float rb, float rt, float tmax) {
 vec4 cloudScatter(vec3 ro, vec3 rd, float tmax, int steps, float jitter, out float tFirst) {
     tFirst = -1.0;
     if (!cloudsOn()) return vec4(0.0, 0.0, 0.0, 1.0);
+    // The sphere below the cloud base is convex. A finite segment with
+    // both ends inside it misses every layer, including on reflected rays.
+    float lowRadius = R_GROUND + LOW_BASE - 1.0;
+    if (tmax < 1e8 && length(ro) < lowRadius && length(ro + rd * tmax) < lowRadius && g.acState.x < 0.5)
+        return vec4(0.0, 0.0, 0.0, 1.0);
     vec3 L = g.sunDir.xyz;
     float mu = dot(rd, L);
     // phase, with Wrenninge's octaves (a = 0.5 attenuation, b = 0.5 contribution, c = 0.5 eccentricity)
@@ -611,6 +643,7 @@ vec4 cloudScatter(vec3 ro, vec3 rd, float tmax, int steps, float jitter, out flo
     // gentler falloff, the sunlight dies within tens of metres and the clouds are lit by the sky
     // alone: flat grey. A cumulus is bright to its core because light bounces through it.)
     float ph[4] = float[4](dropletPhase(mu, 1.0), dropletPhase(mu, 0.5), dropletPhase(mu, 0.25), dropletPhase(mu, 0.125));
+    float savedFoot = cFoot, savedInner = cInner;
     float T = 1.0;
     vec3 S = vec3(0.0);
     float q = float(steps) / 40.0;
@@ -622,13 +655,13 @@ vec4 cloudScatter(vec3 ro, vec3 rd, float tmax, int steps, float jitter, out flo
     bool craft = g.acState.x > 0.5;
     int cand[6];
     int nc = craft ? wakeNear(ro, rd, cand) : 0;
-    // The layers in the order the ray meets them: from below upwards for a ray that climbs, from
-    // the top down for one that descends (from an airliner's height, from orbit). Each is dimmed
-    // by what the ray has crossed before it: taken low to high always, a ray from above had the
-    // cirrus and altocumulus hidden by the cumulus under them.
-    bool descending = dot(rd, ro) < 0.0;
+    // Descending rays cross the layers below the camera in reverse order.
+    // At the limb they can then reach higher layers beyond the tangent.
+    // Keep these behind the local cloud even just below the horizon.
+    float eyeHeight = length(ro) - R_GROUND;
+    int below = dot(rd, ro) >= 0.0 ? 0 : eyeHeight >= HIGH_BASE ? 3 : eyeHeight >= MID_BASE ? 2 : 1;
     for (int li = 0; li < 3; ++li) {
-        int layer = descending ? 2 - li : li;
+        int layer = li < below ? below - 1 - li : li;
         float rb = R_GROUND + (layer == 0 ? LOW_BASE : layer == 1 ? MID_BASE : HIGH_BASE);
         float rt = R_GROUND + (layer == 0 ? LOW_TOP : layer == 1 ? MID_TOP : HIGH_TOP);
         vec2 sl = cloudSlab(ro, rd, rb, rt, tmax);
@@ -674,6 +707,9 @@ vec4 cloudScatter(vec3 ro, vec3 rd, float tmax, int steps, float jitter, out flo
         float dsBig = len / float(n);
         float tc = sl.x + jitter * dsBig;
         float tDone = sl.x; // marched in short steps up to here: never backed into again
+        // Probe the camera end of an in-cloud ray before taking a long
+        // jittered step. Otherwise horizontal rays can miss the first km.
+        if (adaptive && sl.x < 1.0) tc = sl.x;
         int fine = 0;
         int miss = 0;       // short steps in a row that found no cloud
         for (int i = 0; i < (adaptive ? 3 * n : n); ++i) {
@@ -681,6 +717,7 @@ vec4 cloudScatter(vec3 ro, vec3 rd, float tmax, int steps, float jitter, out flo
             if (adaptive) {
                 if (tc >= sl.y) break;
                 if (fine == 0) {
+                    cFoot = max(tc * cloudPixAngle(), q < 0.75 ? 100.0 : 0.0);
                     vec3 xc = ro + rd * tc;
                     vec4 Wc = weatherAt(cloudEarth(xc));
                     float hc = length(xc) - R_GROUND;
@@ -700,7 +737,7 @@ vec4 cloudScatter(vec3 ro, vec3 rd, float tmax, int steps, float jitter, out flo
                 // finds nothing, up to 4x; on meeting cloud in a long step the march goes back to
                 // where that step began and on in short ones. The fringe in a few strides, the
                 // cloud sampled as finely as before.
-                ds *= float(min(1 + miss, 4));
+                ds = min(ds * float(min(1 + miss, 4)), sl.y - tc);
                 t = tc + jitter * ds;
                 tc += ds;
                 tDone = tc;
@@ -843,6 +880,8 @@ vec4 cloudScatter(vec3 ro, vec3 rd, float tmax, int steps, float jitter, out flo
     }
     // (the forest scenes' painted sky is some three times as bright as the atmosphere's single
     // scattering for the same sun: their clouds are lit to match it)
+    cFoot = savedFoot;
+    cInner = savedInner;
     if (cloudsLocal()) S *= CLOUD_LOCAL_GAIN;
     return vec4(S, T);
 }
