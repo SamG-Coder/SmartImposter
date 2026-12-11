@@ -104,3 +104,96 @@ foreach ($preset in "temperate","boreal","rainforest","savanna","desert","tundra
 }
 Remove-Item Env:SI_TEST_BIOME
 ```
+
+## Globe, ground, weather and surf
+
+The local and globe shaders now share the hexagonal sampling code in `shaders/ground.glsl`. Texture colour, normal and ambient occlusion use the same weights. The ground shader drops subpixel noise bands while retaining their mean. The local and globe grass fades carry colour and shade into the ground. The globe also weights distant crown colours by wooded area at each vertex. Reeds now fade by distance along the viewing ray, including altitude.
+
+The cloud march filters middle and high clouds by projected size. Cirrus uses Earth-fixed coordinates because projecting a radius onto its own tangent plane removed horizontal variation. A descending sightline from inside a cloud layer can cross the limb and enter a higher layer. The local cloud now obscures the higher one. Rain uses the camera height in both worlds. Through the cloud base, the same rain optical depth is divided smoothly in front of and behind the cloud. Liquid surfaces use the current rain rate directly. Wettable surfaces retain a history of the passing rain.
+
+A low, gently sloping, sparsely vegetated shore can show sand even where a coarse map cell reports water. The wet band extends above the active wash. `shaders/surf.glsl` uses a shared travelling phase for sand run-up and foam, with depth, shelter and wave energy controlling the breakers. The existing ocean simulation still drives offshore waves. Run-up is a visual model over the mapped shoreline. It cannot predict tides, erosion or flooding.
+
+### Reproduce the survey
+
+Build each version separately and keep a copy of the baseline executable. Run the audit from the repository root with the Earth data, scanned materials, Pillow and NumPy available. The example uses a baseline copy at `shots/earth-review/before.exe`. The baseline and updated build must have the same ground assets and survey cameras.
+
+```powershell
+python tools/globe_audit.py shots/earth-review --tag old --exe shots/earth-review/before.exe
+python tools/globe_audit.py shots/earth-review --compare old
+python tools/globe_audit.py shots/earth-review --compare old --analyse-only
+```
+
+Open `index.html` in the output directory to compare renders. The CSV reports display luma and mean absolute RGB change on a 0–255 scale. Changes measure image differences only. The audit also checks the sampled ecoregion codes, output dimensions, frame counts, weather selection and whether the renderer reached its streaming limit. The first two commands render the scenes. The third only rebuilds the report from completed captures and their logs.
+
+| Set | Cameras | Settings |
+|---|---:|---|
+| Biome survey | 84 | First site for each of 14 biomes at 2.5 m, 250 m, 3.5 km, 35 km, 350 km and 8,500 km. 960 × 540, wind and clouds off, 48 frames per view plus streaming. |
+| Weather and water | 13 | Sand, shore, open water, cloud layers, rain and storm search. 1280 × 720, clouds on, 72 frames per view plus streaming. |
+
+Both sets use DLSS Ray Reconstruction Quality with a history reset per view. Roads are off to isolate terrain and vegetation. A biome label describes the starting coordinate. Higher cameras naturally include other biomes. The weather selection is a map search. In this run the German site had no nearby storm, so the storm search frame records that outcome. A separate 8 km local scene tests the same river camera in fair weather, rain and storm conditions. The globe comparisons use matching cameras, but wave and weather phases can differ as assets stream.
+
+### Reproduce the motion check
+
+Capture 144 frames at 30 fps from the renderer's fixed 60 Hz sequence clock. The earlier frames give the coastline time to load. Check the log for the saved sequence before playing it.
+
+```powershell
+$env:SI_SEQ = "144,2"
+$env:SI_ROADS = "off"
+target/release/smart_imposter.exe --globe --size 1280x720 --dlss quality --at "25.7901,-80.1278,5,43,-16" --wind 7 --weather fair --clouds on --frames 990 --shot shots/earth-review/surf.png
+Remove-Item Env:SI_SEQ, Env:SI_ROADS
+ffmpeg -framerate 30 -i shots/earth-review/surf_seq%02d.png -frames:v 144 -c:v libx264 -pix_fmt yuv420p -crf 16 shots/earth-review/shoreline.mp4
+```
+
+### What to look for at each scale
+
+The survey uses the 14 sites in `tools/stage/places.py`. The 2.5 m views show individual plants and the scanned materials. At 250 m, low vegetation begins to give way to terrain shading. At 3.5 km, the crowns give way to canopy coverage. The 35 km and 350 km views test regional colour, coastlines and relief. The 8,500 km views check the planet silhouette and atmospheric rim. The two most distant views include large areas outside the selected habitat.
+
+| Biome | Observations in this survey |
+|---|---|
+| Tropical moist | Deep shade at the base of the trees changes to a bright, nearly continuous canopy. The valley cutting across it is visible at 3.5 km. |
+| Tropical dry | Shorter, patchier crowns reveal pale soil. Relief is low and the regional view has little contrast. |
+| Tropical conifer | Exposed clearings break up the dark forest. The high views show stands following the ridges. |
+| Temperate broadleaf | A shaded floor gives way to lighter crowns. Fields and woods remain distinct at 3.5 km. |
+| Temperate conifer | Darker groves and green openings follow the slope. Snow remains visible on higher terrain. |
+| Boreal | The forest and lake edges remain distinct from above. Small channels look angular at a distance. |
+| Savanna | Scattered trees leave red earth visible between them. Open ground dominates the regional image. |
+| Temperate grassland | Short grass previously ended in a strong arc at 250 m. Colour now continues into the more distant field. |
+| Flooded grassland | Reed patches give way to wet ground and channels. Shading now accounts for camera height above the reeds. |
+| Montane grassland | Close green tufts give way to a dry upland slope. Pale peaks become visible higher up. |
+| Tundra | The colour change beyond the grass is softer. Lakes and open rolling ground remain distinct. |
+| Mediterranean | Dark groves alternate with light exposed slopes. The regional view includes the coast. |
+| Desert | Scattered shrubs thin out over pale soil. Low contrast in the hazy distance makes individual dry channels hard to see. |
+| Mangroves | The camera starts in an opening. Small islands and tidal passages are clearer from 250 m and 3.5 km. |
+
+For the 250 m shots, `strip_range` is the range of median display luma across eight 140 × 35 pixel strips, starting at x = 410 and y = 260 in the 960 × 540 frame. It measures the visible foreground band in the grassland and tundra fixtures. It is sensitive to genuine landscape variation elsewhere.
+
+The baseline `37e6e76` and updated survey gave these results. The updated numbers are from the second survey. Clouds were disabled in both biome sweeps.
+
+| Location at 250 m | Baseline strip range | Updated strip range |
+|---|---:|---:|
+| Flint Hills, Kansas | 56.70 | 3.11 |
+| Arctic foothills, Alaska | 32.98 | 11.27 |
+
+Two updated renders of the 84 biome views differed by a mean absolute 1.41 display values per channel, with a maximum per-view mean of 7.10. Streaming duration, accumulated samples and the simulation clock can vary between runs. Small image differences need visual inspection. The motion check used the updated surf before the last rain and cloud optimisations.
+
+### Weather and GPU checks
+
+The local verification used an 8 km forest, native 1280 × 720, 64 frames per camera and Vulkan validation. The same 247 nearby plants and 233,666 top-level instances were present at the river under all three weather settings. In a separate climb, the original 1,600 m storm view showed an abrupt line through the cloud. Correcting the eye height removed it there. A pronounced boundary is still visible between the grey rain and the bright underside of the storm at 1,100 m and 1,300 m.
+
+```powershell
+target/release/smart_imposter.exe --size 1280x720 --dlss off --ss 1 --validation --frames 64 --wind 0 --radius 8000 --clouds on --views "18.3,3.1,-9.38,127,-8;18.3,3.1,-9.38,127,-8;18.3,3.1,-9.38,127,-8;0,1600,0,55,-12" --view-opts "reset=1,weather=fair,wind=5;reset=1,weather=rain,wind=5;reset=1,weather=storm,wind=11;reset=1,weather=storm" --shot shots/earth-review/river.png
+```
+
+GPU timing used the RTX 5080 at 1280 × 720 with DLSS Ray Reconstruction Quality and clouds on. Each build rendered each camera twice consecutively with a history reset, 56 frames before the capture and `SI_PROF_FRAMES=120` to restart timing after streaming. `SI_SEQ=0,1` set the fixed clock and `SI_ROADS=off` matched the survey. The table reports the mean of the two GPU profile times per location in milliseconds. The globe views used weather cameras 2, 4, 6 and 10 (zero-based), then the tundra at 250 m and the temperate broadleaf site at 3.5 km, both fair with 6 m/s wind.
+
+| Camera | Baseline | Updated | Updated repeat |
+|---|---:|---:|---:|
+| Beach | 6.495 | 7.870 | 7.455 |
+| Open ocean | 5.455 | 6.440 | 6.090 |
+| Below clouds | 5.940 | 6.365 | 6.805 |
+| Forest rain | 7.235 | 8.045 | 8.315 |
+| Tundra | 6.530 | 6.600 | 6.800 |
+| Forest at 3.5 km | 7.570 | 7.740 | 8.170 |
+| Mean | 6.5375 | 7.1767 | 7.2725 |
+
+Near-plant counts and the number of top-level instances matched in all three passes. Two samples of the first updated run had frame times over 30 ms, including higher DLSS times. Both runs are shown. The change in total time includes every GPU stage. The baseline is the renderer after the atlas, lighting and river work in PR #34.

@@ -62,44 +62,7 @@ float fbmN(vec2 p, int octaves) {
 #include "micro.glsl"
 #include "animals.glsl"
 
-// Hex-tile stochastic texturing (Mikkelsen 2022, "Practical Real-Time Hex-Tiling"): the plane is
-// split into hexagons; each texture lookup blends 3 samples, one per surrounding hex vertex, each
-// with its own random rotation and offset. Removes visible repetition without a second texture.
-struct HexTile {
-    vec2 uv[3];
-    mat2 rot[3]; // texture-space -> world-tangent rotation for normal maps (transpose of the uv rotation)
-    vec3 w;      // barycentric weights within the hex triangle
-};
-
-HexTile hexTile(vec2 uv) {
-    HexTile h;
-    vec2 st = uv * 1.6; // hex cells a bit smaller than one texture repeat
-    vec2 sk = vec2(st.x, -0.57735027 * st.x + 1.15470054 * st.y);
-    vec2 base = floor(sk);
-    vec3 t = vec3(fract(sk), 0.0);
-    t.z = 1.0 - t.x - t.y;
-    float s = step(0.0, -t.z), s2 = 2.0 * s - 1.0;
-    h.w = vec3(-t.z * s2, s - t.y * s2, s - t.x * s2);
-    vec2 v[3] = vec2[3](base + vec2(s, s), base + vec2(s, 1.0 - s), base + vec2(1.0 - s, s));
-    for (int i = 0; i < 3; ++i) {
-        uint r = hash2(uvec2(ivec2(v[i]) + 32768));
-        float ang = float(r & 0xFFFFu) * (6.2831853 / 65536.0);
-        vec2 off = vec2(float((r >> 16) & 0xFFu), float(r >> 24)) / 256.0;
-        float c = cos(ang), sn = sin(ang);
-        mat2 R = mat2(c, sn, -sn, c);
-        h.uv[i] = R * uv + off * 7.0;
-        h.rot[i] = transpose(R);
-    }
-    return h;
-}
-
-// Contrast-preserving blend weights: sharpened barycentrics favouring the brighter sample, so the
-// 3-way blend does not wash the texture out.
-vec3 hexWeights(vec3 w, vec3 lum) {
-    vec3 W = w * w * w * (0.35 + lum);
-    W = W * W;
-    return W / max(W.x + W.y + W.z, 1e-6);
-}
+#include "ground.glsl"
 
 // Blended ground material at world position p (footprint = ray-cone width at the hit).
 // Layers 0-3: forest floor, mossy grass, uncut grass, dried grass (biome masks). Layers 4-8, the
@@ -121,7 +84,10 @@ void groundMaterial(vec3 p, inout vec3 n, float footprint, uint layerMask, float
     vec4 mk = mix(vec4(mkF.r, mkF.g, mkF.b, 0.0), mkN, nearW);
     float cover = mk.r, wet = mk.g, dry = mk.b, under = mk.a;
     // Noise at three scales: ~3 m (ragged edges, small patches), ~16 m (patches), ~80 m (regions).
-    float nA = fbmN(p.xz * 0.35, 3), nB = fbmN(p.xz * 0.06 + 17.0, 3), nC = fbmN(p.xz * 0.012 + 41.0, 3);
+    float groundWidth = footprint * inversesqrt(max(abs(dot(n, gl_WorldRayDirectionEXT)), 0.03));
+    float nA = terrainNoise(p.xz * 0.35, 3, groundWidth * 0.35);
+    float nB = terrainNoise(p.xz * 0.06 + 17.0, 3, groundWidth * 0.06);
+    float nC = terrainNoise(p.xz * 0.012 + 41.0, 3, groundWidth * 0.012);
     float slope = 1.0 - n.y;
 
     // ---- mountains: true altitude (the terrain carries the Earth's curvature)
@@ -151,7 +117,7 @@ void groundMaterial(vec3 p, inout vec3 n, float footprint, uint layerMask, float
     float open = 1.0 - wFloor;
     float wetN = wet + (nB - 0.5) * 0.6 + (nA - 0.5) * 0.3;
     // Mossy, darker-green patches also in dry meadows (hollows, old clumps): ~10-30 m scale.
-    float nD = fbmN(p.xz * 0.045 + 93.0, 3);
+    float nD = terrainNoise(p.xz * 0.045 + 93.0, 3, groundWidth * 0.045);
     float wMoss = (smoothstep(0.42, 0.78, wetN) + 0.7 * smoothstep(0.15, 0.6, cover + (nA - 0.5) * 0.3) + 0.8 * smoothstep(0.6, 0.78, nD + (nA - 0.5) * 0.25)) * (open + 0.4 * wFloor);
     // (the park, lawn3.z: a kept lawn, even in colour, with only a hint of the mossy patches)
     wMoss *= 1.0 - 0.95 * g.lawn3.z;
@@ -238,23 +204,7 @@ void groundMaterial(vec3 p, inout vec3 n, float footprint, uint layerMask, float
             h[l] = dot(alb[l], vec3(0.3, 0.5, 0.2)) * 3.0 + occ[l] * 0.5;
             continue;
         }
-        vec3 a[3];
-        vec3 lum;
-        for (int i = 0; i < 3; ++i) {
-            a[i] = textureLod(groundTex[src * 3], hx.uv[i], lod).rgb * tint;
-            lum[i] = dot(a[i], vec3(0.3, 0.5, 0.2));
-        }
-        vec3 hw3 = hexWeights(hx.w, lum);
-        alb[l] = a[0] * hw3.x + a[1] * hw3.y + a[2] * hw3.z;
-        occ[l] = 0.0;
-        for (int i = 0; i < 3; ++i) {
-            if (hw3[i] < 0.01) continue;
-            vec2 nt = textureLod(groundTex[src * 3 + 1], hx.uv[i], lod).rg * 2.0 - 1.0;
-            nrm[l] += (hx.rot[i] * nt) * hw3[i];
-            occ[l] += textureLod(groundTex[src * 3 + 2], hx.uv[i], lod).r * hw3[i];
-        }
-        occ[l] = occ[l] / max(hw3.x * float(hw3.x >= 0.01) + hw3.y * float(hw3.y >= 0.01) + hw3.z * float(hw3.z >= 0.01), 1e-4);
-        alb[l] *= GROUND_GAIN[src];
+        alb[l] = sampleGroundScan(src, hx, lod, groundWidth, nrm[l], occ[l]) * tint * GROUND_GAIN[src];
         // the arid soil scan is a saturated brick red: dusty red-brown earth instead (as globe.rchit)
         if (src == 14) alb[l] = mix(alb[l], vec3(dot(alb[l], vec3(0.3, 0.59, 0.11))) * vec3(1.25, 0.95, 0.7), 0.55) * 0.85;
         h[l] = dot(alb[l], vec3(0.3, 0.5, 0.2)) * 3.0 + occ[l] * 0.5; // brighter / less occluded = higher
@@ -298,6 +248,9 @@ void groundMaterial(vec3 p, inout vec3 n, float footprint, uint layerMask, float
     // the forest floor comes from the forest density.
     float dc = distance(p, g.camPos.xyz);
     float coverF = smoothstep(0.1, 0.7, mk.r);
+    // Carry the shade of low tufts into the open ground past their cull.
+    float turf = clamp(wGrass + wWetG + 0.4 * wDry, 0.0, 1.0);
+    albedo *= mix(vec3(1.0), vec3(0.81, 0.89, 0.75), turf * low * smoothstep(220.0, 400.0, dc));
     ao *= mix(1.0, 0.3, smoothstep(450.0, 900.0, dc) * coverF * low);
     // Small-scale relief the mesh cannot hold (hummocks, bumps, 2-20 m): normal from the gradient
     // of a height noise, stronger on steep / mountain ground, faded where the mesh is finer.

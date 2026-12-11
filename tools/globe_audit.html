@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SmartImposter · Globe survey</title>
+<style>
+*{box-sizing:border-box}
+body{background:#111717;color:#eef2ec;font:16px/1.4 system-ui;margin:0 auto;padding:20px;max-width:1500px}
+header,nav,footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+h1{font-size:19px;font-weight:600;margin:0 auto 0 0}
+label,p,footer{color:#bccdc9;font-size:14px}
+select,button,a{background:#233130;border:1px solid #425454;border-radius:6px;font:inherit;color:inherit;padding:7px 12px;cursor:pointer;max-width:100%}
+a{text-decoration:none}
+button:hover,a:hover{border-color:#8acfc1}
+button[aria-pressed=true]{background:#acddc2;color:#112a26;border-color:transparent}
+nav{margin:16px 0 10px;display:grid;grid-template-columns:repeat(6,1fr)}
+nav button{padding:3px 3px 5px;font-size:14px}
+nav img{width:100%;display:block;aspect-ratio:16/9;object-fit:cover;border-radius:4px;margin-bottom:4px}
+@media(max-width:720px){nav{grid-template-columns:repeat(3,1fr)}body{padding:10px}}
+@media(min-width:960px){body{max-width:clamp(960px,calc((100vh - 200px)*1.47),1500px)}}
+figure{aspect-ratio:16/9;position:relative;margin:0;border-radius:8px;overflow:hidden;background:#070a0a}
+figure img{position:absolute;width:100%;inset:0;display:block}
+#left{clip-path:inset(0 calc(100% - var(--split)) 0 0)}
+#divider{position:absolute;height:100%;border-left:2px solid white;left:var(--split);box-shadow:0 0 3px #0009}
+#slide{position:absolute;inset:0;margin:0;width:100%;height:100%;opacity:0;cursor:ew-resize}
+figure:focus-within{outline:2px solid #acddc2}
+#divider:after{content:"↔";font:bold 22px system-ui;position:absolute;top:50%;transform:translate(-52%,-50%);color:#131c1b;background:white;border-radius:50%;padding:0 6px}
+footer{margin-top:10px}
+#hint{margin:auto;text-align:center}
+[hidden]{display:none}
+</style>
+<header>
+  <h1>SmartImposter · Globe survey</h1>
+  <select id="mode" aria-label="Survey"><option>Biomes</option><option>Coast and weather</option></select>
+  <select id="site" aria-label="View"></select>
+  <button id="prev" aria-label="Previous site">←</button><button id="next" aria-label="Next site">→</button>
+</header>
+<nav id="levels" aria-label="Camera height"></nav>
+<p id="where" aria-live="polite"></p>
+<figure id="frame">
+  <img id="right" alt="Updated render">
+  <img id="left" alt="Baseline render">
+  <div id="divider"></div>
+  <input id="slide" type="range" aria-label="Amount of baseline visible" value="50" min="0" max="100">
+</figure>
+<footer>
+  <a id="original">Before ↗</a>
+  <span id="hint">Drag to compare · Open either image for full resolution</span>
+  <a id="updated">After ↗</a>
+</footer>
+<script>
+const {sites,levels,rows} = /*AUDIT_DATA*/;
+const $ = id => document.getElementById(id);
+const start = sites.length * levels;
+const mode = $("mode"), site = $("site"), slider = $("slide");
+const height = h => h < 1000 ? h + " m" : (h / 1000).toLocaleString("en") + " km";
+const split = () => $("frame").style.setProperty("--split", slider.value + "%");
+let level = 0;
+function show() {
+  const i = site.selectedIndex;
+  const weather = mode.selectedIndex === 1;
+  const view = rows[weather ? start + i : i * levels + level];
+  $("levels").hidden = weather;
+  if (!weather) Array.from($("levels").children).forEach((b,j) => {
+    b.setAttribute("aria-pressed", j === level);
+    const thumbnail = rows[i * levels + j].after;
+    if (b.firstChild.getAttribute("src") !== thumbnail) b.firstChild.src = thumbnail;
+  });
+  $("where").textContent = [weather ? view.name : sites[i], view.lat + "°, " + view.lon + "°",
+      height(view.height), view.weather, "Wind " + view.wind + " m/s"].join("   ·   ");
+  $("updated").href = $("right").src = view.after;
+  for (const el of ["left", "divider", "slide", "original", "hint"]) $(el).hidden = !view.before;
+  if (view.before) $("original").href = $("left").src = view.before;
+}
+function selectMode() {
+  const labels = mode.selectedIndex
+    ? rows.slice(start).map(v => v.name + " · " + height(v.height))
+    : sites.map((_,i) => rows[i * levels].name.replaceAll("_"," "));
+  site.replaceChildren(...labels.map(label => new Option(label)));
+  show();
+}
+rows.slice(0,levels).forEach((v,i) => {
+  const b = document.createElement("button");
+  const preview = new Image();
+  preview.alt = "";
+  b.append(preview, height(v.height));
+  b.onclick = () => { level = i; show(); };
+  $("levels").append(b);
+});
+function step(n) {
+  site.selectedIndex = (site.selectedIndex + n + site.length) % site.length;
+  show();
+}
+$("prev").onclick = () => step(-1);
+$("next").onclick = () => step(1);
+mode.onchange = selectMode;
+site.onchange = show;
+slider.oninput = split;
+split();
+selectMode();
+</script>
+</html>
