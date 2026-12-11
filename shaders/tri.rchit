@@ -162,10 +162,13 @@ void groundMaterial(vec3 p, inout vec3 n, float footprint, uint layerMask, float
     float wDry = open * smoothstep(0.45, 0.8, dryN) * (1.0 - 0.7 * wet);
     float wGrass = open * (1.0 - 0.6 * smoothstep(0.4, 0.8, wetN)) * (1.0 - smoothstep(0.35, 0.75, dryN));
     // ---- river banks: pebble bars at the water, muddy riverbed, then wet grass on the floodplain
-    float bN = bank + (nA - 0.5) * 0.12 + (nB - 0.5) * 0.1;
-    float wPeb = smoothstep(0.9, 0.97, bN);
-    float wMud = smoothstep(0.66, 0.86, bN) * (1.0 - wPeb) * smoothstep(0.35, 0.65, nB + 0.2);
-    float wWetG = smoothstep(0.2, 0.55, bN) * (1.0 - wPeb) * (1.0 - wMud);
+    // Broken gravel bars and mud patches. Leave room for wet grass and
+    // the local soil instead of painting parallel solid stripes.
+    float bN = bank + (nA - 0.5) * 0.22 + (nB - 0.5) * 0.24;
+    float gravel = smoothstep(0.24, 0.71, nD + (nA - 0.5) * 0.48);
+    float wPeb = smoothstep(0.82, 1.02, bN) * mix(0.16, 0.94, gravel);
+    float wMud = smoothstep(0.56, 0.98, bN) * (1.0 - wPeb) * (0.58 + 0.38 * nB);
+    float wWetG = smoothstep(0.10, 0.68, bN) * (1.0 - wPeb) * (1.0 - wMud) * (0.35 + 0.6 * nC);
     float riv = clamp(wPeb + wMud + wWetG, 0.0, 1.0) * (1.0 - mtn);
     float low = (1.0 - mtn) * (1.0 - riv);
     float w[GROUND_LAYERS] = float[GROUND_LAYERS](wFloor * low, wMoss * low, wGrass * low, wDry * low, wm[0], wm[1], wm[2], wm[3], wm[4],
@@ -337,6 +340,13 @@ vec3 terrainAlbedo(vec3 p, vec3 n) {
     return c * (0.85 + 0.3 * n3);
 }
 
+// One exact 24-bit integer per vertex (world.rs pack_bank_flow).
+// Decode before barycentric interpolation so slow currents stay continuous.
+vec3 bankFlow(float packed) {
+    uint v = uint(packed);
+    return vec3(float(v & 255u) / 255.0, (vec2((v >> 8) & 255u, v >> 16) - 128.0) / 50.0);
+}
+
 void main() {
     uint ci = gl_InstanceCustomIndexEXT;
     uint meshId = ci & 0x7FFu; // 11 bits; the seed sits above
@@ -439,19 +449,20 @@ void main() {
         vec3 wp = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT;
         float spread = g.camFwd.w;
         uint layerMask = floatBitsToUint(g.lodParams.w); // scanned ground layers present (bit per layer)
-        // Water data from the terrain mesh UVs (world.rs): x = water depth over the bed (m), y = bank
-        // proximity.
         Vec2Ref RV = Vec2Ref(m.uv);
-        vec2 riv = RV.v[tri.x] * b.x + RV.v[tri.y] * b.y + RV.v[tri.z] * b.z;
+        vec2 u0 = RV.v[tri.x], u1 = RV.v[tri.y], u2 = RV.v[tri.z];
+        vec3 bf = bankFlow(u0.y) * b.x + bankFlow(u1.y) * b.y + bankFlow(u2.y) * b.z;
+        vec2 riv = vec2(dot(vec3(u0.x, u1.x, u2.x), b), bf.x);
         // (without the ground scans: grass wherever it is not steep)
         float lawnAmt = 1.0 - smoothstep(0.1, 0.3, 1.0 - n.y);
         if ((layerMask & 15u) == 15u && spread > 0.0) groundMaterial(wp, n, gl_HitTEXT * spread, layerMask, riv.y, albedo, ao, lawnAmt);
         else albedo = terrainAlbedo(wp, n);
         if (riv.x > 0.01) {
-            // Under water: this is the bed (pebbles / mud from the bank layers, wet and dark);
-            // main.rgen puts the water surface above it (refraction, absorption, flow, foam).
+            // The mesh is at the free surface. Shade the bed material under
+            // it and pass the current through the water tangent payload.
             albedo *= 0.55;
             pl.wdepth = riv.x;
+            pl.wtan = vec3(bf.y, 0.0, bf.z);
         } else {
             // wet banks just above the water line
             albedo *= mix(1.0, 0.62, smoothstep(0.86, 1.0, riv.y));
@@ -598,7 +609,11 @@ void main() {
         float footprint = spread > 0.0 ? gl_HitTEXT * spread : -spread;
         float texRes = float(textureSize(matTex[nonuniformEXT(ts + (mat == MAT_LEAF ? 0u : 3u))], 0).x);
         float lod = log2(max(footprint, 1e-6)) + 0.5 * log2(max(uvArea, 1e-14) / max(worldArea, 1e-14)) + log2(texRes);
-        lod = clamp(lod, 0.0, 12.0);
+        // Geometric leaves occupy small islands in the texture sheet. Beyond a
+        // 32x32 mip their UVs read unrelated leaves and bright unused backing.
+        // Keep the same limit in the bake and the mesh. Cards need alpha mips.
+        bool geometricLeaf = mat == MAT_LEAF && (m.flags & 1u) == 0u;
+        lod = clamp(lod, 0.0, geometricLeaf ? max(0.0, log2(texRes) - 5.0) : 12.0);
 
         // Tangent frame from the triangle's UV gradients (image space, v down).
         float det = d1.x * d2.y - d1.y * d2.x;

@@ -391,8 +391,9 @@ pub fn build_tile(id: TileId, terrain: &Terrain) -> TileMesh {
                 // before it says that there is land cover here at all: its top bit, set; its lower
                 // seven bits carry the sub-biome's upper seven, so 2048 sub-biomes fit (globe.rchit
                 // reads the flag from each vertex's top bit, as it read the whole byte before).
-                let sub = terrain.sub_biome(lat, lon) as u32;
-                let biome = (terrain.biome(lat, lon) as u32 & 15 | (sub & 15) << 4) as f32 / 255.0;
+                let (class, sub) = terrain.region(lat, lon);
+                let sub = sub as u32;
+                let biome = (class as u32 & 15 | (sub & 15) << 4) as f32 / 255.0;
                 let flag = (128 | (sub >> 4).min(127)) as f32 / 255.0;
                 cover[c] = [pack(&f[0..4]), pack(&f[4..8]), pack(&[f[8], f[9], flag, biome])];
             }

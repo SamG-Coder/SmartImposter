@@ -101,7 +101,6 @@ const TUNDRA: u8 = 16;
 const LICHEN: u8 = 17;
 const BOREAL_FLOOR: u8 = 18;
 const SOIL_MUD: u8 = 20;
-const SALT: u8 = 21;
 const STEPPE: u8 = 24;
 const DRY_GRASS: u8 = 25;
 /// the mountain layers (rock cliff, dark rock, snow, scree, lichen rock) stay themselves
@@ -256,7 +255,7 @@ pub const PRESETS: &[Preset] = &[
         grass_cover: 0.18,
         rocks: 0.3,
         deadwood: 0.0,
-        ground: ground(ARID, STEPPE, ARID, SAND, SALT, PEBBLES, STEPPE),
+        ground: ground(ARID, STEPPE, ARID, SAND, CLAY, PEBBLES, STEPPE),
         dry_tint: 15,
         dry_bias: 0.7,
         wet_scale: 0.35,
@@ -392,6 +391,23 @@ pub fn find(name: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.name == n)
 }
 
+/// Closest generated preset to the RESOLVE class at a site's centre. An explicit
+/// --biome still wins. No map (or no mapped land) keeps the temperate default.
+pub fn for_site(class: u8) -> &'static Preset {
+    use crate::globe::biomes as b;
+    let name = match class {
+        b::TROPICAL_MOIST | b::MANGROVES | b::SUBTROPICAL_FLOODED => "rainforest",
+        b::TROPICAL_DRY | b::SAVANNA | b::TEMPERATE_GRASSLAND => "savanna",
+        b::BOREAL => "boreal",
+        b::TROPICAL_CONIFER | b::TEMPERATE_CONIFER | b::MONTANE => "alpine",
+        b::TUNDRA => "tundra",
+        b::MEDITERRANEAN => "mediterranean",
+        b::DESERT => "desert",
+        _ => "temperate",
+    };
+    find(name).expect("built-in biome preset")
+}
+
 pub fn names() -> String {
     PRESETS.iter().map(|p| p.name).collect::<Vec<_>>().join(", ")
 }
@@ -401,6 +417,32 @@ pub fn set(p: &'static Preset) {
 }
 
 impl Preset {
+    /// Vertical relief, small-scale roughness and channel width relative
+    /// to the temperate basin. Scaling the drainage and bed together keeps
+    /// the same connected catchments in each climate.
+    pub fn landscape(&self) -> (f32, f32, f32) {
+        match self.name {
+            "alpine" | "snow" => (1.45, 1.25, 0.86),
+            "rainforest" => (1.06, 1.10, 1.38),
+            "boreal" => (0.85, 0.78, 1.08),
+            "tundra" => (0.62, 0.56, 1.14),
+            "savanna" => (0.72, 0.64, 0.78),
+            "mediterranean" => (1.14, 1.12, 0.82),
+            "desert" => (0.84, 0.65, 0.64),
+            _ => (1.0, 1.0, 1.0),
+        }
+    }
+
+    /// Match the globe's foliage where its palette has a direct equivalent.
+    pub fn foliage(&self) -> u8 {
+        match self.name {
+            "rainforest" => 1,
+            "boreal" | "alpine" => 3,
+            "temperate" => 11,
+            _ => 0,
+        }
+    }
+
     /// The ground slot map for the shaders: 12 scan indices, one byte each (Globals.biome), and
     /// in the last word's low byte the ground's albedo (clouds.glsl cloudGroundAlbedo).
     pub fn ground_packed(&self) -> [u32; 4] {
@@ -428,6 +470,16 @@ impl Preset {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn site_presets_follow_ecoregions() {
+        use crate::globe::biomes as b;
+        assert_eq!(for_site(0).name, "temperate");
+        assert_eq!(for_site(b::BOREAL).name, "boreal");
+        assert_eq!(for_site(b::TROPICAL_MOIST).name, "rainforest");
+        assert_eq!(for_site(b::DESERT).name, "desert");
+        assert_eq!(for_site(b::MEDITERRANEAN).name, "mediterranean");
+    }
 
     #[test]
     fn presets_are_well_formed() {

@@ -7,7 +7,7 @@
 // mode 0: albedo+AO   rgba8 (sqrt albedo, ao)       -> BC3 (colour block + alpha block)
 // mode 1: normal      rgba16f xy (oct, [-1,1])      -> BC5 (x*0.5+0.5, y*0.5+0.5)
 // mode 2: depth+cov   rgba16f zw (depth [-1,1], cov) -> BC5 (depth*0.5+0.5, coverage)
-// mode 3: visibility  rgba8 (a, b/3+0.5)            -> BC3 (rgb = b, a = a)
+// mode 3: visibility  rgba8 -> BC3 (RGB = sky mean, normal spread, vertical moment; A = leaf share)
 // Texels with zero coverage are left out of the endpoint fit, so silhouette blocks keep their
 // precision (their values are never visible: coverage 0 means "no surface").
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -15,7 +15,7 @@ layout(set = 0, binding = 0, rgba8) uniform readonly image2D srcA;
 layout(set = 0, binding = 1, rgba16f) uniform readonly image2D srcB;
 layout(set = 0, binding = 2, rgba8) uniform readonly image2D srcC;
 layout(set = 0, binding = 3, std430) writeonly buffer Out { uvec4 blocks[]; };
-layout(push_constant) uniform PC { uint mode; uint blocksX; uint blocksY; uint offset; } pc;
+layout(push_constant) uniform PC { uint mode; uint blocksX; uint blocksY; uint offset; uint grid; } pc;
 
 uvec2 bc4(float v[16], bool valid[16]) {
     float mn = 1.0, mx = 0.0;
@@ -75,19 +75,34 @@ void main() {
     bool valid[16];
     for (int i = 0; i < 16; ++i) {
         ivec2 p = base + ivec2(i & 3, i >> 2);
+        // A filtered sample straddles empty columns. Extend all material channels
+        // and depth by one texel from the strongest neighbour, never coverage.
+        // Stay inside this view, including when two views share a coarse BC block.
+        vec4 b = imageLoad(srcB, p);
+        float cov = b.w;
+        if (cov == 0.0) {
+            ivec2 size = ivec2(pc.blocksX, pc.blocksY) * 4 / int(pc.grid);
+            ivec2 start = p / size * size;
+            ivec2 src = p;
+            float best = 0.0;
+            for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+                ivec2 q = clamp(src + ivec2(x, y), start, start + size - 1);
+                vec4 near = imageLoad(srcB, q);
+                float weight = near.w * (x*y == 0 ? 1.0 : 0.5);
+                if (weight > best) { best = weight; p = q; b = near; }
+            }
+        }
+        valid[i] = b.w > 0.0;
         if (pc.mode == 0u) {
             vec4 a = imageLoad(srcA, p);
-            float cov = imageLoad(srcB, p).w;
-            col[i] = a.rgb; ch0[i] = a.a; valid[i] = cov > 0.0;
+            col[i] = a.rgb; ch0[i] = a.a;
         } else if (pc.mode == 1u) {
-            vec4 b = imageLoad(srcB, p);
-            ch0[i] = b.x * 0.5 + 0.5; ch1[i] = b.y * 0.5 + 0.5; valid[i] = b.w > 0.0;
+            ch0[i] = b.x * 0.5 + 0.5; ch1[i] = b.y * 0.5 + 0.5;
         } else if (pc.mode == 2u) {
-            vec4 b = imageLoad(srcB, p);
-            ch0[i] = clamp(b.z * 0.5 + 0.5, 0.0, 1.0); ch1[i] = b.w; valid[i] = b.w > 0.0;
+            ch0[i] = clamp(b.z * 0.5 + 0.5, 0.0, 1.0); ch1[i] = cov;
         } else {
             vec4 v = imageLoad(srcC, p);
-            col[i] = v.yzw; ch0[i] = v.x; valid[i] = true;
+            col[i] = v.xyz; ch0[i] = v.w;
         }
     }
     uvec4 o;

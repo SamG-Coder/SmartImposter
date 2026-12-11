@@ -289,7 +289,7 @@ fn parse_args() -> Args {
             }
             "--imp-res" => a.imp.max_res = next.parse().unwrap_or(448),
             "--imp-texel" => a.imp.texel = next.parse().unwrap_or(0.05),
-            "--imp-grid" => a.imp.grid = next.parse().unwrap_or(12),
+            "--imp-grid" => a.imp.grid = next.parse::<u32>().unwrap_or(12).max(2),
             // `--lawn on` (or `--lawn 0.3`: how much of the short card grass stays, default 0.2;
             // `--lawn meadow`, `--lawn tall`: the same layer as knee-high or tall grass)
             "--lawn" => {
@@ -652,6 +652,7 @@ fn geo_place(terrain: &globe::dem::Terrain, lat: f64, lon: f64, height: f64) -> 
 }
 
 struct App {
+    failed: bool,
     args: Args,
     state: Option<State>,
 }
@@ -671,12 +672,25 @@ pub fn save_png(path: &str, w: u32, h: u32, rgba: &[u8]) -> Result<()> {
 }
 
 impl App {
+    fn render_frame(&mut self, el: &ActiveEventLoop) {
+        if !el.exiting() {
+            if let Err(e) = self.frame(el) {
+                eprintln!("frame failed: {e:?}");
+                self.failed = true;
+                el.exit();
+            }
+        }
+    }
+
     fn init(&mut self, el: &ActiveEventLoop) -> Result<()> {
         let a = &self.args;
         let window = Arc::new(
             el.create_window(
                 Window::default_attributes()
                     .with_title("SmartImposter (loading...)")
+                    // Pipeline creation is synchronous. Don't put an unpainted, unresponsive
+                    // window on the desktop during startup or steal focus for batch captures.
+                    .with_visible(!cfg!(windows))
                     .with_inner_size(winit::dpi::PhysicalSize::new(a.width, a.height)),
             )?,
         );
@@ -754,6 +768,12 @@ impl App {
         }
         if let Some([lat, lon]) = a.site {
             let terrain = std::sync::Arc::new(globe::dem::Terrain::load(std::path::Path::new("assets/earth"))?);
+            if a.biome.is_none() {
+                let class = globe::forest::tree_region(&terrain, lat, lon).0;
+                let preset = biome::for_site(class);
+                println!("Site biome: class {class} -> {}", preset.name);
+                biome::set(preset);
+            }
             world::set_site(terrain, lat, lon);
             println!("Site: {lat:.5}, {lon:.5}");
         }
@@ -907,14 +927,6 @@ impl App {
             let speed = std::env::var("SI_FLIGHT_SPEED").ok().and_then(|v| v.parse().ok()).unwrap_or(231.5);
             state.pilot = Some(pilot::Pilot::new(geo.ecef, a.at[3], speed));
             state.pads = Some(gamepad::Pads::new());
-            if a.shot.is_none() {
-                // the cursor is the game's from the start (Esc gives it back, a click takes it again)
-                state.captured = true;
-                if state.window.set_cursor_grab(CursorGrabMode::Locked).is_err() {
-                    let _ = state.window.set_cursor_grab(CursorGrabMode::Confined);
-                }
-                state.window.set_cursor_visible(false);
-            }
             println!("Test flight (the keys of GTA V): W / S faster and slower (Shift / Ctrl too; past 100% the afterburner lights),");
             println!("             A / D turn left and right, numpad 8 / 5 or Up / Down nose down and up, numpad 4 / 6 or Left / Right roll,");
             println!("             the mouse looks round (Esc frees the cursor); hold its left button to fly with it; Space speed brakes,");
@@ -984,10 +996,22 @@ impl App {
         }
         state.r.taa_enabled = !a.no_taa;
         state.r.sharpness = a.sharpen;
-        if a.fullscreen {
-            state.window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
-        }
         state.window.set_title("SmartImposter");
+        if a.shot.is_none() {
+            #[cfg(windows)]
+            state.window.set_visible(true);
+            if a.fullscreen {
+                state.window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+            }
+            if state.pilot.is_some() {
+                // the cursor is the game's from the start (Esc gives it back, a click takes it again)
+                state.captured = true;
+                if state.window.set_cursor_grab(CursorGrabMode::Locked).is_err() {
+                    let _ = state.window.set_cursor_grab(CursorGrabMode::Confined);
+                }
+                state.window.set_cursor_visible(false);
+            }
+        }
         self.state = Some(state);
         Ok(())
     }
@@ -2304,6 +2328,7 @@ impl ApplicationHandler for App {
         if self.state.is_none() {
             if let Err(e) = self.init(el) {
                 eprintln!("init failed: {e:?}");
+                self.failed = true;
                 el.exit();
             }
         }
@@ -2317,11 +2342,8 @@ impl ApplicationHandler for App {
                     s.r.need_resize = true;
                 }
             }
-            WindowEvent::RedrawRequested => {
-                if let Err(e) = self.frame(el) {
-                    eprintln!("frame failed: {e:?}");
-                    el.exit();
-                }
+            WindowEvent::RedrawRequested if !cfg!(windows) || self.args.shot.is_none() => {
+                self.render_frame(el);
             }
             // (a capture run is scripted: stray keys and clicks must not change what it measures)
             WindowEvent::KeyboardInput { event, .. } => {
@@ -2417,7 +2439,12 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        // Hidden Win32 windows do not receive WM_PAINT. Drive batch frames directly.
+        if cfg!(windows) && self.args.shot.is_some() {
+            self.render_frame(el);
+            return;
+        }
         if let Some(s) = self.state.as_ref() {
             s.window.request_redraw();
         }
@@ -2512,7 +2539,7 @@ fn main() -> Result<()> {
     let args = parse_args();
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App { args, state: None };
+    let mut app = App { args, state: None, failed: false };
     event_loop.run_app(&mut app)?;
     if let Some(s) = app.state.as_ref() {
         unsafe {
@@ -2520,5 +2547,5 @@ fn main() -> Result<()> {
         }
     }
     // GPU resources are reclaimed by the driver at process exit.
-    std::process::exit(0);
+    std::process::exit(i32::from(app.failed));
 }

@@ -311,6 +311,49 @@ float traceShadow(vec3 o, vec3 d, float tmax, uint mask) {
     return float(vis);
 }
 
+float riverRipple(vec2 q, float time) {
+    return 0.015 * vnoise(q * 1.1 + vec2(0.08, 0.03) * time)
+         + 0.006 * vnoise(q * 3.3 - vec2(0.07, 0.13) * time)
+         + 0.002 * vnoise(q * 8.0 + vec2(0.21, 0.04) * time);
+}
+
+// One cosine-weighted diffuse bounce, reusing the first sky-occlusion ray.
+// The incoming radiance is the diffuse BRDF integral after cosine sampling.
+// Keep the camera hit intact for water, motion vectors and denoising.
+float forestBounce(vec3 ro, vec3 rd, float range, vec3 L, vec3 E, out vec3 incoming) {
+    HitPayload camera = pl;
+    pl.t = -1.0;
+    pl.trans = vec3(0.0);
+    pl.sunVis = 1.0;
+    pl.shadowMask = 0xFFu;
+    pl.wdepth = 0.0;
+    traceRayEXT(tlas, gl_RayFlagsNoneEXT, 0xDF, 0, 0, 0, ro, 0.001, rd, range, 0);
+    float blocked = float(pl.t > 0.0);
+    incoming = vec3(0.0);
+    if (blocked > 0.0) {
+        vec3 n = dot(rd, pl.n) > 0.0 ? -pl.n : pl.n;
+        float nl = dot(n, L);
+        bool leaf = (pl.flags & 255u) == MAT_LEAF;
+        // Light travelling through a leaf also reaches the forest floor.
+        vec3 response = pl.albedo * max(0.0, nl);
+        if (leaf) response += pl.trans * (2.0 * max(0.0, -nl));
+        if (nl > 0.0 || leaf) {
+            vec3 q = ro + rd * pl.t;
+            vec3 offset = (pl.flags & FLAG_IMPOSTOR) != 0u ? L * 0.055 :
+                pl.ng * (dot(pl.ng, L) > 0.0 ? 0.004 : -0.004);
+            float sun = traceShadow(q + offset, L, 150.0, pl.shadowMask);
+            incoming = response * (E / PI) * (sun * pl.sunVis);
+        }
+        // Diffuse skylight on the second surface. Keep the return bounded
+        // when a very bright leaf or pale trunk fills a single sample.
+        incoming += pl.albedo * pl.ao * mix(vec3(0.07, 0.07, 0.05),
+                                            vec3(0.16, 0.21, 0.31), n.y * 0.5 + 0.5);
+        incoming = min(incoming, vec3(0.38));
+    }
+    pl = camera;
+    return blocked;
+}
+
 // Sand blown off the dunes' crests (globe/sand.rs): each plume a thin sheet of dust that leaves
 // the crest along some 20 m of it, a hand to a metre thick, and falls and thins out over the
 // slip face downwind, in wisps that run with the wind. How much of the light from behind it
@@ -420,6 +463,7 @@ void main() {
     pl.shadowMask = 0xFFu;
     pl.trans = vec3(0.0);
     pl.wdepth = 0.0;
+    pl.wtan = vec3(0.0);
     pl.wlevel = 0.0;
     pl.wfloor = 0.0;
     pl.motion = vec3(0.0);
@@ -599,8 +643,7 @@ void main() {
         float ndlDir = dot(nDir, L);
 
         // Offset the shadow origin to the side of the surface the light is on (back-lit leaves must
-        // not hit themselves). Impostor hits exclude their own tree from the shadow ray via the
-        // instance mask; their self-shadowing comes from the baked directional visibility.
+        // not hit themselves). Impostors march their own crown from the sun side.
         float side = dot(ng, L) >= 0.0 ? 1.0 : -1.0;
         // (as far off the surface as its distance allows: an ant's eye sees a millimetre)
         vec3 so = imp ? p + L * (0.05 + pl.t * 2e-4) : p + ng * side * (min(0.003, pl.t * 2e-3) + pl.t * 1.5e-4 + 1.5e-5);
@@ -747,13 +790,34 @@ void main() {
         // (a lawn blade is an impostor hit, but it is the ground: the canopy overhead shades it)
         bool lawn = (pl.flags & FLAG_LAWN) != 0u;
         bool terrain = mat == MAT_TERRAIN || lawn || (pl.flags & FLAG_LITTER) != 0u;
+        bool plantMesh = !imp && (mat == MAT_LEAF || mat == MAT_BARK);
         float aoRange = terrain ? 30.0 : g.params.w;
+        // Local daylight uses measured near-field colour and a diffuse estimate for distant occluders.
+        bool forestLight = !globe() && (profSkip & 16384u) == 0u && (dbg == 0u || dbg == 14u);
+        // In the canopy the soft transmission term is less noisy than one
+        // random leaf. Spend the traced sample on shaded ground and bark.
+        // One gather per pixel in each block of eight frames. Scramble each
+        // pixel independently so no pattern locks to reconstruction jitter.
+        uint phase = hash2(px) ^ pcg(g.iparams.z >> 3u);
+        bool gather = ((phase ^ g.iparams.z) & 7u) == 0u;
+        float bounceW = forestLight && gather && !imp && !leaf && sh < 0.5 && (terrain || plantMesh) && pl.wdepth <= 0.0
+            ? 1.0 - smoothstep(15.0, 40.0, pl.t) : 0.0;
+        vec3 bounce = vec3(0.0);
+        float blocked = 0.0, localAO = ao;
         PROF_BEGIN(pAo)
-        if ((!imp || lawn) && g.iparams.w > 0u && (profSkip & 2u) == 0u && pl.t < (terrain ? 600.0 : 150.0)) {
+        // A forced long mesh distance must not switch off leaf AO partway
+        // through a distance comparison. The default handover is much nearer.
+        if ((!imp || lawn) && g.iparams.w > 0u && (profSkip & 2u) == 0u && pl.t < (terrain || plantMesh ? 600.0 : 150.0)) {
             float occ = 0.0;
             for (uint i = 0u; i < g.iparams.w; ++i) {
                 vec3 d2 = cosineSample(n, rng);
-                occ += 1.0 - traceShadow(p + ng * (min(0.01, pl.t * 4e-3) + 1.5e-5), d2, aoRange, 0xFFu);
+                vec3 ro = p + ng * (min(0.01, pl.t * 4e-3) + 1.5e-5);
+                if (i == 0u && bounceW > 0.0) {
+                    blocked = forestBounce(ro, d2, aoRange, L, E, bounce);
+                    occ += blocked;
+                } else {
+                    occ += 1.0 - traceShadow(ro, d2, aoRange, 0xFFu);
+                }
             }
             ao *= 1.0 - occ / float(g.iparams.w);
         }
@@ -762,9 +826,9 @@ void main() {
         // throw it about, which rays that stop at the first leaf do not see)
         if ((pl.flags & FLAG_LITTER) != 0u) ao = mix(ao, 1.0, 0.3);
         bool glossy = (pl.flags & FLAG_GLOSSY) != 0u;
-        // The hit is the bed under a water surface the ray crossed first (camera above it)?
+        // Local rivers intersect the free surface. The globe carries its own level offset.
         float wd = pl.wdepth;
-        float tSurf = (wd > 0.0 && dir.y < -1e-4) ? (p.y + wd - org.y) / dir.y : -1.0;
+        float tSurf = wd > 0.0 ? pl.t : -1.0;
         // globe terrain: the hit is the water surface itself, the bed lies wd below it (globe.rchit:
         // depth from the shoreline field and the sea floor)
         float under = -1.0;
@@ -972,10 +1036,33 @@ void main() {
         // are lit. The share of the sky an occluder takes is given back as the light a sunlit
         // canopy and the ground under it throw about (their reflectance and what leaves pass,
         // some 5% of the sun in the green): the shade under trees is deep and green, not ink.
-        // (on the ground and what lies on it: a tree's own crown has its shade baked, and went pale)
+        // The globe retains its ground-only approximation.
         vec3 fill = globe() && terrain && !imp ? vec3(0.065, 0.09, 0.04) * Eclear * max(dot(L, normalize(gq)), 0.0) * (1.0 - ao) : vec3(0.0);
         // (and in a sand sea the slopes all round are sunlit sand: a share of their light)
         if (globe() && sandG > 0.0) fill += sandG * g.sand.xyz * 0.085 * Eclear * max(dot(L, normalize(gq)), 0.0) * (1.0 - 0.6 * max(dot(nDir, normalize(gq)), 0.0));
+        if (forestLight) {
+            // Close the remaining diffuse paths with the average reflected
+            // ground and transmitted canopy light. Only replace the blocked
+            // share of the sky. Keep contact occlusion from the material.
+            float up = clamp(nDir.y * 0.5 + 0.5, 0.0, 1.0);
+            float reflectance = cloudGroundAlbedo();
+            vec3 groundAlb = vec3(1.03, 0.94, 0.75) * reflectance;
+            vec3 canopy = vec3(0.13, 0.16, 0.095);
+            vec3 diffuse = (skyUp + E * (max(L.y, 0.0) / PI)) *
+                          mix(groundAlb, canopy, up);
+            // Darken deep contact and retain the direction of diffuse sky
+            // light. Baked impostor visibility and mesh AO share this term.
+            diffuse *= mix(0.46, 0.88, up);
+            float first = bounceW / max(float(g.iparams.w), 1.0);
+            float visibility = imp ? 1.0 : localAO;
+            fill = diffuse * max(0.0, visibility - ao);
+            // Blend out the first ray's estimate as its measured return
+            // becomes available. The rest stays as low-frequency fill.
+            vec3 residual = bounce - diffuse * blocked;
+            fill += clamp(residual, -0.40 * diffuse, 0.75 * diffuse) * (0.48 * first * visibility);
+            // Light reaching downward-facing surfaces from below.
+            amb += groundAlb * (E * (max(L.y, 0.0) / PI) + skyUp) * (1.0 - up) * 0.50;
+        }
         col = direct + alb * (amb * ao + fill);
         if (wetF > 0.0 && dbg == 0u) {
             // The film of water on it: it mirrors the sky faintly from above and strongly at a
@@ -1061,14 +1148,19 @@ void main() {
             // with depth absorption (Beer-Lambert) and in-scattering, flowing ripples, foam where
             // it is shallow, a ray-traced reflection by Fresnel, and the sun glint.
             vec3 ps = org + dir * tSurf;
-            if (under < 0.0) under = pl.t - tSurf;     // view path through the water
+            if (under < 0.0) {
+                // Refract the view into the water. The path to the bed is
+                // finite even at grazing angles (Snell, air to water).
+                float sin2 = max(0.0, 1.0 - dir.y * dir.y) / (1.333 * 1.333);
+                under = wd * inversesqrt(1.0 - sin2);
+            }
             // The bed's sunlight comes through the surface up-sun of it (refracted, steeper than
             // in air): shadows of reeds, trees and banks fall on the bed shifted by the depth, and
             // not on the surface (water has no diffuse surface of its own). The shadow ray starts
             // where that refracted sun ray enters the water.
             float shBed = sh;
-            if (globeWater && wd < 4.0 && L.y > 0.0 && (profSkip & 1u) == 0u) {
-                vec3 upW = normalize(gq);
+            if (!puddleHit && wd < 4.0 && L.y > 0.0 && (profSkip & 1u) == 0u) {
+                vec3 upW = globeWater ? normalize(gq) : vec3(0.0, 1.0, 0.0);
                 float cA = max(dot(L, upW), 0.02), sW = sqrt(max(1.0 - cA * cA, 0.0)) / 1.33;
                 vec3 hz = normalize(L - upW * cA + vec3(1e-5, 0.0, 0.0));
                 vec3 Lw = hz * sW + upW * sqrt(1.0 - sW * sW);
@@ -1079,7 +1171,7 @@ void main() {
                 PROF_END(P_OTHERSH, pBed)
                 col += alb / PI * E * max(ndl, 0.0) * (shBed - sh);
             }
-            float sunPath = wd / max(L.y, 0.08);       // sunlight down to the bed
+            float sunPath = wd / (globeWater ? max(L.y, 0.08) : sqrt(1.0 - (1.0 - L.y * L.y) / (1.333 * 1.333)));       // sunlight down to the bed
             // clear, slightly green lake / river water; the sea is bluer and scatters more blue
             // the sea: clear deep blue over the open ocean (pure water absorbs red, barely blue),
             // greener and murkier over the shelf (plankton, dissolved matter); by floor depth
@@ -1100,6 +1192,10 @@ void main() {
             // (an oasis's lake in the dunes: still, warm and green with algae, and murky)
             float oasisW = (globe() && !sea) ? g.sand.w : 0.0;
             SIGMA = mix(SIGMA, vec3(0.75, 0.30, 0.62), oasisW);
+            vec2 current = globeWater || puddleHit ? vec2(0.0) : wtan.xz;
+            float speed = length(current);
+            float sediment = smoothstep(0.08, 1.3, speed);
+            SIGMA = mix(SIGMA, vec3(0.66, 0.34, 0.41), sediment);
             vec3 Tv = exp(-SIGMA * under);
             vec3 Ts = exp(-SIGMA * sunPath);
             // light scattered back out of deep water (globe: dark blue-green lakes, deep blue sea;
@@ -1109,6 +1205,7 @@ void main() {
             // shadows into it, not only onto the glitter)
             // (the water column under a shadow is lit from the sides: soft, and only partly dark)
             body = mix(body, vec3(0.010, 0.030, 0.014), oasisW);
+            body = mix(body, vec3(0.034, 0.046, 0.026), sediment);
             vec3 inscat = body * (E * max(L.y, 0.0) * 0.5 * (0.35 + 0.65 * mix(shBed, sh, 0.5)) + skyUp * 2.0);
             vec3 refr = col * Ts * Tv + inscat * (1.0 - Tv);
             // flowing ripples: two octaves drifting at different speeds and directions, fixed to
@@ -1120,7 +1217,13 @@ void main() {
             vec3 wvd = cross(normalize(gq), wtan) * vSign;
             vec2 q = globeWater ? wq.xy + vec2(dot(ps - p, wtan), dot(ps - p, wvd)) : ps.xz;
             float e = 0.08;
-            #define RIPPLE(Q) (0.022 * vnoise((Q) * 1.1 + vec2(0.55, 0.2) * tm) + 0.009 * vnoise((Q) * 3.3 - vec2(0.3, 0.75) * tm) + 0.004 * vnoise((Q) * 8.0 + vec2(0.9, 0.4) * tm))
+            // Two overlapping short advections avoid stretching a wave
+            // indefinitely where velocity changes across a bend.
+            float phase = fract(tm * 0.5);
+            vec2 dq0 = current * ((phase - 0.5) * 2.0);
+            vec2 dq1 = current * ((fract(phase + 0.5) - 0.5) * 2.0);
+            float blendFlow = abs(2.0 * phase - 1.0);
+            #define RIPPLE(Q) mix(riverRipple((Q) - dq0, tm), riverRipple((Q) - dq1, tm), blendFlow)
             vec2 gr = vec2(0.0);
             float lostVar = 0.0; // slope variance of the ripples smaller than a pixel
             float waveFoam = 0.0;
@@ -1193,7 +1296,9 @@ void main() {
                 }
             } else if (!puddleHit) {
                 float h0 = RIPPLE(q), hx = RIPPLE(q + vec2(e, 0.0)), hz = RIPPLE(q + vec2(0.0, e));
-                gr = vec2(hx - h0, hz - h0) / e;
+                float resolved = 1.0 - smoothstep(0.07, 0.68, tSurf * g.camFwd.w);
+                gr = vec2(hx - h0, hz - h0) / e * resolved * (0.72 + 0.58 * min(speed, 1.5));
+                lostVar = 0.00052 * (1.0 - resolved);
             }
             // (rain on it: the rings of its drops)
             float ringLost = 0.0;
@@ -1226,8 +1331,10 @@ void main() {
                 foam = max(foam, waveFoam * mix(lace, 1.0, 0.7 * fresh) * 0.85);
             } else {
                 n = normalize(vec3(-gr.x, 1.0, -gr.y));
-                // foam and white water where it is shallow at the shore
-                foam = puddleHit ? 0.0 : smoothstep(0.14, 0.02, wd) * smoothstep(0.35, 0.75, vnoise(q * 2.2 + vec2(0.4, 0.3) * tm) * 0.6 + vnoise(q * 7.0) * 0.4);
+                // Only fast, shallow currents break into patches of foam.
+                float froth = mix(vnoise((q - dq0) * 2.3), vnoise((q - dq1) * 2.3), blendFlow);
+                foam = smoothstep(0.40, 1.1, speed) * (1.0 - smoothstep(0.10, 0.62, wd)) *
+                       smoothstep(0.54, 0.85, froth) * (1.0 - smoothstep(50.0, 160.0, tSurf)) * 0.65;
             }
             nDir = n;
             p = ps;
@@ -1271,6 +1378,10 @@ void main() {
             }
             float cosT = max(dot(-dir, n), 0.0);
             float F = 0.02 + 0.98 * pow(1.0 - cosT, 5.0);
+            // Fade out the mirror over the last few centimetres where
+            // pebbles break through the water film.
+            float film = (globeWater || puddleHit) ? 1.0 : smoothstep(0.01, 0.095, wd);
+            F *= film;
             pl.t = -1.0;
             pl.sunVis = 1.0;
             pl.shadowMask = 0xFFu;
@@ -1290,7 +1401,7 @@ void main() {
             if (pl.t < 0.0) {
                 refl = globeWater ? globeSkyFrom(p - g.planet.xyz, R) : skyColor(R);
             } else {
-                vec3 rp = p + R * pl.t;
+                vec3 rp = p + R * pl.t + (globeWater ? vec3(0.0) : vec3(0.0, lift, 0.0));
                 vec3 rn = dot(pl.n, R) > 0.0 ? -pl.n : pl.n;
                 vec3 rng2 = dot(pl.ng, R) > 0.0 ? -pl.ng : pl.ng;
                 float rndl = dot(rn, L);
@@ -1340,7 +1451,7 @@ void main() {
             vec3 foamCol = vec3(0.78) * (E * max(L.y, 0.0) / PI * sh + vec3(dot(skyUp, vec3(0.2126, 0.7152, 0.0722))));
             col = mix(col, foamCol, foam * 0.6);
             gbN = n;
-            gbAlb = puddleHit ? alb : mix(vec3(0.02, 0.04, 0.04), vec3(0.75), foam);
+            gbAlb = puddleHit ? alb : mix(alb, mix(vec3(0.02, 0.04, 0.04), vec3(0.75), foam), film);
             gbRough = 0.05;
             gbSpec = F;
             pl.t = tHit;
@@ -1351,6 +1462,8 @@ void main() {
             col = c * (0.35 + 0.65 * max(ndl, 0.0) * sh);
         } else if (dbg == 2u) {
             col = n * 0.5 + 0.5;
+        } else if (dbg == 14u) {
+            col = sqrt(max(alb * fill, vec3(0.0))) * 3.0;
         } else if (dbg == 3u) {
             col = sqrt(alb) * 1.4;
         } else if (dbg == 4u) {
@@ -1444,6 +1557,15 @@ void main() {
     // This frame's sample and hit distance; taa.comp blends it into the history.
     // eye adaptation before the 16-bit targets (moonlit radiance would flush to zero in them)
     if (globe() && dbg == 0u) col *= g.sunTrue.w;
+    // Gallery measurements (tools/impostor_audit.py). Pack ray distance in centimetres
+    // in RG, high byte first. B identifies the actual representation that won the ray.
+    // Use a single unfiltered sample (--dlss off --ss 1 --no-taa).
+    if (dbg == 13u) {
+        bool plant = pl.t > 0.0 && (pl.flags & 0xFFu) <= MAT_LEAF;
+        uint cm = uint(clamp(round(pl.t * 100.0), 0.0, 65535.0));
+        col = plant ? vec3(float(cm >> 8), float(cm & 255u),
+                           (pl.flags & FLAG_IMPOSTOR) != 0u ? 255.0 : 128.0) / 255.0 : vec3(0.0);
+    }
     if (blind) col = vec3(0.0); // (behind a fly's head: neither eye looks there)
     imageStore(curImg, ivec2(px), vec4(col, 1.0));
     imageStore(depthImg, ivec2(px), vec4(pl.t < 0.0 ? 10.0 * farRay() : pl.t));

@@ -73,6 +73,18 @@ pub struct RiverPoint {
     pub area: f32,
 }
 
+/// Closest point on the centreline, with a signed cross-stream coordinate.
+/// Positive offset is to the left in the x,z plane. Velocity is in m/s.
+#[derive(Clone, Copy, Debug)]
+pub struct Channel {
+    pub offset: f32,
+    pub width: f32,
+    pub level: f32,
+    pub area: f32,
+    pub velocity: [f32; 2],
+    pub bend: f32,
+}
+
 pub struct Erosion {
     pub half: f32,
     cell: f32,
@@ -100,21 +112,29 @@ fn uplift_at(x: f32, z: f32) -> f32 {
 
 const NB: [(isize, isize); 8] = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)];
 
-/// Priority-flood (Barnes et al. 2014) from the map edge (sea level 0): fills closed depressions
+/// Priority-flood (Barnes et al. 2014) from the map edge (sea for synthetic terrain, surveyed
+/// elevations for sites): fills closed depressions
 /// (lakes become gently sloping outlets), gives every cell a receiver on its way to the sea and
 /// returns the cells in downstream-first order.
-fn flood(h: &mut [f32], parent: &mut [u32], order: &mut Vec<u32>) {
+fn flood(h: &mut [f32], parent: &mut [u32], order: &mut Vec<u32>, sea_border: bool) {
     let n = N;
     let mut visited = vec![false; n * n];
     let mut heap: BinaryHeap<Reverse<u64>> = BinaryHeap::with_capacity(n * 8);
+    // Map floating point elevations to unsigned heap keys in numeric order,
+    // including below-sea-level terrain in real elevation data.
+    let queue_key = |v: f32, i: usize| {
+        let bits = v.to_bits();
+        let rank = if v.is_sign_negative() { !bits } else { bits ^ 0x8000_0000 };
+        Reverse(((rank as u64) << 32) | i as u64)
+    };
     order.clear();
     for c in 0..n * n {
         let (i, j) = (c % n, c / n);
         if i == 0 || j == 0 || i == n - 1 || j == n - 1 {
-            h[c] = 0.0;
+            if sea_border { h[c] = 0.0; }
             visited[c] = true;
             parent[c] = u32::MAX;
-            heap.push(Reverse(c as u64));
+            heap.push(queue_key(h[c], c));
         }
     }
     while let Some(Reverse(key)) = heap.pop() {
@@ -135,7 +155,7 @@ fn flood(h: &mut [f32], parent: &mut [u32], order: &mut Vec<u32>) {
             parent[q] = c as u32;
             let lv = h[q].max(lvl + 1e-3);
             h[q] = lv;
-            heap.push(Reverse(((lv.to_bits() as u64) << 32) | q as u64));
+            heap.push(queue_key(lv, q));
         }
     }
 }
@@ -172,7 +192,7 @@ impl Erosion {
         let mut filled = h.clone();
         let mut parent = vec![u32::MAX; N * N];
         let mut order = Vec::with_capacity(N * N);
-        flood(&mut filled, &mut parent, &mut order);
+        flood(&mut filled, &mut parent, &mut order, true);
         let area = accumulate(&parent, &order, cell * cell);
         let mut uplift = vec![0.0; N * N];
         for j in 0..N {
@@ -193,7 +213,7 @@ impl Erosion {
             river_area: RIVER_AREA,
             meander: true,
         };
-        e.extract_rivers(&parent);
+        e.extract_rivers(&parent, &filled);
         println!(
             "Erosion terrain: {}x{} cells of {:.0} m, {} river polylines ({:.2}s)",
             N,
@@ -215,7 +235,7 @@ impl Erosion {
         let mut filled = h.clone();
         let mut parent = vec![u32::MAX; N * N];
         let mut order = Vec::with_capacity(N * N);
-        flood(&mut filled, &mut parent, &mut order);
+        flood(&mut filled, &mut parent, &mut order, false);
         let area = accumulate(&parent, &order, cell * cell);
         let mut e = Erosion {
             half,
@@ -230,7 +250,7 @@ impl Erosion {
             river_area,
             meander: false,
         };
-        e.extract_rivers(&parent);
+        e.extract_rivers(&parent, &filled);
         println!("Drainage: {}x{} cells of {:.0} m, {} streams and rivers ({:.2}s)", N, N, cell, e.rivers.len(), t0.elapsed().as_secs_f32());
         e
     }
@@ -260,7 +280,7 @@ impl Erosion {
         let mut tmp = vec![0.0f32; n * n];
         for it in 0..ITERS {
             // priority flood from the sea (map edge): receivers + downstream-first order
-            flood(&mut h, &mut parent, &mut order);
+            flood(&mut h, &mut parent, &mut order, true);
             let area = accumulate(&parent, &order, cell_area);
             // ---- uplift + implicit stream power erosion, downstream first
             for &c in &order {
@@ -298,48 +318,48 @@ impl Erosion {
 
     // cells are indices into several grids at once (area, height, parent, done): index loops
     #[allow(clippy::needless_range_loop)]
-    fn extract_rivers(&mut self, parent: &[u32]) {
-        let n = N;
+    fn extract_rivers(&mut self, parent: &[u32], filled: &[f32]) {
         let pos = |i: usize| i as f32 * self.cell - self.half;
-        let river_area = self.river_area;
-        let is_river = |c: usize| self.area[c] >= river_area;
-        // sources: river cells without a river upstream neighbour draining into them
-        let mut has_up = vec![false; n * n];
-        for c in 0..n * n {
-            if is_river(c) && parent[c] != u32::MAX {
-                has_up[parent[c] as usize] = true;
+        let is_river = |c: usize| self.area[c] >= self.river_area;
+        // Trace reaches between junctions. Each incoming reach and the
+        // downstream reach share a stationary endpoint during corner cutting.
+        // The old visited-cell walk smoothed the trunk away from its tributary.
+        let mut incoming = vec![0u8; parent.len()];
+        for (c, &p) in parent.iter().enumerate() {
+            if is_river(c) && p != u32::MAX {
+                incoming[p as usize] += 1;
             }
         }
-        let mut done = vec![false; n * n];
-        let mut lines: Vec<Vec<RiverPoint>> = Vec::new();
-        // longest rivers first: start from sources sorted by the area they reach is complex;
-        // tracing from every source and stopping at visited cells is enough
-        for start in 0..n * n {
-            if !is_river(start) || has_up[start] {
+        let mut lines = Vec::new();
+        for start in 0..parent.len() {
+            if !is_river(start) || incoming[start] == 1 || parent[start] == u32::MAX {
                 continue;
             }
             let mut pts = Vec::new();
             let mut c = start;
             loop {
-                let (i, j) = (c % n, c / n);
-                let a = self.area[c];
-                pts.push(RiverPoint { x: pos(i), z: pos(j), w: (1.2 * (a / 1.0e6).powf(0.45)).clamp(3.0, 45.0), level: self.h[c], area: a });
-                if done[c] {
-                    break; // joined an existing river (keep the junction point)
-                }
-                done[c] = true;
-                let p = parent[c];
-                if p == u32::MAX {
+                let area = self.area[c];
+                // Use the spill elevation from priority flood. A basin's bed
+                // can be lower than its outlet and is not a valid water level.
+                pts.push(RiverPoint {
+                    x: pos(c % N), z: pos(c / N),
+                    w: (1.2 * (area / 1.0e6).powf(0.45)).clamp(3.0, 45.0),
+                    level: filled[c], area,
+                });
+                if (c != start && incoming[c] > 1) || parent[c] == u32::MAX {
                     break;
                 }
-                c = p as usize;
+                c = parent[c] as usize;
             }
-            if pts.len() >= 3 {
-                lines.push(pts);
+            // A small branch should retain its width all the way to its mouth.
+            // The wider downstream reach covers the shared junction.
+            let last = pts.len() - 1;
+            if incoming[c] > 1 {
+                pts[last].w = pts[last - 1].w;
+                pts[last].area = pts[last - 1].area;
             }
+            lines.push(pts);
         }
-        // smooth (Chaikin x3), meander a little, monotone water level downstream
-        let meander = self.meander;
         for pts in &mut lines {
             for _ in 0..3 {
                 let mut out = vec![pts[0]];
@@ -358,21 +378,27 @@ impl Erosion {
                 out.push(*pts.last().unwrap());
                 *pts = out;
             }
-            for k in 1..pts.len() - 1 {
-                if !meander {
-                    break;
+            if self.meander {
+                for p in pts {
+                    // Warp a continuous world-space field, including junctions.
+                    // Fixed wavelengths keep bends coherent when a tributary
+                    // changes the catchment size. Steep channels wander less.
+                    let (x, z) = (p.x, p.z);
+                    let freedom = 1.0 - 0.72 * smoothstep(0.32, 1.12, self.uplift(x, z));
+                    let warp = |seed| {
+                        62.0 * fbm(x / 480.0, z / 480.0, 2, seed)
+                            + 19.0 * fbm(x / 164.0, z / 164.0, 1, seed + 7)
+                            + 3.0 * fbm(x / 62.0, z / 62.0, 1, seed + 31)
+                    };
+                    p.x += warp(91) * freedom;
+                    p.z += warp(137) * freedom;
+                    // Alternate transverse displacements, evaluated after the
+                    // first warp. This also breaks up long grid-aligned runs.
+                    let sweep = 31.0 * freedom;
+                    p.x += sweep * fbm(p.z / 131.0, 0.0, 1, 271);
+                    p.z += sweep * fbm(p.x / 157.0, 0.0, 1, 277);
+                    p.w *= 1.0 + 0.17 * fbm(x / 93.0, z / 93.0, 2, 119);
                 }
-                let (a, b) = (pts[k - 1], pts[k + 1]);
-                let (dx, dz) = (b.x - a.x, b.z - a.z);
-                let l = (dx * dx + dz * dz).sqrt().max(1e-3);
-                // valley-scale wander plus meanders (wavelength ~10-14 channel widths)
-                let w = pts[k].w;
-                let m = 0.35 * self.cell * fbm(pts[k].x / 900.0, pts[k].z / 900.0, 2, 91) + 2.4 * w * fbm(pts[k].x / (9.0 * w.max(8.0)), pts[k].z / (9.0 * w.max(8.0)), 2, 93);
-                pts[k].x += -dz / l * m;
-                pts[k].z += dx / l * m;
-            }
-            for k in 1..pts.len() {
-                pts[k].level = pts[k].level.min(pts[k - 1].level);
             }
         }
         // segment grid
@@ -381,7 +407,10 @@ impl Erosion {
         for (li, pts) in lines.iter().enumerate() {
             for k in 0..pts.len() - 1 {
                 let (a, b) = (pts[k], pts[k + 1]);
-                let reach = a.w.max(b.w) * 5.0 + 120.0;
+                // Include the entire floodplain, even beside a grid boundary.
+                let width = (a.w.max(b.w) * 1.38).max(3.0); // widest preset
+                let plain = (3.0 * width + 16.0 + 3.0 * (a.area.max(b.area) / 1.0e6).sqrt()).min(290.0);
+                let reach = 1.2 * width + 9.0 + 0.52 * width + 1.25 * plain;
                 let (x0, x1) = (a.x.min(b.x) - reach, a.x.max(b.x) + reach);
                 let (z0, z1) = (a.z.min(b.z) - reach, a.z.max(b.z) + reach);
                 let to = |v: f32| (((v + self.half) / self.seg_cell).floor().max(0.0) as usize).min(self.seg_n - 1);
@@ -442,27 +471,44 @@ impl Erosion {
         self.bilinear(&self.uplift, x, z)
     }
 
-    /// Nearest river channel: (distance to the centre line, half width, water level, drainage area).
-    pub fn river(&self, x: f32, z: f32) -> Option<(f32, f32, f32, f32)> {
+    /// Nearest channel by bank distance. Compute curvature and flow only
+    /// for the winning segment, once per terrain vertex.
+    pub fn river(&self, x: f32, z: f32) -> Option<Channel> {
         let i = (((x + self.half) / self.seg_cell) as isize).clamp(0, self.seg_n as isize - 1) as usize;
         let j = (((z + self.half) / self.seg_cell) as isize).clamp(0, self.seg_n as isize - 1) as usize;
-        let mut best: Option<(f32, f32, f32, f32, f32)> = None; // (d - w, d, w, level, area)
+        let mut closest = f32::INFINITY;
+        let mut best = None;
         for &(li, k) in &self.seg_grid[j * self.seg_n + i] {
             let pts = &self.rivers[li as usize];
             let (a, b) = (pts[k as usize], pts[k as usize + 1]);
             let (dx, dz) = (b.x - a.x, b.z - a.z);
             let l2 = (dx * dx + dz * dz).max(1e-6);
             let t = (((x - a.x) * dx + (z - a.z) * dz) / l2).clamp(0.0, 1.0);
-            let (px, pz) = (a.x + dx * t, a.z + dz * t);
-            let d = ((x - px).powi(2) + (z - pz).powi(2)).sqrt();
+            let d = ((x - a.x - dx * t).powi(2) + (z - a.z - dz * t).powi(2)).sqrt();
             let w = a.w + (b.w - a.w) * t;
-            let lv = a.level + (b.level - a.level) * t;
-            let ar = a.area + (b.area - a.area) * t;
-            if best.is_none_or(|bb| d - w < bb.0) {
-                best = Some((d - w, d, w, lv, ar));
+            if d - w < closest {
+                closest = d - w;
+                best = Some((pts, k as usize, t, d, w));
             }
         }
-        best.map(|b| (b.1, b.2, b.3, b.4))
+        let (pts, k, t, d, width) = best?;
+        let (a, b) = (pts[k], pts[k + 1]);
+        let prev = pts[k.saturating_sub(2)];
+        let next = pts[(k + 3).min(pts.len() - 1)];
+        let vector = |a: RiverPoint, b: RiverPoint| glam::Vec2::new(b.x - a.x, b.z - a.z);
+        let upstream = vector(prev, b).normalize_or_zero();
+        let downstream = vector(a, next).normalize_or_zero();
+        let tangent = upstream.lerp(downstream, t).normalize_or_zero();
+        let grade = (prev.level - next.level) / vector(prev, next).length().max(1.0);
+        let speed = (0.32 + 9.0 * grade.max(0.0).sqrt()).min(2.2);
+        let side = vector(a, b).perp_dot(glam::Vec2::new(x - a.x, z - a.z));
+        Some(Channel {
+            offset: d.copysign(side), width,
+            level: a.level + (b.level - a.level) * t,
+            area: a.area + (b.area - a.area) * t,
+            velocity: (tangent * speed).to_array(),
+            bend: (upstream.perp_dot(downstream) * 2.2).clamp(-1.0, 1.0),
+        })
     }
 
     /// A start point: on the bank of a medium river in low (hilly, not mountainous) country near

@@ -174,9 +174,10 @@ pub fn dryness(biome: u8) -> u32 {
 
 /// The biome for the plants at lat / lon: as Terrain::biome, with flooded grassland between
 /// 31 S and 31 N its own (biomes.rs SUBTROPICAL_FLOODED).
-pub fn tree_biome(terrain: &Terrain, lat: f64, lon: f64) -> u8 {
-    let b = terrain.biome(lat, lon);
-    if b == b::FLOODED && lat.abs() < 31.0 { b::SUBTROPICAL_FLOODED } else { b }
+pub fn tree_region(terrain: &Terrain, lat: f64, lon: f64) -> (u8, u8) {
+    let (b, sub) = terrain.region(lat, lon);
+    let class = if b == b::FLOODED && lat.abs() < 31.0 { b::SUBTROPICAL_FLOODED } else { b };
+    (class, sub)
 }
 
 /// The foliage look of a biome's plants (shared.glsl foliageLook; `--foliage` overrides it):
@@ -342,7 +343,7 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
     // the Red Centre's spinifex closed into a lawn)
     let dense = {
         let (la, lo) = lat_lon(id.center_dir());
-        let sub = &SUBS[(terrain.sub_biome(la, lo) as usize).min(SUBS.len() - 1)];
+        let sub = &SUBS[(terrain.region(la, lo).1 as usize).min(SUBS.len() - 1)];
         if sub.even { 1.0 } else { (sub.grass as f64 / 2.0).clamp(1.0, 2.0) }
     };
     for (spacing, layer) in [(3.4f64, 0u32), (2.1, 1), (2.3 / dense.sqrt(), 2), (6.0, 3), (5.0, 4), (3.0, 5)] {
@@ -376,8 +377,8 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                     continue;
                 }
                 use super::landcover as lc;
-                let biome = tree_biome(terrain, lat, lon);
-                let sub = &SUBS[(terrain.sub_biome(lat, lon) as usize).min(SUBS.len() - 1)];
+                let (biome, sub_id) = tree_region(terrain, lat, lon);
+                let sub = &SUBS[sub_id as usize];
                 // Under snow: grass and ferns are buried, of the shrubs only the tallest twigs
                 // stand out of it, a share of the rocks and logs show, with snow on them
                 let snowed = winter.map(|w| super::snow::cover(lat, lon, terrain.height(lat, lon), w) as f64).unwrap_or(0.0);
@@ -505,7 +506,7 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                     continue;
                 }
                 // (nothing grows on a desert's bare rock: where globe.rchit draws its hills as rock)
-                if layer != 4 && aside(&rng, 0x50C4_F1A7) < desert_rock(terrain, lat, lon, biome) {
+                if layer != 4 && aside(&rng, 0x50C4_F1A7) < desert_rock(terrain, lat, lon, biome, sub_id) {
                     continue;
                 }
                 // only what belongs in this biome
@@ -514,7 +515,7 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
                 let skipped = |v: usize| sp.names.get(v).is_some_and(|n| sub.skip.iter().any(|k| n.contains(k)));
                 let vid = if layer == 5 {
                     // (a young tree of the place's own kinds)
-                    let pool = if sub.trees.is_empty() { pool_of(biome as usize, BIOME_TREES[(biome as usize).min(BIOME_TREES.len() - 1)]) } else { pool_of(100 + terrain.sub_biome(lat, lon) as usize, sub.trees) };
+                    let pool = if sub.trees.is_empty() { pool_of(biome as usize, BIOME_TREES[(biome as usize).min(BIOME_TREES.len() - 1)]) } else { pool_of(100 + sub_id as usize, sub.trees) };
                     let total: f32 = pool.iter().map(|x| x.1).sum();
                     if total <= 0.0 {
                         continue;
@@ -661,8 +662,7 @@ pub fn grow_understory(id: TileId, terrain: &Terrain, sp: &Species) -> TreeTile 
 /// the High Arctic) its cliff rule, 0.38 to 0.55, about 52 to 63 degrees; none in a sand sea. The
 /// shader's ragging noise is left out: the plants thin over the ramp by chance instead. The slope
 /// is the terrain's over 8 m. In the Red Centre (22) a monolith is rock all over (below).
-fn desert_rock(terrain: &Terrain, lat: f64, lon: f64, biome: u8) -> f64 {
-    let sub = terrain.sub_biome(lat, lon);
+fn desert_rock(terrain: &Terrain, lat: f64, lon: f64, biome: u8, sub: u8) -> f64 {
     if sub != 13 && !(15..=23).contains(&sub) {
         return 0.0;
     }
@@ -1763,38 +1763,29 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
             // (read where the ground's own cover is, dem.rs cover_warp: a wood's edge wanders
             // with the ground under it, not along the land cover's squares)
             let (wlat, wlon) = super::dem::cover_warp(lat, lon);
-            let tree = if spacing <= 30.0 {
-                terrain.cover.fractions(wlat, wlon, 30.0).map(|f| f[super::landcover::TREE]).unwrap_or(0.0)
-            } else {
-                terrain.cover.share(wlat, wlon, spacing, 2, super::landcover::TREE)
-            };
+            // The same 2x2 footprint supplies every class. Previously a tile
+            // with scattered trees sampled the land cover up to four times.
+            use super::landcover as lc;
+            let fractions = terrain.cover.fractions_k(wlat, wlon, spacing.max(30.0), 2).unwrap_or_default();
+            let open = fractions[lc::GRASS] + fractions[lc::SHRUB] + fractions[lc::BARE];
+            let pond = if spacing <= 30.0 { terrain.pond(lat, lon) } else { None };
+            // No candidates on open sea. Skip a coastal ring search there.
+            if open + fractions[lc::TREE] <= 0.0 && pond.is_none() {
+                ns[1] += t0.elapsed().as_nanos() as u64;
+                continue;
+            }
+            let (biome, sub_id) = tree_region(terrain, lat, lon);
+            let sub_i = sub_id as usize;
+            let sub = &SUBS[sub_i];
+            let scatter = sub.scatter;
+            let tree = fractions[lc::TREE].max(scatter * open);
             ns[1] += t0.elapsed().as_nanos() as u64;
-            // (palms stand round an oasis's lake, close to the water, whatever the map has there)
-            // (and none in it)
-            let tree = if spacing <= 30.0 {
-                match terrain.pond(lat, lon) {
-                    Some((_, d)) if d < 14.0 && terrain.pond_shape(lat, lon) > 0.3 => 0.0,
-                    Some((_, d)) if d > 6.0 => tree.max(0.6 * (1.0 - ((d - 14.0) / 26.0).clamp(0.0, 1.0))),
-                    _ => tree,
-                }
-            } else {
-                tree
-            };
-            // (a sub-biome whose trees stand scattered over land the cover maps as open: near
-            // the camera, where the land cover is read at its own grain)
-            let scatter = SUBS[(terrain.sub_biome(lat, lon) as usize).min(SUBS.len() - 1)].scatter;
-            // (and far off, where a coarser tile's candidates stand for more ground: the same share
-            // of them, so the scatter holds to the horizon at its density on screen)
-            let tree = if scatter > 0.0 {
-                let open = if spacing <= 30.0 {
-                    terrain.cover.fractions(wlat, wlon, 30.0).map(|f| f[super::landcover::GRASS] + f[super::landcover::SHRUB] + f[super::landcover::BARE]).unwrap_or(0.0)
-                } else {
-                    use super::landcover as lc;
-                    [lc::GRASS, lc::SHRUB, lc::BARE].iter().map(|g| terrain.cover.share(wlat, wlon, spacing, 2, *g)).sum::<f32>()
-                };
-                tree.max(scatter * open)
-            } else {
-                tree
+            // Apply the shoreline exclusion after scatter, so scattered
+            // vegetation cannot put a tree back in the lake.
+            let tree = match pond {
+                Some((_, d)) if d < 14.0 && terrain.pond_shape(lat, lon) > 0.3 => 0.0,
+                Some((_, d)) if d > 6.0 => tree.max(0.6 * (1.0 - ((d - 14.0) / 26.0).clamp(0.0, 1.0))),
+                _ => tree,
             };
             if tree <= 0.0 || r_keep > tree as f64 * 0.95 {
                 continue;
@@ -1829,20 +1820,17 @@ pub fn grow_tile(id: TileId, terrain: &Terrain, im: &Species, roles: &Roles) -> 
                 0.0
             };
             let field = |sp: usize| (CONTRAST as f32 * (field_at(sp, sp as f64, fu, fv) - 0.5)).exp();
-            let biome = tree_biome(terrain, lat, lon);
             let oasis = biome == b::DESERT && lat.abs() < 37.0 && terrain.cover.share(lat, lon, 500.0, 3, super::landcover::WATER) > 0.004;
             let list = tree_list(biome, lat, lon, alt, rng.f(), oasis);
             // (the place's sub-biome: its own trees where the biome's would stand, fewer of
             // them where it is open)
-            let sub_i = terrain.sub_biome(lat, lon) as usize;
-            let sub = &SUBS[sub_i.min(SUBS.len() - 1)];
             let list = if !sub.trees.is_empty() && (list == biome as usize || (sub.no_palms && list == LIST_PALMS)) { BIOME_TREES.len() + sub_i } else { list };
             // (its scattered trees are not thinned again)
             if tree > scatter && r_keep > tree as f64 * 0.95 * sub.density as f64 * clump_keep(terrain, d, lat, lon, sub.clumps) {
                 continue;
             }
             // (nor does a tree on a desert's bare rock)
-            if aside(&rng, 0x50C4_F1A7) < desert_rock(terrain, lat, lon, biome) {
+            if aside(&rng, 0x50C4_F1A7) < desert_rock(terrain, lat, lon, biome, sub_id) {
                 continue;
             }
             let Some(sp) = roles.pick(list, biome, alt, wet, cool, &field, rng.f() as f32) else { continue };

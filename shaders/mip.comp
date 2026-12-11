@@ -26,7 +26,8 @@ void main() {
         vec4 c = imageLoad(srcC, q);
         float w = b.w;
         cS += w;
-        aS += a * w;
+        // The atlas stores sqrt(albedo). Filter energy in linear space, AO as-is.
+        aS += vec4(a.rgb * a.rgb, a.a) * w;
         cS4 += c * w;
         nS += octDecode(b.xy) * w;
         hS += b.z * w;
@@ -37,7 +38,7 @@ void main() {
         imageStore(dstC, p, vec4(1.0, 0.5, 0.5, 0.5));
         return;
     }
-    imageStore(dstA, p, aS / cS);
+    imageStore(dstA, p, vec4(sqrt(aS.rgb / cS), aS.a / cS));
     imageStore(dstB, p, vec4(octEncode(normalize(nS)), hS / cS, cS * 0.25));
     // Visibility y = length of the averaged normal: averaging the children's normals shortens it
     // further by their coherence |sum w n| / sum w.

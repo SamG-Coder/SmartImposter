@@ -505,6 +505,7 @@ pub struct Terrain {
     pub glo: Glo30,
     pub cover: LandCover,
     pub biomes: Option<super::biomes::Biomes>,
+    use_sub_biomes: bool,
     /// Small desert lakes found so far (pond.rs).
     pub ponds: super::pond::Ponds,
 }
@@ -516,24 +517,22 @@ impl Terrain {
             glo: Glo30::load(&root.join("glo30"))?,
             cover: LandCover::load(&root.join("worldcover"))?,
             biomes: super::biomes::Biomes::load(&root.join("ecoregions"))?,
+            use_sub_biomes: std::env::var_os("SI_NO_SUB").is_none(),
             ponds: Default::default(),
         })
     }
 
-    /// The sub-biome at lat / lon (forest.rs SUBS; 0: the biome's own).
-    pub fn sub_biome(&self, lat: f64, lon: f64) -> u8 {
-        if std::env::var("SI_NO_SUB").is_ok() {
-            return 0;
-        }
-        self.biomes.as_ref().map(|b| b.sub(lat, lon)).unwrap_or(0)
+    /// RESOLVE class plus the local vegetation index used by both tiles and plants.
+    pub fn region(&self, lat: f64, lon: f64) -> (u8, u8) {
+        let Some(map) = &self.biomes else { return (0, 0) };
+        let (b, sub) = map.region(lat, lon);
+        // A small tropical island beyond the map's coastal search radius.
+        let b = if b == 0 && lat.abs() < 23.5 { super::biomes::TROPICAL_MOIST } else { b };
+        (b, if self.use_sub_biomes { sub } else { 0 })
     }
 
-    /// RESOLVE biome number at lat / lon (biomes.rs; 0 = none or no biome data).
     pub fn biome(&self, lat: f64, lon: f64) -> u8 {
-        let b = self.biomes.as_ref().map(|b| b.biome(lat, lon)).unwrap_or(0);
-        // (the biome map's 3.7 km cells miss small islands: in the tropics an island with no
-        // biome is a tropical one, not the birch and spruce of "no data")
-        if b == 0 && lat.abs() < 23.5 && self.biomes.is_some() { super::biomes::TROPICAL_MOIST } else { b }
+        self.region(lat, lon).0
     }
 
     /// Is the sea round a place the clear water of a tropical ocean island (0..1): in the
