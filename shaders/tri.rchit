@@ -598,7 +598,11 @@ void main() {
         float footprint = spread > 0.0 ? gl_HitTEXT * spread : -spread;
         float texRes = float(textureSize(matTex[nonuniformEXT(ts + (mat == MAT_LEAF ? 0u : 3u))], 0).x);
         float lod = log2(max(footprint, 1e-6)) + 0.5 * log2(max(uvArea, 1e-14) / max(worldArea, 1e-14)) + log2(texRes);
-        lod = clamp(lod, 0.0, 12.0);
+        // Geometric leaves occupy small islands in the texture sheet. Beyond a
+        // 32x32 mip their UVs read unrelated leaves and bright unused backing.
+        // Keep the same limit in the bake and the mesh. Cards need alpha mips.
+        bool geometricLeaf = mat == MAT_LEAF && (m.flags & 1u) == 0u;
+        lod = clamp(lod, 0.0, geometricLeaf ? max(0.0, log2(texRes) - 5.0) : 12.0);
 
         // Tangent frame from the triangle's UV gradients (image space, v down).
         float det = d1.x * d2.y - d1.y * d2.x;

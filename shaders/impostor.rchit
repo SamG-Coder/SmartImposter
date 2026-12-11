@@ -4,6 +4,9 @@
 
 layout(location = 0) rayPayloadInEXT HitPayload pl;
 hitAttributeEXT ImpHit hit;
+layout(set = 0, binding = 6) uniform sampler2D albedoAtlas[MAX_VARIANTS];
+layout(set = 0, binding = 14) uniform sampler2D normalAtlas[MAX_VARIANTS];
+layout(set = 0, binding = 11) uniform sampler2D visAtlas[MAX_VARIANTS];
 #ifdef PROF
 #include "prof.glsl"
 #endif
@@ -16,10 +19,12 @@ layout(set = 0, binding = 23, scalar) readonly buffer Plants { PlantRec plants[]
 void main() {
     PlantRec pr = plants[gl_InstanceCustomIndexEXT + gl_PrimitiveID];
     uint vid = plantVariant(pr);
-    vec4 a = unpackUnorm4x8(hit.albedoAo);
+    vec4 a = textureLod(albedoAtlas[nonuniformEXT(vid)], hit.uv, hit.lod);
+    vec2 nxy = textureLod(normalAtlas[nonuniformEXT(vid)], hit.uv, hit.lod).rg;
+    vec4 v = textureLod(visAtlas[nonuniformEXT(vid)], hit.uv, max(hit.lod - 1.0, 0.0));
     vec3 alb = a.rgb * a.rgb; // atlas stores sqrt(albedo) for precision
     // plant -> instance space -> world (globe tiles rotate into the camera frame; identity in the forest scene)
-    vec3 nP = octDecode(unpackSnorm2x16(hit.normal));
+    vec3 nP = octDecode(nxy * 2.0 - 1.0);
     if (windOn() && imps[vid].bmin.w < 1.5) {
         // (the plant leans in the wind, impostor.rint: its surfaces turn with it, and so does the
         // light on them)
@@ -50,17 +55,13 @@ void main() {
     mat3 Mn = plantMatrix(pr);
     vec3 n = normalize(mat3(gl_ObjectToWorldEXT) * (Mn[0] * (nP.x / dot(Mn[0], Mn[0])) + Mn[1] * (nP.y / dot(Mn[1], Mn[1])) + Mn[2] * (nP.z / dot(Mn[2], Mn[2]))));
     // Grass and ferns have no bark (bmin.w = 1): pale / dry blades must not be classified as bark.
-    // Otherwise: bark is grey-brown (g/r ~ 0.78); every leaf variant has g/r > 1.
     // Rocks, logs and cacti (bmin.w = 2) are solid: never foliage, however green.
     bool solid = imps[vid].bmin.w > 1.5;
     bool foliageOnly = imps[vid].bmin.w > 0.5 && !solid;
-    // (that was a guess, and olive needles, a spruce's at g/r 0.85-0.95, fell under it: 77% of a
-    // spruce stand's texels at Yosemite took none of the look. The bake knows which rays met a
-    // leaf: the visibility atlas's fourth channel, bake.rgen. Alone it tints too little: a
-    // needle cluster's texels are half twig and its edges blend with the empty texels round it.
-    // The more of the two came closest to the same trees drawn as meshes, near by, in the
-    // Cascades: far against near r/g + b/g gap 0.040, the guess 0.150, the baked share 0.184.)
-    float guess = smoothstep(0.85, 1.0, alb.g / max(alb.r, 1e-4)), share = unpackUnorm4x8(hit.vis).w;
+    // Olive needles can be browner than bark. The BC3 alpha channel carries
+    // the baked leaf fraction, including where leaf and twig overlap. Retain
+    // the green-colour fallback at twig edges diluted by half-resolution filtering.
+    float guess = smoothstep(0.85, 1.0, alb.g / max(alb.r, 1e-4)), share = v.w;
     // (colour=32: the guess alone; 64: the baked share alone; to compare)
     float leafiness = solid ? 0.0 : foliageOnly ? 1.0 : (colourDbg() & 32u) != 0u ? guess : (colourDbg() & 64u) != 0u ? share : max(guess, share);
     // Winter (the snow scene; on the globe the plants of snowed-in land, forest.rs look()):
@@ -74,7 +75,6 @@ void main() {
     vec3 upW = g.planet.w > 0.5 ? normalize(wp - g.planet.xyz) : vec3(0.0, 1.0, 0.0);
 
     // Baked visibility: x = a, y = length of the averaged normal, z = b.y (see bake.rgen).
-    vec4 v = unpackUnorm4x8(hit.vis);
 
     pl.albedo = alb * tintOn(treeTint(plantSeed(pr), leafiness));
     pl.albedo = mix(pl.albedo, foliageLook(dryTint(pl.albedo, dryOn(plantDry(pr))), lookOn(plantLook(pr)), plantSeed(pr)), leafiness);

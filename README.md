@@ -89,8 +89,8 @@ same GPU, with the same ray tracing pipeline, once, and cached.
   forest scene loads only what grows in it; on the globe every variant keeps a small base atlas and
   only the variants growing near the camera stream in their full one.
 - **Impostors that light like the real plant.** Traced, layered self-shadowing, plus the *normal
-  spread* of the leaves or blades baked per texel. Impostor brightness is within a few percent of
-  the real meshes, front-lit, back-lit and from above, for trees and grass alike.
+  spread* of the leaves or blades baked per texel. The [distance audit](docs/RENDER_QUALITY.md)
+  compares forced meshes and impostors from 40 to 240 m, including backlit crowns.
 - **Natural ground.** Four scanned surfaces with hex-tile stochastic texturing (no visible
   repetition), blended by a mask built from the actual tree crowns, moisture and dryness.
 - **LOD with no popping.** Every boundary is a stochastic per-pixel dissolve. The mesh any-hit and
@@ -133,6 +133,8 @@ frame's GPU work. `SI_PROF_SKIP` takes out the shadow and AO rays to see their s
 
 Flying at 240 m/s, 300 m over Lake Como, with everything streaming in (`--bench-move 4`, 900
 frames): average 17.2 ms, 99th percentile 21–23 ms, worst 24–37 ms over repeated runs.
+
+The following startup and memory figures are historical. See the [current audit](docs/RENDER_QUALITY.md) for the smaller atlases and controlled timings. Windows capture runs now keep their window hidden. The interactive window appears after renderer initialisation. The console reports shader preparation, which can take a minute or more on a cold driver cache.
 
 Startup: the forest scene is ready in ~8 s: the world in ~3 s (the grown forest comes from
 `assets/cache/forest`; the first run of a biome grows its ~6M trees in ~23 s, the succession
@@ -203,11 +205,10 @@ whole bounding sphere.
 are empty. So the frame that is baked and kept is the square cropped, about its centre, to what
 the plant can cover in any view (`frame_res` in `src/renderer.rs`): as wide as the plant reaches
 sideways from its axis, as tall as it reaches at all, both measured on the real vertices, plus a
-margin of one texel of the coarsest mip. The rays and their random numbers are those of the square
-bake, and the crop moves in whole BC blocks of the coarsest level, so the texels and blocks that
-remain are bit for bit the square's; only the empty margins go. A poplar's 448 px square becomes
-192x448, an aspen's 352 px square 160x352. Compact plants (grass patches, shrubs, boulders) keep
-their squares.
+filter gutter where space allows. A centred crop preserves the original bake rays at every
+level. Even view grids allow adjacent views to share a BC block on the last mip. Downsampling
+stays within each view, and the march and material lookups clamp to its texel centres.
+A 448 px poplar can fit into 128 x 448. Full-width plants keep the original extent.
 
 The bake writes an uncompressed scratch atlas shared by all variants. `mip.comp` builds
 coverage-weighted mips, so empty texels don't drag depth or colour towards zero. Then `bcenc.comp`
@@ -219,11 +220,12 @@ atlases:
 | albedo | BC3 | sqrt(albedo), ray-traced ambient occlusion |
 | normal | BC5 | octahedral normal |
 | depth | BC5 | depth along the view, coverage (fraction of sub-samples that hit) |
-| visibility | BC3, half resolution | sky visibility `a + b·up`, **normal spread** (length of the averaged normal) |
+| visibility | BC3, half resolution | sky visibility `a + b·up`, **normal spread** (length of the averaged normal), leaf fraction in alpha |
 
-Texels with zero coverage are left out of the block endpoint fit, so silhouette blocks keep their
-precision. That's 3.25 bytes per texel instead of 16: with the cropped frames all 207 variants
-take 5.5 GB at full resolution (0.6–125 MB each; 7.4 GB as squares, 27 GB uncompressed).
+Albedo mips average in linear light. The encoder fills a one-texel border with nearby
+depth and material values to avoid filtering against empty space. The original coverage
+stays intact. At the default settings, the 207 forest variants take 4.16 GB of BC blocks
+including mips, compared with 7.35 GB for the uncropped squares.
 
 **Baked once, loaded by need** (`src/atlas.rs`). The compressed blocks of a variant go to
 `assets/cache/impostors`, keyed on the asset, the settings and the bake shaders, so later starts
@@ -231,7 +233,7 @@ read them instead of baking (`SI_REBAKE=1` forces a bake). A variant is baked th
 scene shows it.
 
 - **The forest scene** only ever shows the variants that grow in it (62 of the 207 in the
-  temperate biome): their full atlases are loaded at startup (1.8 GB), and nothing for the rest.
+  temperate biome): their full atlases are loaded at startup (1.38 GB), and nothing for the rest.
 - **The globe** can bring any species into view. Every variant keeps a base atlas on the GPU, its
   levels from 1/4 resolution down, which is all a far impostor samples anyway. A variant gets its
   full atlas while one of its plants is close enough for the base atlas's texels to be bigger than
@@ -261,8 +263,9 @@ plant space:
      texel's coverage. Testing at every step biases towards the maximum along the path, which
      made crowns too dense and shadows solid.
    - **Adaptive step count, binary refinement, single-mip march fetches.**
-4. **Attributes.** It reports the hit with albedo, normal and visibility packed into hit
-   attributes.
+4. **Attributes.** Candidates report only the frame UV and mip level. The closest-hit shader
+   fetches the winning plant's colour, normal and visibility. The march reuses the coverage
+   returned by the depth fetch.
 
 ### 4. Lighting impostors like the real plant
 
@@ -287,7 +290,7 @@ transmission on the side facing away from the sun at full strength, and the tone
 those hot spots. Impostors use a broad lobe with the same total energy. Glossy leaves get a Fresnel
 sheen of the view/sun geometry: in a crown some leaf always faces the half vector.
 
-Measured on plant pixels only, impostor / real mesh brightness:
+Historical plant brightness measurements before the BC3 visibility fix are below. For the current colour and depth measurements, see the [distance audit](docs/RENDER_QUALITY.md).
 
 | Plant | Front-lit | Back-lit | From above |
 |---|---|---|---|
@@ -508,7 +511,10 @@ wet grass:
 **Biomes (`--biome`).** The eroded terrain can carry any of eight biomes (`src/biome.rs`):
 `temperate` (the default), `boreal`, `rainforest`, `savanna`, `desert`, `tundra`, `mediterranean`
 and `alpine`. The terrain stays the erosion simulation's; a preset decides what grows on it and how
-the ground looks:
+the ground looks. Desert trees establish on fertile banks. All presets check the final trunk
+positions against habitat and spacing rules, including the extra spacing in savanna.
+Temperate, rainforest, boreal and alpine foliage use their globe palettes by default.
+Use `--foliage natural` to see the original leaf colours.
 
 A ninth preset, `--biome snow`, is midwinter in the mountains: spruce and pine under deep snow.
 
@@ -890,7 +896,9 @@ so far:
 - **`--site lat,lon`: a real place in the forest renderer.** The local tangent plane at that point
   (with the Earth's curvature), heights from GLO-30 / ETOPO, lakes and rivers from WorldCover,
   streams from a priority-flood drainage of the real 30 m heights, and the forest grown only where
-  WorldCover has tree cover. Altitude zones shift with latitude.
+  WorldCover has tree cover. Altitude zones shift with latitude. The centre's ecoregion
+  selects the closest forest preset. Use `--biome` to override it. Without a map the default
+  is temperate. On the globe, coastal gaps inherit the winning nearby biome's local mix.
 - **M** in site mode returns to the globe above the same spot.
 
 **Data (free, not included).** `tools/fetch_earth.py` downloads it into `assets/earth/`
@@ -1112,7 +1120,7 @@ cargo run --release
 | `--sun 35,38`, `--haze 1` | sun azimuth / elevation (degrees) and aerial perspective strength (forest scene; defaults from the biome) |
 | `--species Beech,Fern` | load only matching species packs |
 | `--asset path.mtree` | a single plant asset (the older single-species route, when `assets/species` is empty) |
-| `--imp-texel 0.055 --imp-res 448 --imp-grid 12` | impostor texel size (m), maximum frame resolution, views per side |
+| `--imp-texel 0.055 --imp-res 448 --imp-grid 12` | impostor texel size (m), maximum frame resolution (rounded down to a multiple of 32), views per side (minimum 2) |
 | `--spacing 7 --radius 8000` | forest scene: canopy tree spacing and forest radius (m, the defaults) |
 | `--sharpen 0.5`, `--no-taa` | post-processing |
 | `--clouds on\|off`, `--cloud-cover 0.45` | volumetric clouds, in every scene, and how much of the sky they cover (0-1; on the globe before the weather systems and latitude belts); key U toggles them (off in the forest scenes: the painted sky) |
@@ -1132,7 +1140,7 @@ cargo run --release
 | `--walk on\|off` | start on foot instead of flying, in any scene: the forest, a site, the gallery, the globe, the park (its default). Key V switches |
 | `--test-flight` | fly an F-16C over the globe (see [Test flight](#the-earth-a-11-globe-and-real-places)); `--at lat,lon,height,heading,0` sets the start. Needs `assets/aircraft/` from `tools/make_f16.py` |
 | `--dump-atlas prefix` | write the first variant's uncompressed albedo atlas as a PNG |
-| `--debug N` | 1 LOD view, 2 normals, 3 albedo, 4 AO, 5 sun visibility, 6/7 TAA history, 8 leaf transmission, 9 sheen (x16), 10 diffuse, 11 ground layers |
+| `--debug N` | 1 LOD view, 2 normals, 3 albedo, 4 AO, 5 sun visibility, 6/7 TAA history, 8 leaf transmission, 9 sheen (x16), 10 diffuse, 11 ground layers, 13 packed gallery plant depth and LOD |
 | `--biome temperate\|boreal\|rainforest\|savanna\|desert\|tundra\|mediterranean\|alpine` | what grows on the generated (eroded) terrain, its ground, treeline and light (see [Biomes](#7-terrain-rivers-forest-growth-and-ground)); `--sun` and `--haze` override the biome's |
 | `--lawn on\|off\|0.2\|meadow\|tall\|auto` | forest scene: grass as a parallax layer in the terrain shader, real blades near the camera (see [Lawn](#lawn-short-grass-with-no-geometry---lawn-on-experimental)); a number is how much of the short grass patches stays (default 0.2); `meadow` and `tall` are 22 and 45 cm grass; `auto` is long around trees, in hollows and in rough, short elsewhere. Off by default |
 | `--grass low\|medium\|high\|ultra` | how far the lawn is drawn, blades and layer (high is the default, ultra twice its distances); key B cycles |
@@ -1231,6 +1239,7 @@ cargo run --release
 | `tools/grass_to_mtree.py` | Megascans 3D grass (Fab glTF) → grass-patch species pack |
 | `tools/snow_trees.py`, `tools/mtree_io.py` | a species' snow-laden fork (`python tools/snow_trees.py Tree_Norway_Spruce --sag 0.05`, `Tree_Baltic_Pine --sag 0.022` → `assets/species_snow`): snowfall through a voxel grid of each tree, pads of snow as geometry on the boughs, the boughs bent under their load; `mtree_io.py` reads and writes `.mtree` |
 | `tools/usd_to_mtree.py`, `tools/ue_export.py` | single-species route from a Fab USD download |
+| `tools/impostor_audit.py` | [Measure colour, silhouette and depth differences](docs/RENDER_QUALITY.md) over paired gallery views |
 | `tools/compare.ps1`, `tools/grid.py`, `tools/treestats.py` | render the same view as impostors and as meshes in several debug modes, lay the pairs out in a labelled grid and compare tree-pixel statistics |
 | `tools/sweep.ps1`, `tools/sweep_plot.py` | tree brightness vs camera distance, smooth vs hard LOD switching |
 | `tools/fab_to_mtree.py` | Megascans plants (alpha-tested cards: palms, ferns, yuccas) and scanned solids (cacti, boulders, logs, snags, sharing one texture atlas) from Fab glTF → species packs |
@@ -1322,7 +1331,7 @@ tours/   tour files for --tour
   plants, so tropical forests are broad-crowned European species with bamboo and palms, and
   savanna trees are oaks; mangroves are willows and alders.
 - **Globe:** the ground colour where there is no land cover data is a latitude stand-in; no stars;
-  site mode (`--site`) grows the temperate preset unless `--biome` picks another. Terrain pools take ~1–2 GB of
+  site mode (`--site`) uses a single forest preset across the site. Terrain pools take ~1–2 GB of
   VRAM in a typical view.
 - **Snow:** the climate is a formula (latitude, height, season and a handful of regional
   corrections), not weather data: it is right about where winter is white and how high the

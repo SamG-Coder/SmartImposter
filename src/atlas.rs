@@ -66,7 +66,10 @@ pub fn layout(grid: u32, res: Res, mips: u32) -> Vec<Region> {
 }
 
 pub fn stream_bytes(grid: u32, res: Res, mips: u32) -> u64 {
-    layout(grid, res, mips).iter().map(|r| r.bytes).sum()
+    // One byte per texel for BC3/BC5. Three full images, then all four
+    // (visibility starts at half resolution). No layout allocation in streaming.
+    let pixels = u64::from(grid * res[0]) * u64::from(grid * res[1]);
+    (0..mips).map(|m| (pixels >> (2 * m)) * if m == 0 { 3 } else { 4 }).sum()
 }
 
 /// The cache file of a bake: its name and key (variants may share a name; a changed bake gets a

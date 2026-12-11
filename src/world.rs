@@ -414,7 +414,7 @@ impl World {
         let h = self.height_at(x, z);
         let ring = 0.25 * (self.height_at(x + e, z) + self.height_at(x - e, z) + self.height_at(x, z + e) + self.height_at(x, z - e));
         let convex = ((h - ring) / (0.06 * e)).clamp(-1.0, 1.0);
-        let bias = if site().is_some() { 0.0 } else { crate::biome::current().dry_bias };
+        let bias = crate::biome::current().dry_bias;
         smoothstep(-0.25, 0.55, 0.6 * (0.5 - wet) + 0.4 * convex + 0.12 * fbm(x / 140.0, z / 140.0, 3, 83) + bias)
     }
 
@@ -425,7 +425,7 @@ impl World {
             return (0.24 + 0.14 * fbm(x / 210.0, z / 210.0, 3, 241)).clamp(0.0, 1.0);
         }
         let (_, bank) = self.river_at(x, z);
-        let k = if site().is_some() { 1.0 } else { crate::biome::current().wet_scale };
+        let k = crate::biome::current().wet_scale;
         ((0.15 + 0.6 * twi(x, z) + 0.4 * fbm(x / 380.0, z / 380.0, 4, 31) - 0.25 * mountain_n(x, z)) * k + 0.8 * bank).clamp(0.0, 1.0)
     }
 
@@ -446,30 +446,31 @@ impl World {
         }
         let e = 20.0;
         let h = self.height_at(x, z);
+        let bp = crate::biome::current();
+        let (water, bank) = self.river_at(x, z);
+        let alt = h + r2 / (2.0 * EARTH_RADIUS);
+        let treeline = 1.0 - smoothstep(1250.0 + bp.alt_shift, 1450.0 + bp.alt_shift, alt);
+        if bp.forest == 0.0 {
+            return clearing * treeline * oasis_density(water, bank, bp);
+        }
         let gx = (self.height_at(x + e, z) - h) / e;
         let gz = (self.height_at(x, z + e) - h) / e;
         let slope = (gx * gx + gz * gz).sqrt();
-        let alt = h + r2 / (2.0 * EARTH_RADIUS);
-        let (water, bank) = self.river_at(x, z);
         let large = fbm(x / 4500.0, z / 4500.0, 4, 13);
         let ragged = fbm(x / 380.0, z / 380.0, 3, 7);
         // meadows on flat, wet valley floors (farmed / grazed), woods on the slopes
         let floodplain = twi(x, z) * (1.0 - smoothstep(0.03, 0.15, slope));
         // a strip of alder / poplar lines the rivers (not on the gravel bars)
         // the biome: how much of the land is forest, how much of the river banks (biome.rs)
-        let bp = crate::biome::current();
         // (the biome's riparian strip: a broad belt, or a ribbon right at the water)
         let riparian = smoothstep(bp.riparian_from, (bp.riparian_from + 0.35).min(0.97), bank);
         let land = 0.85 * large - 0.45 * floodplain + 1.6 * slope.min(0.35) + 0.22 * ragged + 0.2;
         let v_land = if bp.forest >= 1.0 {
             land + 0.3 * (bp.forest - 1.0)
-        } else if bp.forest > 0.0 {
-            land - 0.62 * (1.0 - bp.forest)
         } else {
-            -0.45 // no forest on the dry land (desert: only the ribbon right at the water passes)
+            land - 0.62 * (1.0 - bp.forest)
         };
         let v = v_land + 0.7 * riparian * bp.riparian;
-        let treeline = 1.0 - smoothstep(1250.0 + bp.alt_shift, 1450.0 + bp.alt_shift, alt);
         let river = (1.0 - water) * (1.0 - smoothstep(0.8, 0.95, bank));
         clearing * treeline * river * smoothstep(-0.12, 0.28, v)
     }
@@ -481,6 +482,14 @@ impl World {
         }
         (self.interp(&self.water, x, z), self.interp(&self.bank, x, z))
     }
+}
+
+// Riparian-only biomes need a peak on *dry* banks. The general forest's bank
+// ramp only reached its maximum after the gravel exclusion had already cut it off.
+fn oasis_density(water: f32, bank: f32, bp: &crate::biome::Preset) -> f32 {
+    let rise = smoothstep(bp.riparian_from, 0.82, bank);
+    let shore = 1.0 - smoothstep(0.84, 0.94, bank);
+    (rise * shore * (1.0 - water) * bp.riparian).clamp(0.0, 1.0)
 }
 
 fn biome(world: &World, x: f32, z: f32) -> Biome {
@@ -574,7 +583,14 @@ struct Seedling {
     alive: bool,
 }
 
-/// Uniform grid of biome samples over the simulated disc (8 m).
+// A 3x3 neighbourhood must cover the largest exclusion radius, even for
+// savanna trees spaced over 15 m apart. Also covers the 7 m overtopping check.
+fn growth_cell(spacing: f32) -> f32 {
+    let max_space = HABITS.iter().map(|h| h.space).fold(0.0, f32::max);
+    10.0_f32.max(max_space * 0.8 * spacing)
+}
+
+/// Uniform grid of biome samples over the simulated disc.
 struct BiomeGrid {
     half: f32,
     cell: f32,
@@ -603,8 +619,20 @@ impl BiomeGrid {
 /// Grow the canopy inside a disc of `radius`: founder pairs, then GENERATIONS of seed dispersal
 /// with site, crowding and shade filters. `avail[k]`: species k has variants.
 fn grow_forest(world: &World, radius: f32, avail: [bool; 6], spacing: f32) -> Vec<Seedling> {
-    let bg = BiomeGrid::new(world, radius, if radius > 3000.0 { 16.0 } else { 8.0 });
-    let cell = 10.0f32;
+    if !avail.iter().any(|&v| v) {
+        return Vec::new();
+    }
+    let bp = crate::biome::current();
+    let generated = site().is_none();
+    let oasis = generated && bp.forest == 0.0;
+    // Narrow oasis belts can fit between two grid samples. Evaluate them at
+    // the actual seed position. The rest of the land uses the shared grid.
+    let bg = (!oasis).then(|| BiomeGrid::new(world, radius, if radius > 3000.0 { 16.0 } else { 8.0 }));
+    let sample = |x, z| match &bg {
+        Some(grid) => *grid.at(x, z),
+        None => biome(world, x, z),
+    };
+    let cell = growth_cell(spacing);
     let n = (2.0 * radius / cell).ceil() as usize + 1;
     let mut grid: Vec<Vec<u32>> = vec![Vec::new(); n * n];
     let gi = |x: f32, z: f32| -> Option<usize> {
@@ -659,20 +687,31 @@ fn grow_forest(world: &World, radius: f32, avail: [bool; 6], spacing: f32) -> Ve
         if shaded > 0 && rng.f() > h.shade.powi(shaded) {
             return false;
         }
+        // The grid is only a suitability estimate. Recheck hard exclusions here,
+        // including the founder's partner and offsets of clonal groups.
+        let r2 = t.x * t.x + t.z * t.z;
+        let (water, bank) = world.river_at(t.x, t.z);
+        if r2 <= 24.0 * 24.0 || water > 0.01 || bank >= 0.94 {
+            return false;
+        }
+        if generated && (world.height_at(t.x, t.z) + r2 / (2.0 * EARTH_RADIUS) >= 1450.0 + bp.alt_shift
+            || (oasis && oasis_density(water, bank, bp) < 0.1)) {
+            return false;
+        }
         grid[c].push(trees.len() as u32);
         trees.push(t);
         true
     };
 
-    // Founders: in pairs, on a jittered 80 m lattice, where the site allows forest.
-    let lattice = 60.0;
+    // A narrow river ribbon needs more chances to receive a founder.
+    let lattice = if oasis { 20.0 } else { 60.0 };
     let m = (radius / lattice).ceil() as i32;
     for gz in -m..m {
         for gx in -m..m {
             let x = (gx as f32 + rng.f()) * lattice;
             let z = (gz as f32 + rng.f()) * lattice;
-            let b = *bg.at(x, z);
-            if rng.f() > 0.85 * smoothstep(0.3, 0.6, b.dens) {
+            let b = sample(x, z);
+            if rng.f() >= 0.85 * smoothstep(0.3, 0.6, b.dens) {
                 continue;
             }
             let s = suit_of(&b);
@@ -787,7 +826,7 @@ fn grow_forest(world: &World, radius: f32, avail: [bool; 6], spacing: f32) -> Ve
                 let d = (-h.disperse * (1.0 - rng.f()).max(1e-6).ln()).clamp(1.5, h.disperse * 5.0);
                 let a = rng.f() * std::f32::consts::TAU;
                 let (x, z) = (par.x + d * a.cos(), par.z + d * a.sin());
-                let b = *bg.at(x, z);
+                let b = sample(x, z);
                 let s = suit_of(&b);
                 let smax = s.iter().cloned().fold(1e-6, f32::max);
                 // Forest or open land, not a thin scatter: establishment switches on over a narrow
@@ -795,7 +834,7 @@ fn grow_forest(world: &World, radius: f32, avail: [bool; 6], spacing: f32) -> Ve
                 // and groups and clearings form at the margins.
                 let site = b.dens + 0.22 * fbm(x / 90.0, z / 90.0, 3, 113);
                 let p_est = smoothstep(0.32, 0.44, site) * (0.1 + 0.9 * s[par.sp as usize] / smax);
-                if rng.f() > p_est {
+                if rng.f() >= p_est {
                     continue;
                 }
                 if try_add(&mut trees, &mut grid, &mut rng, Seedling { x, z, sp: par.sp, gen, alive: true }) {
@@ -974,7 +1013,8 @@ impl World {
         let grown = grow_forest_cached(&world, radius, avail, bp.spacing);
         let mut rng = Rng(0x1234_5678_9abc_def0);
         let mut counts = [0usize; 5]; // trees, shrubs, plants, grass, rocks and deadwood
-        let mut canopy: Vec<usize> = Vec::new(); // indices into world.trees of the simulated trees
+        world.trees.reserve(grown.len());
+        let canopy_look = foliage_or(bp.foliage());
         for s in &grown {
             let vs = &by_species[s.sp as usize];
             // Old trees (early generations) are the large variants, young ones the small.
@@ -990,9 +1030,8 @@ impl World {
             let t = &trees[variant];
             let center = xform.transform_point3((t.bmin + t.bmax) * 0.5);
             let seed = 1 + (rng.f() * 8190.0) as u16;
-            canopy.push(world.trees.len());
             rng.next(); // (a draw kept so the forest's random sequence, and so the scene, stays the same)
-            world.trees.push(TreeInstance { xform, center, variant: variant as u8, seed, dry: bp.dry_tint, look: foliage_or(0) });
+            world.trees.push(TreeInstance { xform, center, variant: variant as u8, seed, dry: bp.dry_tint, look: canopy_look });
             counts[0] += 1;
         }
         world.cover = world.splat_cover(trees, cat);
@@ -1006,8 +1045,19 @@ impl World {
         use crate::biome::{Grass, Habitat};
         // (under a lawn the short grass patches are mostly left out: lawn.rs)
         let short_grass = crate::lawn::short_grass();
-        let weighted = |list: &[(f32, &[usize])], r1: f32, r2: f32| pick(list, r1, r2);
+        // The species slices live for the entire scatter pass. Reuse their
+        // weights instead of allocating one or two lists for every candidate.
+        let mut choices = Vec::with_capacity(shrubs.len().max(plants.len()).max(grasses.len()));
         for (layer, step, rad) in layers {
+            if match layer {
+                1 => shrubs.is_empty() || bp.shrub_cover == 0.0,
+                2 => plants.is_empty() || bp.plant_cover == 0.0,
+                3 => grasses.is_empty() || bp.grass_cover == 0.0,
+                4 => boulders.is_empty() || bp.rocks == 0.0,
+                _ => (logs.is_empty() && snags.is_empty()) || bp.deadwood == 0.0,
+            } {
+                continue;
+            }
             let count = (rad * 2.0 / step) as i32;
             let hs = |gx: i32, gz: i32, k: u32| hash(gx, gz, k + layer * 100);
             for gz in -count / 2..count / 2 {
@@ -1021,31 +1071,35 @@ impl World {
                     if water > 0.3 || (layer != 2 && bank > 0.9) {
                         continue; // no plants in the water, gravel bars only get ferns
                     }
-                    let mut b = biome(&world, x, z);
-                    // canopy from the simulated trees (clearing at the origin kept)
-                    b.dens = world.cover_at(x, z).min(world.forest_density(x, z).max(0.05) * 1.5).clamp(0.0, 1.0);
+                    // Once the trees have grown only their cover, its edge and
+                    // moisture matter. Skip the succession noise and the second
+                    // evaluation of forest_density, and both on open ground.
+                    let cover = if layer == 4 { 0.0 } else { world.cover_at(x, z) };
+                    let mut b = Biome::default();
+                    b.dens = if cover <= 0.075 { cover } else { cover.min(world.forest_density(x, z).max(0.05) * 1.5) }.clamp(0.0, 1.0);
+                    if layer < 4 {
+                        b.wet = world.wetness(x, z);
+                    }
                     b.edge = smoothstep(0.05, 0.45, b.dens) * (1.0 - smoothstep(0.55, 0.95, b.dens));
                     let (r_place, r1, r2) = (hs(gx, gz, 3), hs(gx, gz, 4), hs(gx, gz, 5));
                     let open = 1.0 - b.dens;
                     let choice = match layer {
                         1 => {
                             let clump = smoothstep(-0.15, 0.35, fbm(x / 28.0, z / 28.0, 3, 61));
-                            let w: Vec<f32> = shrubs
-                                .iter()
-                                .map(|(_, wt, h)| {
-                                    wt * match h {
-                                        Habitat::Open => open * open * (1.0 - b.wet) * clump,
-                                        Habitat::Edge => b.edge + 0.28 * b.dens * clump,
-                                        Habitat::Under => b.dens * clump,
-                                    }
-                                })
-                                .collect();
-                            let total: f32 = w.iter().sum();
+                            choices.clear();
+                            for (vs, wt, h) in &shrubs {
+                                let weight = wt * match h {
+                                    Habitat::Open => open * open * (1.0 - b.wet) * clump,
+                                    Habitat::Edge => b.edge + 0.28 * b.dens * clump,
+                                    Habitat::Under => b.dens * clump,
+                                };
+                                choices.push((weight, vs.as_slice()));
+                            }
+                            let total: f32 = choices.iter().map(|c| c.0).sum();
                             if r_place > (total * bp.shrub_cover).min(0.85) {
                                 continue;
                             }
-                            let list: Vec<(f32, &[usize])> = shrubs.iter().zip(&w).map(|(s, w)| (*w, s.0.as_slice())).collect();
-                            weighted(&list, r1, r2)
+                            pick(&choices, r1, r2)
                         }
                         3 => {
                             let dry = world.dryness(x, z, b.wet, 12.0);
@@ -1068,20 +1122,23 @@ impl World {
                                 Grass::Tall | Grass::Dry => 1.0 + (short_grass - 1.0) * crate::lawn::wild(),
                                 Grass::Wet => 1.0,
                             };
-                            let all: f32 = grasses.iter().map(|(_, wt, g)| wt * share(g)).sum();
-                            let left: f32 = grasses.iter().map(|(_, wt, g)| wt * share(g) * keep(g)).sum();
+                            choices.clear();
+                            let (mut all, mut left) = (0.0, 0.0);
+                            for (vs, wt, g) in &grasses {
+                                let weight = wt * share(g);
+                                let retained = weight * keep(g);
+                                all += weight;
+                                left += retained;
+                                choices.push((retained, vs.as_slice()));
+                            }
                             if r_place > (w * bp.grass_cover * sparse).min(0.97) * if all > 0.0 { left / all } else { 1.0 } {
                                 continue;
                             }
-                            let list: Vec<(f32, &[usize])> = grasses.iter().map(|(vs, wt, g)| (wt * share(g) * keep(g), vs.as_slice())).collect();
-                            weighted(&list, r1, r2)
+                            pick(&choices, r1, r2)
                         }
                         4 => {
                             // Boulders lie in fields (moraine, scree, rocky knolls) and under steep
                             // ground, not strewn evenly
-                            if boulders.is_empty() || bp.rocks <= 0.0 {
-                                continue;
-                            }
                             let e = 4.0;
                             let h0 = world.height_at(x, z);
                             let slope = ((world.height_at(x + e, z) - h0).powi(2) + (world.height_at(x, z + e) - h0).powi(2)).sqrt() / e;
@@ -1090,7 +1147,7 @@ impl World {
                             if r_place > p {
                                 continue;
                             }
-                            weighted(&[(1.0, &boulders)], r1, r2)
+                            pick(&[(1.0, &boulders)], r1, r2)
                         }
                         5 => {
                             // deadwood on the forest floor: fallen logs, a few standing snags
@@ -1098,26 +1155,24 @@ impl World {
                             if r_place > p {
                                 continue;
                             }
-                            weighted(&[(0.7, &logs), (0.3, &snags)], r1, r2)
+                            pick(&[(0.7, &logs), (0.3, &snags)], r1, r2)
                         }
                         _ => {
                             let clump = smoothstep(-0.25, 0.3, fbm(x / 22.0, z / 22.0, 3, 71));
-                            let w: Vec<f32> = plants
-                                .iter()
-                                .map(|(_, wt, h)| {
-                                    wt * match h {
-                                        Habitat::Under => b.dens.powf(1.3) * (0.35 + 0.65 * b.wet) * clump + 0.06 * b.edge,
-                                        Habitat::Edge => 0.8 * b.edge * clump,
-                                        Habitat::Open => 0.5 * open * (1.0 - 0.5 * b.wet) * clump,
-                                    }
-                                })
-                                .collect();
-                            let total: f32 = w.iter().sum();
+                            choices.clear();
+                            for (vs, wt, h) in &plants {
+                                let weight = wt * match h {
+                                    Habitat::Under => b.dens.powf(1.3) * (0.35 + 0.65 * b.wet) * clump + 0.06 * b.edge,
+                                    Habitat::Edge => 0.8 * b.edge * clump,
+                                    Habitat::Open => 0.5 * open * (1.0 - 0.5 * b.wet) * clump,
+                                };
+                                choices.push((weight, vs.as_slice()));
+                            }
+                            let total: f32 = choices.iter().map(|c| c.0).sum();
                             if r_place > (1.4 * total * bp.plant_cover).min(0.85) {
                                 continue;
                             }
-                            let list: Vec<(f32, &[usize])> = plants.iter().zip(&w).map(|(s, w)| (*w, s.0.as_slice())).collect();
-                            weighted(&list, r1, r2)
+                            pick(&choices, r1, r2)
                         }
                     };
                     let Some(variant) = choice else { continue };
@@ -1149,13 +1204,13 @@ impl World {
                     let seed = 1 + (hs(gx, gz, 8) * 8190.0) as u16;
                     // (the boulder scans are mossy: in dry biomes they take the dry tint too)
                     let dry = bp.dry_tint;
-                    world.trees.push(TreeInstance { xform, center, variant: variant as u8, seed, dry, look: 0 });
+                    let look = if layer <= 2 { canopy_look } else { 0 };
+                    world.trees.push(TreeInstance { xform, center, variant: variant as u8, seed, dry, look });
                     counts[(layer as usize).min(4)] += 1;
                 }
             }
         }
 
-        let _ = &canopy;
         println!(
             "Placed {} trees, {} shrubs, {} ferns/plants, {} grass patches, {} rocks and deadwood ({:.2}s)",
             counts[0],
@@ -1565,4 +1620,61 @@ fn blur(src: &[f32], res: usize) -> Vec<f32> {
         }
     });
     out
+}
+
+#[cfg(test)]
+mod growth_tests {
+    use super::*;
+
+    #[test]
+    fn desert_has_a_fertile_bank_between_sand_and_water() {
+        let bp = crate::biome::find("desert").unwrap();
+        for (water, bank) in [(0., 0.), (0., 0.7), (1., 0.82), (0., 0.95)] {
+            assert_eq!(oasis_density(water, bank, bp), 0.);
+        }
+        assert!(oasis_density(0., 0.82, bp) >= 0.6);
+    }
+
+    #[test]
+    fn neighbour_search_covers_every_preset() {
+        for bp in crate::biome::PRESETS {
+            for h in HABITS {
+                assert!(growth_cell(bp.spacing) >= h.space * 0.8 * bp.spacing, "{}", bp.name);
+            }
+        }
+    }
+
+    // Run separately per preset because the renderer chooses the biome once per process.
+    // No assets, Vulkan device or window required.
+    #[test]
+    #[ignore = "generates the full terrain and a 1.2 km canopy"]
+    fn audit_canopy() {
+        let name = std::env::var("SI_TEST_BIOME").unwrap_or_else(|_| "temperate".into());
+        let bp = crate::biome::find(&name).unwrap();
+        crate::biome::set(bp);
+        let world = World::build_terrain();
+        let trees = grow_forest(&world, 1200., bp.roles.map(|vs| !vs.is_empty()), bp.spacing);
+        let mut cells = std::collections::HashMap::<(i32, i32), Vec<Seedling>>::new();
+        assert!(!trees.is_empty(), "empty canopy in {name}");
+        for t in &trees {
+            let r2 = t.x * t.x + t.z * t.z;
+            let (water, bank) = world.river_at(t.x, t.z);
+            assert!(r2 > 24. * 24. && water <= 0.01 && bank < 0.94);
+            assert!(world.height_at(t.x, t.z) + r2 / (2. * EARTH_RADIUS) < 1450. + bp.alt_shift);
+            if bp.forest == 0. {
+                assert!(oasis_density(water, bank, bp) >= 0.1);
+            }
+            let (i, j) = ((t.x / 20.).floor() as i32, (t.z / 20.).floor() as i32);
+            for x in i - 1..=i + 1 {
+                for z in j - 1..=j + 1 {
+                    for u in cells.get(&(x, z)).into_iter().flatten() {
+                        let space = HABITS[t.sp as usize].space.max(HABITS[u.sp as usize].space) * 0.8 * bp.spacing;
+                        assert!((t.x - u.x).powi(2) + (t.z - u.z).powi(2) >= space * space);
+                    }
+                }
+            }
+            cells.entry((i, j)).or_default().push(*t);
+        }
+        println!("{name}: {} trees, all habitat and spacing checks passed", trees.len());
+    }
 }

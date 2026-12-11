@@ -323,22 +323,15 @@ struct BcAtlas {
     albedo: Image, // BC3: sqrt(albedo).rgb, AO
     normal: Image, // BC5: octahedral normal * 0.5 + 0.5
     depth: Image,  // BC5: depth * 0.5 + 0.5, coverage
-    vis: Image,    // BC3, half resolution: directional visibility a, b/3 + 0.5
+    vis: Image,    // BC3, half resolution: sky visibility, normal spread, sky slope, leaf share
     grid: u32,
     res: Res,
     mips: u32,
 }
 
-/// GPU bytes of an atlas of `grid` x `grid` frames of `res` texels with all its levels.
-fn atlas_bytes(grid: u32, res: Res) -> u64 {
-    let s = (grid * res[0]) as u64 * (grid * res[1]) as u64;
-    // BC3/BC5: 1 byte per texel; vis at quarter area; mips +1/3
-    (s * 3 + s / 4) * 4 / 3
-}
-
 impl BcAtlas {
     fn bytes(&self) -> u64 {
-        atlas_bytes(self.grid, self.res)
+        crate::atlas::stream_bytes(self.grid, self.res, self.mips)
     }
     fn destroy(&mut self, gpu: &Gpu) {
         for img in [&mut self.albedo, &mut self.normal, &mut self.depth, &mut self.vis] {
@@ -392,7 +385,7 @@ impl VariantAtlas {
         self.full.as_ref().or(self.base.as_ref())
     }
     fn full_bytes(&self) -> u64 {
-        atlas_bytes(self.grid, self.res)
+        crate::atlas::stream_bytes(self.grid, self.res, self.mips)
     }
     /// The texel size of the full atlas (m), from the bounding sphere's radius.
     fn texel(&self, radius: f32) -> f32 {
@@ -449,7 +442,8 @@ impl ImpostorSettings {
     pub fn res_for(&self, radius: f32, lod_scale: f32) -> u32 {
         // Small plants switch to impostors closer, but only down to 0.35x the tree texel density.
         let r = (2.0 * radius / (self.texel * lod_scale.max(0.35))).round() as u32;
-        (r.div_ceil(32) * 32).clamp(32, self.max_res.max(32))
+        // An arbitrary --imp-res cap must still leave complete BC blocks in every mip.
+        (r.div_ceil(32) * 32).clamp(32, (self.max_res / 32).max(1) * 32)
     }
 }
 
@@ -457,34 +451,63 @@ impl ImpostorSettings {
 /// `square` texels that shows the plant's whole bounding sphere: the square cropped, about its
 /// centre, to what the plant can cover in any view. `across`, `up`: how far the plant reaches
 /// from the sphere's centre sideways and at all (asset.rs TreeAsset::reach), in texels. A
-/// margin of one texel of the coarsest level stays empty around the plant (what a filtered
-/// lookup at the plant's edge reads). The frame is a whole number of BC blocks of the coarsest
-/// level and at least 8 of its texels, as the square is, and the crop starts on a whole block of
-/// every level: the blocks that remain, at every level, are the square bake's.
-fn frame_res(square: u32, mips: u32, across: f32, up: f32) -> (Res, [u32; 2]) {
-    let step = 4 << (mips - 1);
-    let margin = (1 << (mips - 1)) as f32 + 1.0;
+/// gutter of at least half a coarsest texel protects the bilinear footprint. Only the
+/// whole atlas has to end on a BC block. On even grids two adjacent frames may share
+/// a block at the last mip, with independent texels and no cross-frame downsampling.
+/// The centred offset is a whole number of texels at every level. This preserves all
+/// the original views, ray positions, mip levels and fine-level BC block boundaries.
+fn frame_res(square: u32, mips: u32, grid: u32, across: f32, up: f32) -> (Res, [u32; 2]) {
+    let coarse = 1 << (mips - 1);
+    let step = if grid % 2 == 0 { 2 * coarse } else { 4 * coarse };
     let side = |reach: f32| {
-        let want = (2.0 * (reach + margin)).ceil() as u32;
-        let mut s = (want.div_ceil(step).max(2) * step).min(square);
-        // (the crop, half the difference, a whole step too)
-        if !(square - s).is_multiple_of(2 * step) {
-            s += step;
-        }
-        s
+        let need = (2.0 * reach).ceil() as u32 + coarse + 2;
+        (need.max(4 * coarse).div_ceil(step) * step).min(square)
     };
     let res = [side(across), side(up)];
     (res, [(square - res[0]) / 2, (square - res[1]) / 2])
 }
 
-/// Mip count for a frame resolution: every encoded level must stay a multiple of 4 (BC blocks)
-/// and frames keep at least 8 texels.
+/// Before cropping, every square level has at least 8 texels and whole BC blocks.
 fn atlas_mips(res: u32) -> u32 {
     let mut m = 1;
     while (res >> m) >= 8 && (res >> m).is_multiple_of(4) {
         m += 1;
     }
     m
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+
+    #[test]
+    fn crop_keeps_extent_and_mip_alignment() {
+        for square in (32..=512).step_by(32) {
+            let mips = atlas_mips(square);
+            for grid in [5, 6, 12, 15] {
+                for reach in 0..=square / 2 {
+                    let (res, start) = frame_res(square, mips, grid, reach as f32, square as f32 * 0.5);
+                    assert!(res[0] >= 2 * reach && res[0] <= square);
+                    assert_eq!(res[0] + 2 * start[0], square);
+                    assert_eq!(res[1], square);
+                    assert_eq!(start[0] % (1 << (mips - 1)), 0);
+                    assert!(res[0] >> (mips - 1) >= 4);
+                    let layout = crate::atlas::layout(grid, res, mips);
+                    assert_eq!(crate::atlas::stream_bytes(grid, res, mips), layout.iter().map(|r| r.bytes).sum::<u64>());
+                    for r in layout {
+                        assert!(r.size.iter().all(|x| *x % 4 == 0));
+                        assert_eq!(r.bytes, r.size[0] as u64 * r.size[1] as u64);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_crown_does_not_need_a_square() {
+        let (res, _) = frame_res(256, atlas_mips(256), 12, 38.0, 116.0);
+        assert_eq!(res, [128, 256]);
+    }
 }
 
 struct MeshGpu {
@@ -772,7 +795,6 @@ pub struct Renderer {
     /// Shader Execution Reordering chosen by the camera's height (ser_for_height); false once
     /// --view-opts ser= sets it by hand (ser=auto gives it back)
     ser_auto: bool,
-    bake_pipe: RtPipeline,
     mip_layout: vk::PipelineLayout,
     mip_pipe: vk::Pipeline,
     mip_set_layout: vk::DescriptorSetLayout,
@@ -1330,8 +1352,8 @@ impl Renderer {
             let square = imp.res_for(r / vi.texel_scale, vi.lod_scale);
             let mips = atlas_mips(square);
             let texels = square as f32 / (2.0 * r);
-            let (res, crop) = frame_res(square, mips, reach[v].0 * texels, reach[v].1 * texels);
-            square_bytes += atlas_bytes(imp.grid, [square, square]);
+            let (res, crop) = frame_res(square, mips, imp.grid, reach[v].0 * texels, reach[v].1 * texels);
+            square_bytes += crate::atlas::stream_bytes(imp.grid, [square, square], mips);
             imp_infos.push(ImpostorInfo {
                 center_radius: [c.x, c.y, c.z, r],
                 // w: 1 = foliage only (grass, ferns: no bark, so never classify texels as bark by
@@ -1583,7 +1605,7 @@ impl Renderer {
         let bcenc_set_layout = unsafe {
             gpu.device.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bcenc_bindings), None)?
         };
-        let bcenc_push = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::COMPUTE).offset(0).size(16)];
+        let bcenc_push = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::COMPUTE).offset(0).size(20)];
         let bcenc_layout = unsafe {
             gpu.device.create_pipeline_layout(
                 &vk::PipelineLayoutCreateInfo::default().set_layouts(&[bcenc_set_layout]).push_constant_ranges(&bcenc_push),
@@ -1618,6 +1640,8 @@ impl Renderer {
             println!("SI_PROF_CLOCK: the counting variants of the ray tracing shaders (shaders/prof.glsl)");
         }
         let gpu_ser = gpu.ser;
+        let t_pipelines = Instant::now();
+        println!("Preparing ray tracing pipelines. The first run with new shaders can take a minute.");
         let main_pipe = match (gpu.ser, prof_clock) {
             (true, false) => {
                 println!("Shader Execution Reordering on");
@@ -1627,14 +1651,13 @@ impl Renderer {
             (false, false) => create_rt_pipeline(&gpu, pipe_layout, spv!("main.rgen"), 0)?,
             (false, true) => create_rt_pipeline(&gpu, pipe_layout, if prof_mask & 1 != 0 { spv!("main_prof.rgen") } else { spv!("main.rgen") }, prof_mask)?,
         };
-        // (the bake always with the committed intersection shader, whatever SI_RINT_FULLSEG says)
-        let bake_pipe = create_rt_pipeline_with(&gpu, pipe_layout, spv!("bake.rgen"), 0, 0)?;
         // (the pipeline without Shader Execution Reordering, ready for the globe from high up:
         // ser_for_height switches without a stall)
         let mut pipes = std::collections::HashMap::new();
-        if gpu.ser && !prof_clock {
+        if on_globe && gpu.ser && !prof_clock {
             pipes.insert((0u8, std::env::var("SI_RINT_FULLSEG").is_ok() as u8, false), create_rt_pipeline(&gpu, pipe_layout, spv!("main.rgen"), 0)?);
         }
+        println!("Render pipelines ready in {:.2}s", t_pipelines.elapsed().as_secs_f32());
         let prof_bytes = (PROF_SLOTS * PROF_COPIES * 8) as u64;
         let prof_buf = gpu.create_buffer(prof_bytes, vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuOnly, "prof counters")?;
         let mesh_mask = crate::mesh_mask::MeshMask::new(&gpu, spv!("mask.comp"))?;
@@ -1819,7 +1842,6 @@ impl Renderer {
             pipes,
             pipe_key: (gpu_ser as u8, std::env::var("SI_RINT_FULLSEG").is_ok() as u8),
             ser_auto: true,
-            bake_pipe,
             mip_layout,
             mip_pipe,
             mip_set_layout,
@@ -2480,6 +2502,12 @@ impl Renderer {
             println!("Impostor atlases: all {} in the cache ({})", self.used_variant.iter().filter(|&&u| u).count(), crate::atlas::DIR);
             return self.load_base_atlases(t_all);
         }
+        // A warm start never traces a bake ray. Don't compile the second RT pipeline then.
+        // Always bake with the standard intersection shader, even under SI_RINT_FULLSEG.
+        println!("Preparing to bake {} missing impostor atlases...", missing.len());
+        let mut bake_pipe = create_rt_pipeline_with(&self.gpu, self.pipe_layout, spv!("bake.rgen"), 0, 0)?;
+        println!("Bake pipeline ready in {:.2}s", t_all.elapsed().as_secs_f32());
+        let t_bake = Instant::now();
         let max_w = missing.iter().map(|&v| self.atlases[v].grid * self.atlases[v].res[0]).max().unwrap_or(32);
         let max_h = missing.iter().map(|&v| self.atlases[v].grid * self.atlases[v].res[1]).max().unwrap_or(32);
         let smips = missing.iter().map(|&v| self.atlases[v].mips).max().unwrap_or(1);
@@ -2629,14 +2657,14 @@ impl Renderer {
             for row in 0..grid {
                 push.frame_offset = row * grid;
                 self.gpu.one_time(|cb| unsafe {
-                    d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::RAY_TRACING_KHR, self.bake_pipe.pipe);
+                    d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::RAY_TRACING_KHR, bake_pipe.pipe);
                     d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::RAY_TRACING_KHR, self.pipe_layout, 0, &[self.bake_set], &[]);
                     d.cmd_push_constants(cb, self.pipe_layout, vk::ShaderStageFlags::RAYGEN_KHR, 0, bytemuck::bytes_of(&push));
                     self.gpu.rt_fn.cmd_trace_rays(
                         cb,
-                        &self.bake_pipe.rgen,
-                        &self.bake_pipe.miss,
-                        &self.bake_pipe.hit,
+                        &bake_pipe.rgen,
+                        &bake_pipe.miss,
+                        &bake_pipe.hit,
                         &vk::StridedDeviceAddressRegionKHR::default(),
                         res[0],
                         res[1],
@@ -2667,7 +2695,7 @@ impl Renderer {
                     let scratch_level = if r.img == 3 { r.level + 1 } else { r.level };
                     let (bx, by) = (r.size[0] / 4, r.size[1] / 4);
                     d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, self.bcenc_layout, 0, &[enc_sets[scratch_level as usize]], &[]);
-                    let pc = [r.img as u32, bx, by, (r.offset / 16) as u32];
+                    let pc = [r.img as u32, bx, by, (r.offset / 16) as u32, grid];
                     d.cmd_push_constants(cb, self.bcenc_layout, vk::ShaderStageFlags::COMPUTE, 0, bytemuck::cast_slice(&pc));
                     d.cmd_dispatch(cb, bx.div_ceil(8), by.div_ceil(8), 1);
                 }
@@ -2706,12 +2734,14 @@ impl Renderer {
         }
         self.gpu.destroy_buffer(&mut enc);
         self.gpu.destroy_buffer(&mut enc_host);
+        self.gpu.destroy_buffer(&mut bake_pipe._sbt);
+        unsafe { self.gpu.device.destroy_pipeline(bake_pipe.pipe, None) };
         println!(
             "Baked {} impostors ({:.0}M source triangles) into {} in {:.1}s",
             missing.len(),
             total_tris as f64 / 1e6,
             crate::atlas::DIR,
-            t_all.elapsed().as_secs_f32()
+            t_bake.elapsed().as_secs_f32()
         );
         self.load_base_atlases(t_all)
     }
@@ -2721,7 +2751,10 @@ impl Renderer {
     /// forest, every variant in view), and nothing for the others.
     fn load_base_atlases(&mut self, t_all: Instant) -> Result<()> {
         // (every variant's file stays, also those this scene does not show: the next biome's)
-        crate::atlas::prune(&self.atlases.iter().map(|a| a.path.clone()).collect::<Vec<_>>());
+        // A filtered gallery doesn't know the cache keys of the other species.
+        if !std::env::args().any(|a| a == "--species") {
+            crate::atlas::prune(&self.atlases.iter().map(|a| a.path.clone()).collect::<Vec<_>>());
+        }
         if self.globe.is_some() {
             let mut bytes = 0u64;
             for v in 0..self.atlases.len() {

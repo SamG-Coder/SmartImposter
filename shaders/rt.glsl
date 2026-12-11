@@ -26,9 +26,9 @@ struct HitPayload {
 
 // Impostor hit attributes passed from the intersection to the closest-hit shader.
 struct ImpHit {
-    uint albedoAo; // unorm4x8: sqrt(albedo).rgb, ao
-    uint normal;   // snorm2x16 octahedral, object space
-    uint vis;      // unorm4x8: directional self-visibility a, b/3 + 0.5
+    // Keep the attribute at 12 bytes. Only the closest hit fetches the material.
+    vec2 uv;
+    float lod;
 };
 
 // Custom index layout: low 8 bits mesh/variant id, bits 8..10 impostor mask colour, bits 11..23 seed.

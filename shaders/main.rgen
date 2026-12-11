@@ -599,8 +599,7 @@ void main() {
         float ndlDir = dot(nDir, L);
 
         // Offset the shadow origin to the side of the surface the light is on (back-lit leaves must
-        // not hit themselves). Impostor hits exclude their own tree from the shadow ray via the
-        // instance mask; their self-shadowing comes from the baked directional visibility.
+        // not hit themselves). Impostors march their own crown from the sun side.
         float side = dot(ng, L) >= 0.0 ? 1.0 : -1.0;
         // (as far off the surface as its distance allows: an ant's eye sees a millimetre)
         vec3 so = imp ? p + L * (0.05 + pl.t * 2e-4) : p + ng * side * (min(0.003, pl.t * 2e-3) + pl.t * 1.5e-4 + 1.5e-5);
@@ -749,7 +748,10 @@ void main() {
         bool terrain = mat == MAT_TERRAIN || lawn || (pl.flags & FLAG_LITTER) != 0u;
         float aoRange = terrain ? 30.0 : g.params.w;
         PROF_BEGIN(pAo)
-        if ((!imp || lawn) && g.iparams.w > 0u && (profSkip & 2u) == 0u && pl.t < (terrain ? 600.0 : 150.0)) {
+        // A forced long mesh distance must not switch off leaf AO partway
+        // through a distance comparison. The default handover is much nearer.
+        bool plantMesh = !imp && (mat == MAT_LEAF || mat == MAT_BARK);
+        if ((!imp || lawn) && g.iparams.w > 0u && (profSkip & 2u) == 0u && pl.t < (terrain || plantMesh ? 600.0 : 150.0)) {
             float occ = 0.0;
             for (uint i = 0u; i < g.iparams.w; ++i) {
                 vec3 d2 = cosineSample(n, rng);
@@ -1444,6 +1446,15 @@ void main() {
     // This frame's sample and hit distance; taa.comp blends it into the history.
     // eye adaptation before the 16-bit targets (moonlit radiance would flush to zero in them)
     if (globe() && dbg == 0u) col *= g.sunTrue.w;
+    // Gallery measurements (tools/impostor_audit.py). Pack ray distance in centimetres
+    // in RG, high byte first. B identifies the actual representation that won the ray.
+    // Use a single unfiltered sample (--dlss off --ss 1 --no-taa).
+    if (dbg == 13u) {
+        bool plant = pl.t > 0.0 && (pl.flags & 0xFFu) <= MAT_LEAF;
+        uint cm = uint(clamp(round(pl.t * 100.0), 0.0, 65535.0));
+        col = plant ? vec3(float(cm >> 8), float(cm & 255u),
+                           (pl.flags & FLAG_IMPOSTOR) != 0u ? 255.0 : 128.0) / 255.0 : vec3(0.0);
+    }
     if (blind) col = vec3(0.0); // (behind a fly's head: neither eye looks there)
     imageStore(curImg, ivec2(px), vec4(col, 1.0));
     imageStore(depthImg, ivec2(px), vec4(pl.t < 0.0 ? 10.0 * farRay() : pl.t));

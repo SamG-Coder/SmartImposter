@@ -392,6 +392,23 @@ pub fn find(name: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.name == n)
 }
 
+/// Closest generated preset to the RESOLVE class at a site's centre. An explicit
+/// --biome still wins. No map (or no mapped land) keeps the temperate default.
+pub fn for_site(class: u8) -> &'static Preset {
+    use crate::globe::biomes as b;
+    let name = match class {
+        b::TROPICAL_MOIST | b::MANGROVES | b::SUBTROPICAL_FLOODED => "rainforest",
+        b::TROPICAL_DRY | b::SAVANNA | b::TEMPERATE_GRASSLAND => "savanna",
+        b::BOREAL => "boreal",
+        b::TROPICAL_CONIFER | b::TEMPERATE_CONIFER | b::MONTANE => "alpine",
+        b::TUNDRA => "tundra",
+        b::MEDITERRANEAN => "mediterranean",
+        b::DESERT => "desert",
+        _ => "temperate",
+    };
+    find(name).expect("built-in biome preset")
+}
+
 pub fn names() -> String {
     PRESETS.iter().map(|p| p.name).collect::<Vec<_>>().join(", ")
 }
@@ -401,6 +418,16 @@ pub fn set(p: &'static Preset) {
 }
 
 impl Preset {
+    /// Match the globe's foliage where its palette has a direct equivalent.
+    pub fn foliage(&self) -> u8 {
+        match self.name {
+            "rainforest" => 1,
+            "boreal" | "alpine" => 3,
+            "temperate" => 11,
+            _ => 0,
+        }
+    }
+
     /// The ground slot map for the shaders: 12 scan indices, one byte each (Globals.biome), and
     /// in the last word's low byte the ground's albedo (clouds.glsl cloudGroundAlbedo).
     pub fn ground_packed(&self) -> [u32; 4] {
@@ -428,6 +455,16 @@ impl Preset {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn site_presets_follow_ecoregions() {
+        use crate::globe::biomes as b;
+        assert_eq!(for_site(0).name, "temperate");
+        assert_eq!(for_site(b::BOREAL).name, "boreal");
+        assert_eq!(for_site(b::TROPICAL_MOIST).name, "rainforest");
+        assert_eq!(for_site(b::DESERT).name, "desert");
+        assert_eq!(for_site(b::MEDITERRANEAN).name, "mediterranean");
+    }
 
     #[test]
     fn presets_are_well_formed() {
