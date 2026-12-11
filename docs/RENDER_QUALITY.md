@@ -59,6 +59,33 @@ The growth simulation now checks the actual position of every accepted tree agai
 
 A site uses the closest available preset for its centre's ecoregion, with an explicit `--biome` taking precedence. The globe takes the local vegetation mix from the same winning biome when filling a missing coast cell. Scatter and tree cover share a land cover sample and the lake exclusion applies to both. Three globe captures and a Mediterranean site exercised these paths. Every generated preset passed a 1.2 km canopy check for spacing, habitat and nonempty growth.
 
+## Local lighting and river follow-up
+
+The earlier tables isolate the atlas and material changes. The updated local daylight uses the first ambient occlusion ray to gather a shaded diffuse bounce once per pixel per eight frames. The gather fades between 15 and 40 m. An estimate of transmitted canopy light and ground reflection fills in between samples, on foliage and at distance. The display curve also lifts deep shade. The globe retains its own lighting.
+
+### Matched lighting captures
+
+RTX 5080, 1600 × 900, DLSS Quality, temperate, 8 km radius, wind off, 96 frames per view. Each camera ran in the order previous, updated, updated, previous with history reset between runs. All four renders used the same regenerated geometry. The previous setting disables both the new indirect light and the tone curve change. The GPU timing for each setting is the mean of two runs. The difference includes the lighting and tone curve changes on the same scene. The luma column uses the median of the bottom 35% of the first capture per setting, with display RGB weighted by (0.2126, 0.7152, 0.0722) on a 0 to 255 scale.
+
+| Camera | Luma before | Luma after | GPU before | GPU after |
+|---|---:|---:|---:|---:|
+| Under canopy | 6.14 | 40.70 | 3.75 ms | 4.35 ms |
+| Facing the forest floor | 6.21 | 41.98 | 3.70 ms | 4.53 ms |
+| River clearing | 55.52 | 81.79 | 5.98 ms | 6.17 ms |
+
+The previous and updated lighting both left 0.12% of the clearing frame at luma 250 or higher. Repeating the 12-view accumulated gallery comparison with the new light gave mean RGB gaps of 4.75, 3.33, 5.74 and 7.43 at 40, 65, 120 and 240 m respectively. The mean was 5.31 and the per-pixel MAE was 27.07. The geometry and packed depth output are unchanged from the atlas audit.
+
+### Terrain and river checks
+
+The procedural start moved within the basin when the network was regenerated. Old absolute cameras can sit above or below the ground. Use `--views` for surface-relative heights. The drainage audit on the 144 km terrain found 969 reaches with 924 internal joins. Every reach had non-increasing levels and every internal endpoint had a downstream start at the same coordinates and elevation. The test covers the drainage polylines. Fine channels can still be lost on the coarse terrain mesh at long distance. Flow speed is derived from grade and bed profile. The simulation does not model transient floods.
+
+Use these commands for the first matched camera, a river-level view, and the drainage check.
+
+```powershell
+target/release/smart_imposter.exe --size 1600x900 --radius 8000 --wind 0 --dlss quality --frames 96 --views "-1450.74,1.7,-272.66,397.3,1.6;-1450.74,1.7,-272.66,397.3,1.6;18.30,3.1,-9.38,127,-8" --view-opts "reset=1,skip=16384;reset=1;reset=1" --shot shots/lighting.png
+cargo test --release --locked growth_tests::audit_drainage -- --ignored --nocapture
+```
+
 ## Reproduce
 
 Run from the repository root with the usual assets and environment. Python needs NumPy and Pillow. The two gallery audits use separate output directories. To compare older impostors to a fixed mesh, pass `--analyse-only --mesh-reference <updated-folder>` on the older capture directory, with the same species list, cameras and mode. This writes `fixed-mesh.csv` alongside `metrics.csv`. Older builds need the same debug 13 instrumentation for comparable masks.

@@ -101,7 +101,6 @@ const TUNDRA: u8 = 16;
 const LICHEN: u8 = 17;
 const BOREAL_FLOOR: u8 = 18;
 const SOIL_MUD: u8 = 20;
-const SALT: u8 = 21;
 const STEPPE: u8 = 24;
 const DRY_GRASS: u8 = 25;
 /// the mountain layers (rock cliff, dark rock, snow, scree, lichen rock) stay themselves
@@ -256,7 +255,7 @@ pub const PRESETS: &[Preset] = &[
         grass_cover: 0.18,
         rocks: 0.3,
         deadwood: 0.0,
-        ground: ground(ARID, STEPPE, ARID, SAND, SALT, PEBBLES, STEPPE),
+        ground: ground(ARID, STEPPE, ARID, SAND, CLAY, PEBBLES, STEPPE),
         dry_tint: 15,
         dry_bias: 0.7,
         wet_scale: 0.35,
@@ -418,6 +417,22 @@ pub fn set(p: &'static Preset) {
 }
 
 impl Preset {
+    /// Vertical relief, small-scale roughness and channel width relative
+    /// to the temperate basin. Scaling the drainage and bed together keeps
+    /// the same connected catchments in each climate.
+    pub fn landscape(&self) -> (f32, f32, f32) {
+        match self.name {
+            "alpine" | "snow" => (1.45, 1.25, 0.86),
+            "rainforest" => (1.06, 1.10, 1.38),
+            "boreal" => (0.85, 0.78, 1.08),
+            "tundra" => (0.62, 0.56, 1.14),
+            "savanna" => (0.72, 0.64, 0.78),
+            "mediterranean" => (1.14, 1.12, 0.82),
+            "desert" => (0.84, 0.65, 0.64),
+            _ => (1.0, 1.0, 1.0),
+        }
+    }
+
     /// Match the globe's foliage where its palette has a direct equivalent.
     pub fn foliage(&self) -> u8 {
         match self.name {

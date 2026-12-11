@@ -143,6 +143,10 @@ struct Land {
     sx: f32,
     sz: f32,
     h0: f32,
+    relief: f32,
+    roughness: f32,
+    channel_scale: f32,
+    desert: bool,
 }
 
 fn land() -> &'static Land {
@@ -150,7 +154,9 @@ fn land() -> &'static Land {
     L.get_or_init(|| {
         let e = Erosion::generate(SIM_HALF);
         let (sx, sz) = e.start_point();
-        let mut l = Land { e, sx, sz, h0: 0.0 };
+        let preset = crate::biome::current();
+        let (relief, roughness, channel_scale) = preset.landscape();
+        let mut l = Land { e, sx, sz, h0: 0.0, relief, roughness, channel_scale, desert: preset.name == "desert" };
         l.h0 = raw_sample(&l, 0.0, 0.0).0;
         println!("Start: simulation ({sx:.0}, {sz:.0}), height {:.0} m", l.h0);
         l
@@ -274,8 +280,8 @@ impl Site {
         a + (b - a) * ty
     }
 
-    /// Bed height (local y, with the curvature), water fraction, bank proximity and water depth.
-    fn sample(&self, x: f32, z: f32) -> (f32, f32, f32, f32) {
+    /// Bed height, water fraction, bank proximity, depth and surface velocity.
+    fn sample(&self, x: f32, z: f32) -> GroundSample {
         let (d, lat, lon) = self.geo(x, z);
         let h = self.terrain.height(lat, lon).max(0.0) as f64;
         let y = (EARTH_RADIUS as f64 + h) * d.dot(self.up) - EARTH_RADIUS as f64;
@@ -292,7 +298,12 @@ impl Site {
         let y = y as f32;
         let lake_depth = (0.25 + 5.0 * smoothstep(0.5, 1.0, water)) * smoothstep(0.02, 0.5, water);
         let (mut y, mut water, mut bank, mut depth) = (y - lake_depth, water, bank, lake_depth);
-        if let Some((dist, w, level, _)) = self.drainage.as_ref().and_then(|e| e.river(x, z)) {
+        let mut velocity = [0.0; 2];
+        if let Some(ch) = self.drainage.as_ref().and_then(|e| e.river(x, z)) {
+            let (dist, w, level) = (ch.offset.abs(), ch.width, ch.level);
+            if dist < w && water < 0.5 {
+                velocity = ch.velocity;
+            }
             // a channel cut into the real valley floor along the drainage line: banks down to the
             // water surface, the bed below it
             let curv = (x * x + z * z) / (2.0 * EARTH_RADIUS);
@@ -308,7 +319,7 @@ impl Site {
             water = water.max(1.0 - smoothstep(w - 1.5, w + 0.5, dist));
             bank = bank.max((1.0 - smoothstep(w, w + 12.0 + 1.5 * w, dist)) * 0.9);
         }
-        (y, water, bank, depth.max(0.0))
+        (y, water, bank, depth.max(0.0), velocity)
     }
 
     /// Tree cover fraction (0..1) over ~60 m around the point.
@@ -343,10 +354,20 @@ fn twi(x: f32, z: f32) -> f32 {
     l.e.wetness(x + l.sx, z + l.sz)
 }
 
+// Bed elevation, wet fraction, bank proximity, signed depth, downstream velocity.
+// Dry banks carry the negative continuation of the bed slope for shoreline interpolation.
+type GroundSample = (f32, f32, f32, f32, [f32; 2]);
+
+// All 24 bits fit exactly in a nonnegative f32. Code 128 means still water.
+fn pack_bank_flow(bank: f32, velocity: [f32; 2]) -> f32 {
+    let encode = |v: f32| (v.clamp(-2.5, 2.5) * 50.0 + 128.0).round() as u32;
+    ((bank.clamp(0., 1.) * 255.).round() as u32 | (encode(velocity[0]) << 8) | (encode(velocity[1]) << 16)) as f32
+}
+
 /// Raw terrain height, water (0..1) and bank proximity (0..1). The eroded heightfield (bicubic),
 /// small-scale relief the 141 m simulation grid cannot hold, and the river channels carved along
 /// the drainage network: flat floodplains, banks, and a water surface that only falls downstream.
-fn raw_sample(l: &Land, x: f32, z: f32) -> (f32, f32, f32, f32) {
+fn raw_sample(l: &Land, x: f32, z: f32) -> GroundSample {
     let (sx, sz) = (x + l.sx, z + l.sz);
     let e = &l.e;
     let mtn = smoothstep(0.35, 1.1, e.uplift(sx, sz));
@@ -356,40 +377,68 @@ fn raw_sample(l: &Land, x: f32, z: f32) -> (f32, f32, f32, f32) {
         + (0.8 + 1.6 * mtn) * fbm(sx / 28.0, sz / 28.0, 3, 31)
         + (0.35 + 0.5 * mtn) * fbm(sx / 11.0, sz / 11.0, 2, 33)
         + mtn * 80.0 * (ridged(sx / 1500.0, sz / 1500.0, 5, 67) - 0.45);
-    let mut h = e.height(sx, sz) + detail;
-    let (mut water, mut bank, mut depth) = (0.0, 0.0, 0.0f32);
-    if let Some((d, w, level, area)) = e.river(sx, sz) {
-        // floodplain: wider for larger rivers, narrow in the mountains (gorges)
-        let fw = (w * 4.0 + 25.0 + 4.0 * (area / 1.0e6).sqrt()).min(450.0) * (1.0 - 0.6 * mtn);
-        let floor_h = level + 0.9 + 0.6 * fbm(sx / 70.0, sz / 70.0, 2, 37);
-        h = floor_h + (h - floor_h) * smoothstep(w, w + fw, d);
-        let surf = level - 0.3;
-        h = surf + (h - surf) * smoothstep(w - 1.0, w + 5.0, d);
-        // the riverbed below the surface: deeper in the middle, deeper for bigger rivers
-        let bed = h - (0.35 + 0.05 * w).min(2.5) * (1.0 - (d / w).powi(2)).max(0.0);
-        depth = (surf - bed).max(0.0) * (d < w + 1.0) as u32 as f32;
-        h = bed;
-        water = 1.0 - smoothstep(w - 1.5, w + 0.5, d);
-        bank = (1.0 - smoothstep(w, w + 20.0 + 1.5 * w, d)) * (0.85 + 0.15 * smoothstep(4.0, 12.0, w));
+    let mut h = e.height(sx, sz) * l.relief + detail * l.roughness;
+    if l.desert {
+        // Low wind-aligned dune trains on the plains, masked out by the floodplain.
+        let drift = fbm(sx / 510.0, sz / 510.0, 3, 187);
+        let crest = ((sx + sz * 0.36) * 0.052 + drift * 5.0).sin();
+        h += (1.0 - mtn) * (3.5 * crest + 0.8 * crest * crest) * (0.65 + 0.35 * drift);
     }
-    (h, water, bank, depth)
+    let Some(ch) = e.river(sx, sz) else { return (h, 0., 0., 0., [0.; 2]) };
+    let d = ch.offset.abs();
+    let w = (ch.width * l.channel_scale).max(3.0);
+    let along = fbm(sx / 57.0, sz / 57.0, 3, 37);
+    let bar = fbm(sx / 21.0, sz / 21.0, 2, 79);
+    let inside = (ch.offset / w).clamp(-1.0, 1.0) * ch.bend;
+    // Broad, gently sloping inside bars opposite deep outside cut banks.
+    let shore = w * (1.0 + 0.11 * bar - 0.08 * inside);
+    let edge = d - shore;
+    let shelf = (0.5 + 0.45 * inside + 0.32 * along).clamp(0.0, 1.0);
+    let surface = ch.level * l.relief - 0.3;
+    let fw = ((w * 3.0 + 16.0 + 3.0 * (ch.area / 1.0e6).sqrt()).min(290.0)
+        * (1.0 - 0.58 * mtn) * (1.0 + 0.25 * along)).max(12.0);
+    let bank_width = 3.0 + shelf * (6.0 + 0.52 * w);
+    let rise = 0.75 + 0.64 * (1.0 - shelf) + 0.38 * bar;
+    let floodplain = surface + rise * smoothstep(-0.4, bank_width, edge)
+        + (0.65 + 0.84 * along + 0.2 * bar) * smoothstep(0.0, fw, edge);
+    h = floodplain + (h - floodplain) * smoothstep(bank_width, bank_width + fw, edge);
+    let u = (d / shore).min(1.0);
+    let profile = (1.0 - u * u) * (1.0 - 0.58 * inside);
+    let scale = (0.30 + 0.068 * w).min(3.1) * (1.0 + 0.22 * along + 0.13 * bar);
+    // Continue the derivative of the parabolic bed past each bank. A fixed
+    // value outside makes the shoreline zigzag from triangle to triangle.
+    let depth = if edge > 0.0 {
+        -2.0 * edge / shore * (1.0 - 0.58 * inside) * scale
+    } else {
+        profile * scale
+    };
+    if depth > 0.0 {
+        h = surface - depth;
+    }
+    let water = 1.0 - smoothstep(-1.1, 0.65, edge);
+    let belt = (bank_width + 6.0 + w * (0.50 + 0.64 * shelf)) * (1.0 + 0.55 * along + 0.17 * bar);
+    let bank = 1.0 - smoothstep(0.0, belt.max(6.0), edge);
+    let speed = (0.24 + 0.76 * profile).clamp(0.0, 1.1);
+    (h, water, bank, depth, ch.velocity.map(|v| v * speed))
 }
 
 /// Terrain (bed) height (with the start clearing's reduced relief and the Earth's curvature),
 /// water fraction, bank proximity and water depth over the bed.
-pub fn terrain_sample(x: f32, z: f32) -> (f32, f32, f32, f32) {
+fn terrain_sample(x: f32, z: f32) -> GroundSample {
     if let Some(s) = site() {
         return s.sample(x, z);
     }
     if park() {
-        return (park_height(x, z) - (x * x + z * z) / (2.0 * EARTH_RADIUS), 0.0, 0.0, 0.0);
+        return (park_height(x, z) - (x * x + z * z) / (2.0 * EARTH_RADIUS), 0.0, 0.0, 0.0, [0.; 2]);
     }
     let l = land();
     let r2 = x * x + z * z;
     // The start clearing keeps a third of the local relief (around the height at the origin).
     let f = 0.35 + 0.65 * smoothstep(0.0, 250.0, r2.sqrt());
-    let (h, water, bank, depth) = raw_sample(l, x, z);
-    (l.h0 + (h - l.h0) * f - r2 / (2.0 * EARTH_RADIUS), water, bank, depth)
+    let (h, water, bank, depth, flow) = raw_sample(l, x, z);
+    // Flatten the start clearing without tilting the water through it.
+    let f = f + (1.0 - f) * smoothstep(0.0, 0.65, bank);
+    (l.h0 + (h - l.h0) * f - r2 / (2.0 * EARTH_RADIUS), water, bank, depth, flow)
 }
 
 
@@ -458,13 +507,20 @@ impl World {
         let slope = (gx * gx + gz * gz).sqrt();
         let large = fbm(x / 4500.0, z / 4500.0, 4, 13);
         let ragged = fbm(x / 380.0, z / 380.0, 3, 7);
-        // meadows on flat, wet valley floors (farmed / grazed), woods on the slopes
-        let floodplain = twi(x, z) * (1.0 - smoothstep(0.03, 0.15, slope));
+        // Drainage and exposure matter more in water-limited habitats. In
+        // humid climates canopy can occupy even the flat valley floor.
+        let drainage = twi(x, z);
+        let aridity = (2.5 * bp.dry_bias).clamp(0.0, 1.0);
+        let humid = (-4.0 * bp.dry_bias).clamp(0.0, 1.0);
+        let floodplain = drainage * (1.0 - smoothstep(0.03, 0.15, slope));
+        let exposure = (0.5 + 1.8 * gz).clamp(0.0, 1.0);
+        let shelter = aridity * (0.62 * drainage - 0.19 * exposure - 0.12);
         // a strip of alder / poplar lines the rivers (not on the gravel bars)
         // the biome: how much of the land is forest, how much of the river banks (biome.rs)
         // (the biome's riparian strip: a broad belt, or a ribbon right at the water)
         let riparian = smoothstep(bp.riparian_from, (bp.riparian_from + 0.35).min(0.97), bank);
-        let land = 0.85 * large - 0.45 * floodplain + 1.6 * slope.min(0.35) + 0.22 * ragged + 0.2;
+        let land = 0.85 * large + (0.53 * humid - 0.45) * floodplain
+            + (1.6 - 1.35 * aridity) * slope.min(0.35) + 0.26 * ragged + 0.2 + shelter;
         let v_land = if bp.forest >= 1.0 {
             land + 0.3 * (bp.forest - 1.0)
         } else {
@@ -472,7 +528,9 @@ impl World {
         };
         let v = v_land + 0.7 * riparian * bp.riparian;
         let river = (1.0 - water) * (1.0 - smoothstep(0.8, 0.95, bank));
-        clearing * treeline * river * smoothstep(-0.12, 0.28, v)
+        let soil = 1.0 - smoothstep(0.57, 1.02, slope);
+        let exposed_limit = 1.0 - smoothstep(1240.0, 1450.0, alt - bp.alt_shift + 85.0 * (ragged + exposure));
+        clearing * treeline.min(exposed_limit) * soil * river * smoothstep(-0.12, 0.28, v)
     }
 
     /// Water (0..1) and bank proximity (0..1) of the triangulated terrain at (x, z).
@@ -496,8 +554,8 @@ fn biome(world: &World, x: f32, z: f32) -> Biome {
     let dens = world.forest_density(x, z);
     let wet = world.wetness(x, z);
     let edge = smoothstep(0.05, 0.45, dens) * (1.0 - smoothstep(0.55, 0.95, dens));
-    let beech = smoothstep(-0.15, 0.3, fbm(x / 700.0, z / 700.0, 3, 41));
-    let aspen = smoothstep(0.12, 0.42, fbm(x / 170.0, z / 170.0, 3, 53));
+    let beech = smoothstep(-0.15, 0.3, fbm(x / 700.0, z / 700.0, 3, 41) + 0.32 * (dens - 0.55));
+    let aspen = smoothstep(0.12, 0.42, fbm(x / 170.0, z / 170.0, 3, 53) + 0.24 * edge + 0.12 * (wet - 0.5));
     Biome { dens, wet, edge, beech, aspen }
 }
 
@@ -519,9 +577,9 @@ fn pick(groups: &[(f32, &[usize])], r1: f32, r2: f32) -> Option<usize> {
 }
 
 /// Run `f(row)` for every row on all cores; rows are written into `out` (row length `w`).
-fn par_rows<T: Send + Copy + Default>(n_rows: usize, w: usize, out: &mut [T], f: impl Fn(usize, &mut [T]) + Sync) {
+fn par_rows<T: Send>(n_rows: usize, w: usize, out: &mut [T], f: impl Fn(usize, &mut [T]) + Sync) {
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-    let per = n_rows.div_ceil(threads);
+    let per = n_rows.div_ceil(threads).max(1);
     std::thread::scope(|s| {
         for (c, chunk) in out.chunks_mut(per * w).enumerate() {
             let f = &f;
@@ -532,6 +590,13 @@ fn par_rows<T: Send + Copy + Default>(n_rows: usize, w: usize, out: &mut [T], f:
             });
         }
     });
+}
+
+// Preserve the dense inner layers. Thin with a separate spatial hash so that a
+// change to the outer radius cannot reshuffle existing individuals at the centre.
+fn scatter_weight(layer: u32, r: f32) -> f32 {
+    let full = if layer == 3 { 500.0 } else { 760.0 };
+    1.0 - smoothstep(full, NEAR_HALF, r)
 }
 
 // ---------------------------------------------------------------------- forest simulation
@@ -1038,17 +1103,14 @@ impl World {
         println!("Canopy simulated and placed in {:.2}s", t1.elapsed().as_secs_f32());
 
         // ---- understory and grass, driven by the simulated canopy cover
-        let under_radius = radius.min(900.0);
-        let grass_radius = radius.min(600.0);
+        let rad = radius.min(NEAR_HALF);
         // layers: 1 shrubs, 2 forest plants, 3 grass, 4 boulders, 5 deadwood
-        let layers = [(1u32, 3.4, under_radius), (2, 2.1, under_radius), (3, 2.3, grass_radius), (4, 5.0, under_radius), (5, 7.0, under_radius)];
+        let layers = [(1u32, 3.4), (2, 2.1), (3, 2.3), (4, 5.0), (5, 7.0)];
         use crate::biome::{Grass, Habitat};
         // (under a lawn the short grass patches are mostly left out: lawn.rs)
         let short_grass = crate::lawn::short_grass();
-        // The species slices live for the entire scatter pass. Reuse their
-        // weights instead of allocating one or two lists for every candidate.
-        let mut choices = Vec::with_capacity(shrubs.len().max(plants.len()).max(grasses.len()));
-        for (layer, step, rad) in layers {
+        let capacity = shrubs.len().max(plants.len()).max(grasses.len());
+        for (layer, step) in layers {
             if match layer {
                 1 => shrubs.is_empty() || bp.shrub_cover == 0.0,
                 2 => plants.is_empty() || bp.plant_cover == 0.0,
@@ -1060,11 +1122,17 @@ impl World {
             }
             let count = (rad * 2.0 / step) as i32;
             let hs = |gx: i32, gz: i32, k: u32| hash(gx, gz, k + layer * 100);
-            for gz in -count / 2..count / 2 {
+            // Independent rows, joined in index order so rendering and scatter
+            // stay deterministic across different host thread counts.
+            let mut rows: Vec<Vec<TreeInstance>> = (0..count / 2 * 2).map(|_| Vec::new()).collect();
+            par_rows(rows.len(), 1, &mut rows, |row, out| {
+                let gz = row as i32 - count / 2;
+                let mut choices = Vec::with_capacity(capacity);
                 for gx in -count / 2..count / 2 {
                     let x = (gx as f32 + 0.5 + (hs(gx, gz, 1) - 0.5) * 0.9) * step;
                     let z = (gz as f32 + 0.5 + (hs(gx, gz, 2) - 0.5) * 0.9) * step;
-                    if x * x + z * z > rad * rad {
+                    let r2 = x * x + z * z;
+                    if r2 > rad * rad || hs(gx, gz, 9) >= scatter_weight(layer, r2.sqrt()) {
                         continue;
                     }
                     let (water, bank) = world.river_at(x, z);
@@ -1205,10 +1273,13 @@ impl World {
                     // (the boulder scans are mossy: in dry biomes they take the dry tint too)
                     let dry = bp.dry_tint;
                     let look = if layer <= 2 { canopy_look } else { 0 };
-                    world.trees.push(TreeInstance { xform, center, variant: variant as u8, seed, dry, look });
-                    counts[(layer as usize).min(4)] += 1;
+                    out[0].push(TreeInstance { xform, center, variant: variant as u8, seed, dry, look });
                 }
-            }
+            });
+            let total = rows.iter().map(Vec::len).sum::<usize>();
+            counts[(layer as usize).min(4)] += total;
+            world.trees.reserve(total);
+            world.trees.extend(rows.into_iter().flatten());
         }
 
         println!(
@@ -1309,7 +1380,7 @@ impl World {
     fn build_flat() -> Self {
         let xs: Vec<f32> = (0..=256).map(|i| i as f32 * 12.0 - 1536.0).collect();
         let heights = vec![0.0; xs.len() * xs.len()];
-        let terrain = Self::mesh(&xs, &heights, &[], &[]);
+        let terrain = Self::mesh(&xs, &heights, &[], &[], &[]);
         World { terrain, trees: Vec::new(), xs, heights, water: Vec::new(), bank: Vec::new(), depth: Vec::new(), cover: Vec::new(), forest_radius: 0.0, grass: Vec::new() }
     }
 
@@ -1330,7 +1401,7 @@ impl World {
         let mut xs: Vec<f32> = half.iter().skip(1).rev().map(|v| -v).collect();
         xs.extend_from_slice(&half);
         let n = xs.len();
-        let mut samples = vec![(0.0f32, 0.0f32, 0.0f32, 0.0f32); n * n];
+        let mut samples = vec![GroundSample::default(); n * n];
         par_rows(n, n, &mut samples, |j, row| {
             for (i, s) in row.iter_mut().enumerate() {
                 *s = terrain_sample(xs[i], xs[j]);
@@ -1339,18 +1410,22 @@ impl World {
         let heights: Vec<f32> = samples.iter().map(|s| s.0).collect();
         let water: Vec<f32> = samples.iter().map(|s| s.1).collect();
         let bank: Vec<f32> = samples.iter().map(|s| s.2).collect();
-        let depth: Vec<f32> = samples.iter().map(|s| s.3).collect();
-        let terrain = Self::mesh(&xs, &heights, &depth, &bank);
+        let depth: Vec<f32> = samples.iter().map(|s| s.3.max(0.)).collect();
+        let terrain = Self::mesh(&xs, &heights, &depth, &bank, &samples);
         World { terrain, trees: Vec::new(), xs, heights, water, bank, depth, cover: Vec::new(), forest_radius: 0.0, grass: Vec::new() }
     }
 
-    fn mesh(xs: &[f32], heights: &[f32], water: &[f32], bank: &[f32]) -> MeshData {
+    fn mesh(xs: &[f32], heights: &[f32], water: &[f32], bank: &[f32], samples: &[GroundSample]) -> MeshData {
         let n = xs.len();
         let mut positions = vec![0.0f32; n * n * 3];
         let mut normals = vec![0.0f32; n * n * 3];
         par_rows(n, n * 3, &mut positions, |j, row| {
             for i in 0..n {
-                row[i * 3..i * 3 + 3].copy_from_slice(&[xs[i], heights[j * n + i], xs[j]]);
+                // Intersect the free surface directly. Previously a shallow
+                // view hit the far bank before ever reaching the submerged bed.
+                let k = j * n + i;
+                let surface = heights[k] + water.get(k).copied().unwrap_or(0.0);
+                row[i * 3..i * 3 + 3].copy_from_slice(&[xs[i], surface, xs[j]]);
             }
         });
         par_rows(n, n * 3, &mut normals, |j, row| {
@@ -1376,13 +1451,19 @@ impl World {
         }
         let tri_count = indices.len() / 3;
         let materials = vec![MAT_TERRAIN; tri_count.div_ceil(4) * 4];
-        // UV channel carries the water data to the terrain shader: u = water depth over the bed
-        // (m), v = bank proximity.
+        // Terrain UVs hold signed depth for the shoreline and three packed
+        // bytes (bank and flow). Unpack before interpolation in tri.rchit.
         let mut uvs = vec![0.0; n * n * 2];
         if !water.is_empty() {
             for k in 0..n * n {
-                uvs[k * 2] = water[k];
-                uvs[k * 2 + 1] = bank[k];
+                uvs[k * 2] = if water[k] > 0.0 {
+                    water[k]
+                } else if samples[k].3 < 0.0 {
+                    samples[k].3
+                } else {
+                    -0.12 - (1.0 - bank[k]) // surveyed lakes without a channel profile
+                };
+                uvs[k * 2 + 1] = pack_bank_flow(bank[k], samples[k].4);
             }
         }
         // (rt.glsl meshTri works these triangles out from the grid size: keep the two in step)
@@ -1560,7 +1641,7 @@ impl World {
         }
     }
 
-    /// Height of the triangulated terrain surface (matches the mesh exactly).
+    /// Ground height, including the bed under water. surface_at adds water depth.
     pub fn height_at(&self, x: f32, z: f32) -> f32 {
         self.interp(&self.heights, x, z)
     }
@@ -1625,6 +1706,59 @@ fn blur(src: &[f32], res: usize) -> Vec<f32> {
 #[cfg(test)]
 mod growth_tests {
     use super::*;
+
+    #[test]
+    fn ground_cover_thins_beyond_the_old_boundary() {
+        for layer in 1..=5 {
+            assert_eq!(scatter_weight(layer, 400.), 1.);
+            assert!(scatter_weight(layer, 900.) > scatter_weight(layer, 1476.));
+            assert!(scatter_weight(layer, 1476.) > 0.25);
+            assert_eq!(scatter_weight(layer, NEAR_HALF), 0.);
+        }
+    }
+
+    #[test]
+    fn water_mesh_intersects_the_surface_and_preserves_current() {
+        let depths = [1.0, 0.0, 1.5, 0.0];
+        let samples = [(0., 0., 0., -0.36, [-1.123, 0.72]); 4];
+        let mesh = World::mesh(&[0., 3.], &[9., 11., 8.5, 11.], &depths, &[0.76; 4], &samples);
+        for i in 0..4 {
+            assert_eq!(mesh.positions[3 * i + 1], if depths[i] > 0. { 10. } else { 11. });
+            assert_eq!(mesh.uvs[2 * i], if depths[i] > 0. { depths[i] } else { -0.36 });
+            let p = mesh.uvs[2 * i + 1] as u32;
+            assert!(((p & 255) as f32 / 255. - 0.76).abs() < 0.002);
+            for k in 0..2 {
+                let v = (((p >> (8 + k * 8)) & 255) as f32 - 128.) / 50.;
+                assert!((samples[i].4[k] - v).abs() < 0.011);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "full erosion network, uses the local terrain cache"]
+    fn audit_drainage() {
+        let l = land();
+        let rivers = &l.e.rivers;
+        let key = |p: &crate::erosion::RiverPoint| (p.x.to_bits(), p.z.to_bits());
+        let starts: std::collections::HashMap<_, _> = rivers.iter().map(|r| (key(&r[0]), r[0].level)).collect();
+        let mut joined = 0;
+        for r in rivers {
+            assert!(r.len() >= 2 && r.windows(2).all(|p| p[0].level >= p[1].level));
+            let end = r.last().unwrap();
+            if end.level > 0. {
+                assert_eq!(starts.get(&key(end)), Some(&end.level));
+                joined += 1;
+            }
+        }
+        assert!(joined > 100);
+        let distance = |x: f32, z: f32| (x - l.sx).hypot(z - l.sz);
+        let p = rivers.iter().flatten().min_by(|a,b| distance(a.x,a.z).total_cmp(&distance(b.x,b.z))).unwrap();
+        let c = l.e.river(p.x, p.z).unwrap();
+        let [u, v] = c.velocity;
+        assert!(u.hypot(v) > 0. && u.hypot(v) < 2.21);
+        println!("{} reaches, {joined} internal joins. Nearest river ({:.2},{:.2}), half-width {:.2}, downstream yaw {:.2}",
+                 rivers.len(), p.x - l.sx, p.z - l.sz, c.width, u.atan2(-v).to_degrees());
+    }
 
     #[test]
     fn desert_has_a_fertile_bank_between_sand_and_water() {

@@ -77,7 +77,7 @@ same GPU, with the same ray tracing pipeline, once, and cached.
 - **Forests that grow.** The canopy comes out of a seed-dispersal and succession simulation on
   eroded terrain: beech stands, alder on wet ground, poplar and hazel at forest edges, aspen groves,
   heather on dry open ground, bracken under the canopy, cotton grass in wet meadows. Eight biome
-  presets put other species, understory, ground and climate on the same landscape.
+  presets vary the relief, drainage width, species, understory, ground and climate.
 - **The Earth at 1:1.** A cube-sphere quadtree of terrain tiles from orbit to 5 m cells, from
   Copernicus 30 m elevation, ESA 10 m land cover and the RESOLVE ecoregions, with trees to the
   horizon, a physically based atmosphere, volumetric clouds placed by climate, an FFT ocean, and the
@@ -319,7 +319,7 @@ material's translucency tint.
   `tri.rahit` discards hits where the texture's opacity is below the cutoff. The cutoff drops with
   distance, since box-filtered mips thin the blades' coverage. This runs for camera, shadow and AO
   rays, and in the impostor bake, so impostors and shadows have the shape of the blades.
-- **Placement:** a scatter layer (2.3 m spacing, 600 m radius) on open ground and forest edges:
+- **Placement:** a scatter layer (2.3 m spacing, thinning from 500 m out to 2,048 m) on open ground and forest edges:
   wild grass and grass clumps as the base, dry grass on dry ground, cotton grass on wet ground,
   tall and tufted grass in drifts (the temperate mix; each biome preset has its own). Each patch
   tilts to the slope.
@@ -461,7 +461,9 @@ et al. 2016). Every iteration a priority-flood pass (Barnes et al. 2014) routes 
 and the drainage area is accumulated. Branching valleys, ridges and basins come out of the
 simulation; the result is cached in `assets/cache`. Rivers are the cells draining more than 12 km²,
 traced into smoothed, meandering polylines with widths from their catchment and a water level that
-only falls downstream. Floodplains, banks and a riverbed are cut along them. The mesh is 3 m near
+only falls downstream. Reaches share endpoints and spill elevations at confluences. A common
+warp bends them together. Inside bends have shallower bars and outside bends have deeper cuts.
+The mesh is 3 m near
 the start, grows to 200 m cells out to ±60 km, and carries the Earth's curvature.
 
 **Forest growth as succession.** Trees are grown, not scattered:
@@ -475,8 +477,10 @@ the start, grows to 200 m cells out to ±60 km, and carries the Earth's curvatur
 - a seedling fails under a crown two generations older within 5.5 m (light competition).
 
 The result is a mosaic of stand ages and species, with alder and poplar along the rivers and
-meadows on the valley floors (~6M trees in an 8 km radius). Shrubs, ferns and grass are scattered
-on jittered grids from the simulated canopy cover.
+meadows on the valley floors (~5M temperate trees in an 8 km radius). Drainage, slope, exposure
+and local climate affect where woodland can establish. Shrubs, ferns and grass follow simulated
+canopy cover. Ground cover thins smoothly out to 2,048 m from the origin in the default world.
+Smaller forest radii cap that extent.
 
 Growing the forest takes ~23 s, and it is a pure function of the terrain, the biome, the radius
 and the code, so the result is cached in `assets/cache/forest` under a name made of all of them
@@ -501,17 +505,24 @@ wet grass:
 - **Landform-driven layers:** leaf litter only under the simulated crowns; dry grass on convex,
   sun-facing ground and lush grass in hollows; rock where it is too steep for soil (triplanar, with
   strata), scree and snow by altitude zone; pebble bars, mud and wet grass along the water.
-- **Water:** rivers and lakes have a bed below the water surface. The ray-gen shades the surface
-  over the bed: absorption with depth (Beer-Lambert) and in-scattering, sunlight attenuated down to
-  the bed, flowing ripples, foam where it is shallow, a ray-traced reflection by Fresnel, the sun
-  glint, and wet banks.
+- **Water** in local scenes intersects the free surface directly. The mesh carries bed depth,
+  bank proximity and a horizontal current derived from the channel tangent and grade. The shader
+  refracts the light path, attenuates bed colour with depth, advects ripples with the current,
+  adds foam in fast shallows and traces Fresnel reflections. Surface flow is an estimate. Small
+  tributaries can still disappear where distant terrain cells exceed the channel width.
+- **Indirect daylight** in local scenes uses the first ambient occlusion sample to gather a
+  diffuse bounce from shaded ground and bark. It fades from 15 to 40 m into the canopy and
+  ground estimate used for leaves and distant trees. A luminance-dependent lift eases the
+  tone curve in deep shade. Compare against the previous lighting with `--view-opts` using
+  `skip=16384` on the same camera, or inspect the added fill with `--debug 14`.
 
 ![Ground: plain tiling vs hex-tile stochastic texturing](docs/images/ground_tiling.jpg)
 
 **Biomes (`--biome`).** The eroded terrain can carry any of eight biomes (`src/biome.rs`):
 `temperate` (the default), `boreal`, `rainforest`, `savanna`, `desert`, `tundra`, `mediterranean`
-and `alpine`. The terrain stays the erosion simulation's; a preset decides what grows on it and how
-the ground looks. Desert trees establish on fertile banks. All presets check the final trunk
+and `alpine`. Presets share an eroded drainage network. They scale the relief, small-scale terrain
+detail and channel widths together with the vegetation and ground materials. The desert has
+wind-aligned dunes on the plains. Desert trees establish on fertile banks. All presets check the final trunk
 positions against habitat and spacing rules, including the extra spacing in savanna.
 Temperate, rainforest, boreal and alpine foliage use their globe palettes by default.
 Use `--foliage natural` to see the original leaf colours.
@@ -1140,7 +1151,7 @@ cargo run --release
 | `--walk on\|off` | start on foot instead of flying, in any scene: the forest, a site, the gallery, the globe, the park (its default). Key V switches |
 | `--test-flight` | fly an F-16C over the globe (see [Test flight](#the-earth-a-11-globe-and-real-places)); `--at lat,lon,height,heading,0` sets the start. Needs `assets/aircraft/` from `tools/make_f16.py` |
 | `--dump-atlas prefix` | write the first variant's uncompressed albedo atlas as a PNG |
-| `--debug N` | 1 LOD view, 2 normals, 3 albedo, 4 AO, 5 sun visibility, 6/7 TAA history, 8 leaf transmission, 9 sheen (x16), 10 diffuse, 11 ground layers, 13 packed gallery plant depth and LOD |
+| `--debug N` | 1 LOD view, 2 normals, 3 albedo, 4 AO, 5 sun visibility, 6/7 TAA history, 8 leaf transmission, 9 sheen (x16), 10 diffuse, 11 ground layers, 13 packed gallery plant depth and LOD, 14 indirect fill |
 | `--biome temperate\|boreal\|rainforest\|savanna\|desert\|tundra\|mediterranean\|alpine` | what grows on the generated (eroded) terrain, its ground, treeline and light (see [Biomes](#7-terrain-rivers-forest-growth-and-ground)); `--sun` and `--haze` override the biome's |
 | `--lawn on\|off\|0.2\|meadow\|tall\|auto` | forest scene: grass as a parallax layer in the terrain shader, real blades near the camera (see [Lawn](#lawn-short-grass-with-no-geometry---lawn-on-experimental)); a number is how much of the short grass patches stays (default 0.2); `meadow` and `tall` are 22 and 45 cm grass; `auto` is long around trees, in hollows and in rough, short elsewhere. Off by default |
 | `--grass low\|medium\|high\|ultra` | how far the lawn is drawn, blades and layer (high is the default, ultra twice its distances); key B cycles |
@@ -1158,7 +1169,7 @@ cargo run --release
 | `SI_DLSS_JITTER` | DLSS jitter sign test: `+x` and / or `+y` pass the raw sample offset instead of the (measured sharpest) flipped one |
 | `SI_NO_SER` | disable Shader Execution Reordering |
 | `SI_VALIDATION` | same as `--validation` |
-| `SI_PROF_SKIP` | profiling, a sum of: 1 no sun-shadow rays, 2 no AO rays, 4 no traced sky light, 8 no clouds in the view, 16 none in reflections, 32 no cloud shadows |
+| `SI_PROF_SKIP` | profiling, a sum of: 1 no sun-shadow rays, 2 no AO rays, 4 no traced sky light, 8 no clouds in the view, 16 none in reflections, 32 no cloud shadows, 16384 previous local lighting and tone curve |
 | `SI_PROF_FRAMES=n` | with `--shot`: once the view has streamed in, hold it n more frames and time those alone (the profile line otherwise averages every frame since the start, loading included) |
 | `SI_SNOW=off` | globe: no snow but the land cover's own ice (by default snow lies where the climate has it at the clock's time of year: `--time 2026-01-20T11:00` is midwinter in the north; the conifers' snow-laden forks are loaded if `assets/species_snow` has them) |
 | `SI_ROADS=off\|offline` | globe: the main roads (motorway to tertiary) are fetched live from OpenStreetMap through the Overpass API as one flies, one request per ~40 km map tile, cached in `assets/earth/osm`, and painted on the ground (`src/globe/roads.rs`, `shaders/roads.glsl`); `off`: no roads, `offline`: only what is cached. Map data © OpenStreetMap contributors, ODbL |

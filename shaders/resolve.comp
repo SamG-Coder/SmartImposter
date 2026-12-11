@@ -33,7 +33,15 @@ vec3 aces(vec3 x) {
 }
 
 vec3 display(vec3 hdr) {
-    return pc.tonemap != 0u ? pow(aces(hdr * pc.exposure), vec3(1.0 / 2.2)) : clamp(hdr, 0.0, 1.0);
+    if (pc.tonemap == 0u) return clamp(hdr, 0.0, 1.0);
+    vec3 x = max(hdr * pc.exposure, vec3(0.0));
+    // Ease the toe in deep forest shade. A common luminance gain keeps
+    // colours stable, tends to unity in daylight and leaves black at zero.
+    if (g.planet.w < 0.5 && (uint(g.params.x) & 16384u) == 0u) {
+        float y = dot(x, vec3(0.2126, 0.7152, 0.0722));
+        x *= 1.0 + 1.65 / (1.0 + 34.0 * y);
+    }
+    return pow(aces(x), vec3(1.0 / 2.2));
 }
 
 // ---- Rain close to the eye.
