@@ -175,13 +175,28 @@ pub fn load(dir: &str, fallback: &str, fallback_tex: &str, only: Option<&str>) -
     Ok((pack, cat))
 }
 
+/// Does `dir` hold a species pack (one whose name contains one of `only`, if given)?
+pub fn has_packs(dir: &str, only: Option<&str>) -> bool {
+    std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok()).map(|e| e.path()).any(|p| {
+                p.extension().is_some_and(|x| x == "json") && only.is_none_or(|o| o.split(',').any(|k| p.file_stem().unwrap().to_string_lossy().contains(k)))
+            })
+        })
+        .unwrap_or(false)
+}
+
 /// The species packs of another directory, added to a loaded catalog (the snow scene's forks).
-pub fn add_dir(mut pack: TreePack, mut cat: Catalog, dir: &str) -> Result<(TreePack, Catalog)> {
-    let any = std::fs::read_dir(dir).map(|rd| rd.filter_map(|e| e.ok()).any(|e| e.path().extension().is_some_and(|x| x == "json"))).unwrap_or(false);
-    if !any {
+pub fn add_dir(pack: TreePack, cat: Catalog, dir: &str) -> Result<(TreePack, Catalog)> {
+    add_dir_only(pack, cat, dir, None)
+}
+
+/// The same, of the packs whose name contains one of `only` (as `load`'s; none: all of them).
+pub fn add_dir_only(mut pack: TreePack, mut cat: Catalog, dir: &str, only: Option<&str>) -> Result<(TreePack, Catalog)> {
+    if !has_packs(dir, only) {
         return Ok((pack, cat));
     }
-    let (p2, c2) = load(dir, "", "", None)?;
+    let (p2, c2) = load(dir, "", "", only)?;
     let (mesh_base, var_base, sp_base) = (pack.meshes.len() as u32, pack.trees.len(), cat.species.len());
     for mut t in p2.trees {
         for part in &mut t.parts {

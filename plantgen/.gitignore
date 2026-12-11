@@ -1,0 +1,11 @@
+work/
+__pycache__/
+# the packs are made again from the structure files (and *.mtree is ignored by the repository)
+plants/*/pack/
+# pictures that are not ours to pass on: the post's drawing, a Fab library thumbnail
+inputs/post_drawing.png
+inputs/boxwood_thumbnail_crop.png
+plants/Tree_Gen_Umbrella/input.png
+plants/Shrub_Gen_Boxwood/input.png
+# the engine's logs name this machine's folders
+plants/*/engine_*.log

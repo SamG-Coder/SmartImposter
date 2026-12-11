@@ -698,7 +698,16 @@ impl App {
             std::env::set_var("SI_DUMP_ATLAS", prefix);
         }
         let t = Instant::now();
-        let (pack, cat) = catalog::load("assets/species", &a.asset, "assets/textures", a.species.as_deref())?;
+        // (the generated species, plantgen/: packs of the same format in a folder of their own,
+        // apart from the scans; `--species` picks among them as it does among the scans. Asked
+        // for alone, they are the catalog.)
+        let (only, gen) = (a.species.as_deref(), "assets/species_gen");
+        let (pack, cat) = if catalog::has_packs("assets/species", only) || !catalog::has_packs(gen, only) {
+            let (pack, cat) = catalog::load("assets/species", &a.asset, "assets/textures", only)?;
+            catalog::add_dir_only(pack, cat, gen, only)?
+        } else {
+            catalog::load(gen, &a.asset, "assets/textures", only)?
+        };
         // (the snow scene, and the globe, where snow lies by the climate: the snow-laden forks of
         // the conifers as well, tools/snow_trees.py)
         let forks = if a.globe { globe::snow::enabled() } else { a.biome.as_deref() == Some("snow") };
