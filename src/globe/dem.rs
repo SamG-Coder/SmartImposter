@@ -525,14 +525,18 @@ impl Terrain {
     /// RESOLVE class plus the local vegetation index used by both tiles and plants.
     pub fn region(&self, lat: f64, lon: f64) -> (u8, u8) {
         let Some(map) = &self.biomes else { return (0, 0) };
-        let (b, sub) = map.region(lat, lon);
+        let (b, sub) = map.vegetation_region(lat, lon);
         // A small tropical island beyond the map's coastal search radius.
         let b = if b == 0 && lat.abs() < 23.5 { super::biomes::TROPICAL_MOIST } else { b };
         (b, if self.use_sub_biomes { sub } else { 0 })
     }
 
     pub fn biome(&self, lat: f64, lon: f64) -> u8 {
-        self.region(lat, lon).0
+        // Relief and water classification need the mapped climate even
+        // where neighbouring stands overlap in the vegetation layer.
+        let Some(map) = &self.biomes else { return 0 };
+        let b = map.region(lat, lon).0;
+        if b == 0 && lat.abs() < 23.5 { super::biomes::TROPICAL_MOIST } else { b }
     }
 
     /// Is the sea round a place the clear water of a tropical ocean island (0..1): in the
@@ -548,15 +552,16 @@ impl Terrain {
         if tropic <= 0.0 {
             return 0.0;
         }
-        let mut deep = 0;
+        let mut deep = 0.0;
         for r in [20_000.0f64, 45_000.0] {
             for k in 0..8 {
                 let a = k as f64 * std::f64::consts::FRAC_PI_4 + r;
                 let (la, lo) = (lat + r * a.cos() / 111_320.0, lon + r * a.sin() / (111_320.0 * lat.to_radians().cos().max(0.2)));
-                deep += (self.etopo.height(la, lo) < -1000.0) as u32;
+                // Avoid a colour step when a sample crosses the shelf.
+                deep += s(700.0, 1300.0, -self.etopo.height(la, lo));
             }
         }
-        tropic * s(0.2, 0.55, deep as f32 / 16.0)
+        tropic * s(0.2, 0.55, deep / 16.0)
     }
 
     /// A land cover figure that changes slowly over the ground, read as a smooth field: its

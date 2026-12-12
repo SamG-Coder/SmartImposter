@@ -1931,6 +1931,7 @@ impl App {
         let capture = capture && !settling;
         if let Some(gs) = s.r.globe.as_mut() {
             gs.clock = s.clock;
+            gs.wind_speed = s.wind_now;
         }
         if let Some(cr) = s.cine.as_mut().filter(|_| self.args.cine_hud) {
             let mut lines = std::mem::take(&mut cr.hud);

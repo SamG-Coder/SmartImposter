@@ -558,6 +558,8 @@ pub struct GlobeScene {
     pub terrain: Arc<Terrain>,
     /// animation time (s) for the ocean: main.rs State.clock (a fixed step per frame in a tour)
     pub clock: f64,
+    /// Local wind shared with foliage, including weather and the I key.
+    pub wind_speed: f32,
     tiles: HashMap<TileId, TileGpu>,
     pending: HashSet<TileId>,
     queue: Queue,
@@ -778,6 +780,7 @@ impl GlobeScene {
             road_next: None,
             sea: None,
             clock: 0.0,
+            wind_speed: 0.0,
             ocean_tex: ocean_images(gpu)?,
             ocean_stats: [[0.0; 4]; 3],
             ubo,
@@ -1230,7 +1233,11 @@ impl GlobeScene {
         if self.sea.is_none_or(|(p, _)| (p - cam).length() > 400.0) {
             self.sea = Some((cam, sea_state(cam, &self.terrain)));
         }
-        self.ocean.post(self.sea.unwrap().1, self.clock as f32);
+        // Keep distant swell and the measured fetch independent of local
+        // wind. A change in wind drives chop and breaking immediately.
+        let mut sea = self.sea.unwrap().1;
+        sea.wind = self.wind_speed.max(0.0);
+        self.ocean.post(sea, self.clock as f32);
         self.range = forest::tree_range(eye);
         let mut near = forest::under_tiles(cam);
         near.extend(forest::tiles_near(cam, self.range));

@@ -89,6 +89,44 @@ impl Biomes {
         (x.min(self.w - 1), y.min(self.h - 1))
     }
 
+    /// Choose an intact regional palette from the four surrounding cell
+    /// centres. Broad stands interleave across the ecotone, with smaller
+    /// pockets at their edges. Tiles, shrubs and trees use the same field.
+    pub fn vegetation_region(&self, lat: f64, lon: f64) -> (u8, u8) {
+        let fx = (lon + 180.0).rem_euclid(360.0) * self.w as f64 / 360.0 - 0.5;
+        let fy = (90.0 - lat) * self.h as f64 / 180.0 - 0.5;
+        let x = (fx.floor() as isize).rem_euclid(self.w as isize) as usize;
+        let y = fy.floor() as isize;
+        let row = |j: isize| j.clamp(0, self.h as isize - 1) as usize * self.w;
+        let read = |i| {
+            let id = self.grid[i] as usize;
+            (self.biome_of[id], self.sub_of[id])
+        };
+        let next = (x + 1) % self.w;
+        let a = read(row(y) + x);
+        let b = read(row(y) + next);
+        let c = read(row(y + 1) + x);
+        let d = read(row(y + 1) + next);
+        if a == b && a == c && a == d {
+            return if a.0 == 0 { self.region(lat, lon) } else { a };
+        }
+        // Missing ocean cells carry no palette. Keep the mapped coast and
+        // its existing nearest-region fallback instead of inventing a biome.
+        let base = self.region(lat, lon);
+        let valid = |v: (u8, u8)| if v.0 == 0 { base } else { v };
+        let (sl, cl) = lat.to_radians().sin_cos();
+        let (so, co) = lon.to_radians().sin_cos();
+        let p = glam::DVec3::new(cl * co, cl * so, sl) * super::tiles::R_EARTH;
+        let pick = |f: f64, seed: f64| {
+            let n = |scale: f64| super::dem::noise3(p / scale + glam::DVec3::splat(seed)) - 0.5;
+            let threshold = (0.5 + 0.91 * n(620.0) + 0.64 * n(145.0) + 0.44 * n(32.0)).clamp(0.03, 0.97);
+            f - f.floor() > threshold as f64
+        };
+        let right = (a != b || c != d) && pick(fx, 19.7);
+        let (north, south) = if right { (b, d) } else { (a, c) };
+        valid(if north != south && pick(fy, 83.1) { south } else { north })
+    }
+
     /// Return the biome and local vegetation together. A coastal cell missing
     /// from the 3.7 km raster inherits both from the same neighbouring region.
     /// Vote by biome on the first occupied ring, then take the closest cell
@@ -135,6 +173,35 @@ impl Biomes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vegetation_mixes_across_the_boundary_but_preserves_palette_pairs() {
+        let mut map = Biomes {
+            w: 10800, h: 6, grid: vec![1; 10800 * 6],
+            biome_of: vec![0, BOREAL, TUNDRA], sub_of: vec![0, 6, 11],
+        };
+        for row in map.grid.chunks_mut(map.w) {
+            row[5400..].fill(2);
+        }
+        let mut profile = vec![];
+        for x in -2..=2 {
+            let mut right = 0;
+            for y in 0..400 {
+                let lat = y as f64 / 10000.0;
+                let lon = x as f64 / 120.0;
+                let r = map.vegetation_region(lat, lon);
+                assert_eq!(r, map.vegetation_region(lat, lon));
+                assert!(matches!(r, (BOREAL, 6) | (TUNDRA, 11)));
+                right += usize::from(r.0 == TUNDRA);
+            }
+            profile.push(right);
+        }
+        assert_eq!(profile[0], 0);
+        assert_eq!(profile[4], 400);
+        assert!((60..340).contains(&profile[2]), "{profile:?}");
+        assert!(profile[1] < profile[2] && profile[2] < profile[3], "{profile:?}");
+        assert_eq!(map.vegetation_region(0.7, 180.0), map.vegetation_region(0.7, -180.0));
+    }
 
     #[test]
     fn coastal_lookup_follows_the_winning_region_across_the_dateline() {
