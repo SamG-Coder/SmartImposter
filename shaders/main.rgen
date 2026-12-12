@@ -841,6 +841,8 @@ void main() {
         vec3 wq = pl.trans, wtan = pl.wtan; // globe water: Earth-fixed coordinates, shore distance
         float wfloor = pl.wfloor;
         bool seaFFT = globeWater && sea && oceanOn() && dbg == 0u;
+        vec4 breaker = vec4(0.0);
+        vec2 land = sea ? shoreNormal(pl.flags) : vec2(0.0);
         float waveH = 0.0;  // height of the wave surface above the mean level at the hit (m)
         vec4 oAmp = vec4(1.0);
         if (globeWater) {
@@ -860,15 +862,17 @@ void main() {
                 oAmp = vec4(smoothstep(0.0, 25.0, dep), smoothstep(0.0, 8.0, dep), smoothstep(0.0, 2.0, dep), smoothstep(0.0, 0.4, dep));
                 // (a lagoon lies behind its reef: the sea breaks out there, and inside it there
                 // is a breeze's chop, no swell and no whitecaps)
-                float lagoon = g.micro.w * (1.0 - smoothstep(20.0, 60.0, wfloor));
+                float lagoon = localReef(pl.t) * (1.0 - smoothstep(20.0, 60.0, wfloor));
                 oAmp.xyz *= mix(vec3(1.0), vec3(0.1, 0.2, 0.4), lagoon);
                 // Swell dissipates before the shorter, steeper breaking faces.
                 float nearBreak = smoothstep(0.15, 1.3, dep) * (1.0 - smoothstep(2.0, 5.0, dep));
-                oAmp.zw *= 1.0 + 0.24 * nearBreak * surfEnergy();
+                float energy = surfEnergy(pl.t);
+                oAmp.zw *= 1.0 + 0.24 * nearBreak * energy;
+                breaker = shoreWave(wq.xy, land, wq.z, wd, energy, g.extra.w);
                 // Real wave geometry: march the ray through the slab the waves fill (+-A around
                 // the mean level) against the height field, first crossing refined by bisection.
                 // Crests hide the troughs behind them at grazing angles; within 1.5 km.
-                float A = g.ocean0.z * max(max(oAmp.x, oAmp.y), oAmp.z);
+                float A = g.ocean0.z * max(max(oAmp.x, oAmp.y), oAmp.z) + 1.1 * breaker.w;
                 if (tSurf < 1500.0 && A > 0.05) {
                     float vS = length(wtan) > 1.5 ? -1.0 : 1.0;
                     vec3 tn = normalize(wtan), vn = cross(normalize(gq), tn) * vS;
@@ -876,6 +880,7 @@ void main() {
                     float tA = max(tSurf - A / cosV, 0.0), tB = min(tSurf + A / cosV, pl.t);
                     float pxM = tSurf * 2.0 * g.camUp.w / float(size.y) / max(cosV, 0.15);
                     vec4 lod = vec4(oLod(0, pxM), oLod(1, pxM), oLod(2, pxM), 0.0);
+                    float phaseStep = dot(breaker.xy, dq);
                     vec2 qA = wq.xy + (tA - pl.t) * dq; // (wq is at the bed point, t = pl.t)
                     oWeights(wq.xy + (tSurf - pl.t) * dq);
                     // (the 64 m cascade's centimetre waves only shape the silhouette up close)
@@ -885,7 +890,9 @@ void main() {
                     float lo = tA, hi = -1.0;
                     for (int i = 1; i <= STEPS; ++i) {
                         float t = tA + dt * min(float(i) - 1.0 + j + 0.001, float(STEPS));
-                        if ((tSurf - t) * cosV <= oHeight(qA + (t - tA) * dq, mAmp, lod)) {
+                        float wave = oHeight(qA + (t - tA) * dq, mAmp, lod);
+                        if (breaker.w > 0.0) wave += breaker.w * breakerHeight(breaker.z + phaseStep * (t - pl.t));
+                        if ((tSurf - t) * cosV <= wave) {
                             hi = t;
                             break;
                         }
@@ -894,7 +901,9 @@ void main() {
                     if (hi > 0.0) {
                         for (int i = 0; i < 5; ++i) {
                             float t = 0.5 * (lo + hi);
-                            if ((tSurf - t) * cosV <= oHeight(qA + (t - tA) * dq, mAmp, lod)) hi = t; else lo = t;
+                            float wave = oHeight(qA + (t - tA) * dq, mAmp, lod);
+                        if (breaker.w > 0.0) wave += breaker.w * breakerHeight(breaker.z + phaseStep * (t - pl.t));
+                        if ((tSurf - t) * cosV <= wave) hi = t; else lo = t;
                         }
                         waveH = (tSurf - hi) * cosV;
                         tSurf = hi;
@@ -1189,10 +1198,10 @@ void main() {
             // plankton stirred off the bottom (Biscayne Bay, Florida Bay, the Wadden Sea)
             // (the floor depth is ETOPO's 1.8 km cells, which blend a narrow bay with the sea
             // outside: the measured enclosure around the camera says it is a bay too)
-            float bayK = clamp(g.ocean1.w - 1.0, 0.0, 1.0);
+            float bayK = clamp(g.ocean1.w - 1.0, 0.0, 1.0) * localWater(pl.t);
             // (not round a tropical ocean island, g.micro.w: its shallows are as clear as the
             // open sea, and the white sand under a few metres of them shows turquoise)
-            float clearW = sea ? g.micro.w : 0.0;
+            float clearW = sea ? localReef(pl.t) : 0.0;
             float bay = sea ? max(1.0 - smoothstep(4.0, 15.0, wfloor), bayK * (1.0 - smoothstep(25.0, 80.0, wfloor))) * (1.0 - clearW) : 0.0;
             vec3 SIGMA = sea ? mix(mix(vec3(0.45, 0.075, 0.075), vec3(0.40, 0.055, 0.022), open), vec3(0.50, 0.15, 0.24), bay) : vec3(0.42, 0.10, 0.075); // 1/m
             // (a lagoon: as clear as the open sea, and a little green with what lives on the reef:
@@ -1205,6 +1214,12 @@ void main() {
             float speed = length(current);
             float sediment = smoothstep(0.08, 1.3, speed);
             SIGMA = mix(SIGMA, vec3(0.66, 0.34, 0.41), sediment);
+            // The crest adds water between the eye and the sand.
+            if (seaFFT) {
+                float pathScale = max(wd + waveH, 0.02) / wd;
+                under *= pathScale;
+                sunPath *= pathScale;
+            }
             vec3 Tv = exp(-SIGMA * under);
             vec3 Ts = exp(-SIGMA * sunPath);
             // light scattered back out of deep water (globe: dark blue-green lakes, deep blue sea;
@@ -1243,26 +1258,36 @@ void main() {
                 // total minus the resolved) is the roughness.
                 float pxM = tSurf * 2.0 * g.camUp.w / float(size.y) / max(dot(-dir, normalize(gq)), 0.15);
                 vec4 lod = vec4(oLod(0, pxM), oLod(1, pxM), oLod(2, pxM), oLod(3, pxM));
-                oWeights(q);
-                vec2 x = oUndisplace(q, oAmp, lod);
-                vec2 s = vec2(0.0), jd = vec2(0.0);
-                for (int c = 0; c < 4; ++c) {
-                    vec4 b = oB(c, x, lod[c]) * oAmp[c];
-                    s += b.xy;
-                    jd += b.zw;
-                    lostVar += g.ocean2[c] * oAmp[c] * oAmp[c] * (1.0 - exp2(-2.0 * lod[c]));
+                if (pxM >= 64.0) {
+                    // A pixel now spans a whole patch of chop. Use the
+                    // spectrum's mean slope variance without tiling it.
+                    lostVar = g.ocean0.y + dot(g.ocean2, oAmp * oAmp);
+                } else {
+                    oWeights(q);
+                    vec2 x = oUndisplace(q, oAmp, lod);
+                    vec2 s = vec2(0.0), jd = vec2(0.0);
+                    for (int c = 0; c < 4; ++c) {
+                        vec4 b = oB(c, x, lod[c]) * oAmp[c];
+                        s += b.xy;
+                        jd += b.zw;
+                        lostVar += g.ocean2[c] * oAmp[c] * oAmp[c] * (1.0 - exp2(-2.0 * lod[c]));
+                    }
+                    gr = s / max(vec2(1.0) + jd, vec2(0.25));
+                    lostVar += g.ocean0.y;
+                    // gusts and lulls: patches ~150 m across where the wind blows harder or softer
+                    // (cat's paws), drifting downwind; the chop and its glitter follow them, so the
+                    // surface never reads as one repeating texture
+                    vec2 wdg = g.ocean1.xy;
+                    float gust = 0.68 + 0.58 * smoothstep(0.25, 0.8, vnoise(q * 0.007 - wdg * tm * 0.035) * 0.65 + vnoise(q * 0.021 + 3.1 - wdg * tm * 0.1) * 0.35);
+                    gr *= gust;
+                    lostVar *= gust * gust;
+                    // whitecaps where the crests fold (ocean.rs: the coverage for the wind)
+                    waveFoam = max(oA(1, x, lod.y).w * oAmp.y, oA(2, x, lod.z).w * oAmp.z) * (1.0 - clearW * (1.0 - smoothstep(20.0, 60.0, wfloor)));
+                    float distant = smoothstep(20.0, 64.0, pxM);
+                    lostVar = mix(lostVar, g.ocean0.y + dot(g.ocean2, oAmp * oAmp), distant);
+                    gr *= 1.0 - distant;
+                    waveFoam *= 1.0 - distant;
                 }
-                gr = s / max(vec2(1.0) + jd, vec2(0.25));
-                lostVar += g.ocean0.y;
-                // gusts and lulls: patches ~150 m across where the wind blows harder or softer
-                // (cat's paws), drifting downwind; the chop and its glitter follow them, so the
-                // surface never reads as one repeating texture
-                vec2 wdg = g.ocean1.xy;
-                float gust = 0.68 + 0.58 * smoothstep(0.25, 0.8, vnoise(q * 0.007 - wdg * tm * 0.035) * 0.65 + vnoise(q * 0.021 + 3.1 - wdg * tm * 0.1) * 0.35);
-                gr *= gust;
-                lostVar *= gust * gust;
-                // whitecaps where the crests fold (ocean.rs: the coverage for the wind)
-                waveFoam = max(oA(1, x, lod.y).w * oAmp.y, oA(2, x, lod.z).w * oAmp.z) * (1.0 - g.micro.w * (1.0 - smoothstep(20.0, 60.0, wfloor)));
             } else if (globeWater) {
                 // wind waves: directional swells from 12 cm to 7 m spread around the wind, slope
                 // ~0.04 each, gusts (slow patches) varying their strength; waves smaller than a
@@ -1318,9 +1343,16 @@ void main() {
             float foam;
             if (globeWater) {
                 vec3 wup = normalize(gq);
-                n = normalize(wup - wtan * gr.x - wvd * gr.y);
                 float surfacePixel = tSurf * g.camFwd.w / max(abs(dot(dir, wup)), 0.25);
-                foam = surfFoam(q, wq.z, wd, surfacePixel, tm, sea);
+                foam = 0.0;
+                if (wq.z > -36.0 && surfacePixel < 1.6) {
+                    float sd = min(0.0, wq.z + dot(land, q - wq.xy));
+                    float energy = sea ? surfEnergy(pl.t) : 0.0;
+                    float phase = breaker.w > 0.0 ? breaker.z + dot(breaker.xy, q - wq.xy) : surfPhase(q, sd, energy, tm);
+                    gr += breaker.xy * (breaker.w * breakerSlope(phase));
+                    foam = surfFoam(q, land, sd, wd, surfacePixel, tm, energy, phase);
+                }
+                n = normalize(wup - wtan * gr.x - wvd * gr.y);
                 // whitecaps (FFT sea): a breaking crest is a lace of bubbles and streaks, not a
                 // solid patch; finer near the camera, an even mix further out (mips)
                 // fresh foam on the breaking crest is dense and bright; older foam trails behind
@@ -1345,11 +1377,12 @@ void main() {
             if (seaFFT) {
                 // Light through the thin wave crests (Atlas GDC 2019 water BSDF, simplified): the
                 // crests glow green-blue when the sun is behind them, a little on the faces too
-                float hn = clamp(waveH / max(g.ocean0.z, 0.2), 0.0, 1.0);
+                float hn = clamp(waveH / max(mix(g.ocean0.z, 0.38, 1.0 - smoothstep(0.4, 3.2, wd)), 0.20), 0.0, 1.0);
                 float back = pow(max(dot(L, dir), 0.0), 4.0) * pow(0.5 - 0.5 * dot(L, n), 3.0);
                 float face = pow(max(dot(-dir, n), 0.0), 2.0);
                 vec3 sssCol = mix(vec3(0.0, 0.07, 0.055), vec3(0.0, 0.04, 0.065), open);
-                col += sssCol * E * sh * hn * (3.0 * back + 0.12 * face);
+                float crest = smoothstep(0.02, 0.26, waveH) * (1.0 - smoothstep(0.7, 3.8, wd));
+                col += sssCol * E * sh * (hn * (3.0 * back + 0.12 * face) + crest * (0.19 + 0.48 * back));
             }
             float tHit = pl.t;
             // the ripples smaller than a pixel still tilt the surface: one random facet per pixel
@@ -1451,10 +1484,10 @@ void main() {
             // (a still pool in the dunes has no foam at its edge)
             foam *= 1.0 - oasisW;
             vec3 foamCol = vec3(0.78) * (E * sunCos / PI * sh + vec3(dot(skyUp, vec3(0.2126, 0.7152, 0.0722))));
-            col = mix(col, foamCol, foam * 0.6);
+            col = mix(col, foamCol, clamp(foam * (seaFFT ? 0.47 : 0.6), 0.0, 1.0));
             gbN = n;
             gbAlb = puddleHit ? alb : mix(alb, mix(vec3(0.02, 0.04, 0.04), vec3(0.75), foam), film);
-            gbRough = 0.05;
+            gbRough = mix(0.05, 0.65, clamp(foam, 0.0, 1.0));
             gbSpec = F;
             pl.t = tHit;
         }

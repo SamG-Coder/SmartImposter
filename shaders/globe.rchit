@@ -154,7 +154,8 @@ vec2 faceArc(vec3 d) {
 }
 
 // The sea round the camera is a tropical island's clear water, 0..1 (dem.rs clear_sea).
-float clearSea() { return g.micro.w; }
+// The island survey covers only the water near the eye.
+float clearSea() { return localReef(gl_HitTEXT); }
 // The sand sea the camera is in (dem.rs sand_sea): its sand's colour, and how far in (0..1).
 vec4 sandSea() { return g.sand; }
 // Where the camera is within a square of the micro ground (m east, m north: micro.rs in_square).
@@ -814,7 +815,7 @@ void main() {
         float openBank = (1.0 - smoothstep(0.16, 0.56, plants)) * smoothstep(0.83, 0.97, dot(n, up));
         openBeach = openBank * smoothstep(0.04, 0.40, B.y + B.w) * (1.0 - smoothstep(12.0, 32.0, footprint));
         if (abs(sd) < 3.0 && openBeach > 0.0) {
-            sd -= openBeach * surfRunup(uvm, surfEnergy(), g.extra.w) * (1.0 - smoothstep(1.6, 3.0, abs(sd)));
+            sd -= openBeach * surfRunup(uvm, surfEnergy(t), g.extra.w) * (1.0 - smoothstep(1.6, 3.0, abs(sd)));
         }
     }
     bool water = sd < 0.0;
@@ -824,7 +825,7 @@ void main() {
     // the tiles' edges in a line.)
     // (round a tropical ocean island any water within 3 m of sea level is the lagoon: the
     // blurred relief there is the island's own mountain, not the sea's)
-    if (lake && (hasLevel ? level : elev) < 3.0 && (elevAt(elevUV(upE), 3.0) < 0.5 || clearSea() > 0.3 || elevSmooth(elevUV(upE)) < 1.0)) lake = false;
+    if (lake && (hasLevel ? level : elev) < 3.0 && (clearSea() > 0.3 || elevSmooth(elevUV(upE)) < 0.5)) lake = false;
     // Where the tile mesh is coarser than the data (far away), coastline and relief come from the
     // elevation grid per pixel instead (geometry cells ~ t / 160 m, see tiles.rs SPLIT_K).
     float cell = t / 160.0;
@@ -843,7 +844,10 @@ void main() {
         float dy = 2.0 * texel.y * PI * R_GROUND;
         vec3 nt = normalize(up - east * max(hE, 0.0) / dx + east * max(hW, 0.0) / dx - north * max(hN, 0.0) / dy + north * max(hS, 0.0) / dy);
         n = normalize(mix(n, nt, wTex));
-        if (wTex > 0.5 && !cover) water = h0 < 0.0;
+        if (wTex > 0.5 && !cover) {
+            water = h0 < 0.0;
+            lake = false;
+        }
         elev = mix(elev, h0, wTex);
     }
     float ao = 1.0;
@@ -855,54 +859,44 @@ void main() {
     if (water) {
         float d = -sd;
         float floorE = max(-elevSmooth(elevUV(upE)), 0.0);
-        // A tropical island's lagoon (g.micro.w: clear ocean water round the camera, and the sea
-        // floor not far down): the 1.8 km depth soundings know nothing of it. Sand flats a
-        // metre or two under the surface, with pools and channels of 10-25 m between them, in
-        // patches of a few hundred metres.
-        if (!lake && g.micro.w > 0.0) {
-            // (the soundings are 1.8 km apart: between a motu and its island they blend the
-            // lagoon with the ocean outside the reef, and read a few hundred metres)
-            lagoonK = g.micro.w * (1.0 - smoothstep(150.0, 600.0, floorE));
+        if (footprint > TEXEL_M) {
+            float lod = log2(footprint / TEXEL_M);
+            floorE = mix(floorE, max(-elevAt(elevUV(upE), lod), 0.0), smoothstep(0.0, 1.0, lod));
+        }
+        // Beyond the local reef survey use the actual soundings, including
+        // offshore banks. Filter over a pixel instead of over the camera's
+        // surroundings. A distant lake must never inherit an island lagoon.
+        float farWater = smoothstep(1500.0, 12000.0, t);
+        float mappedFloor = floorE;
+        if (!lake && clearSea() > 0.0 && floorE < 600.0) {
+            lagoonK = clearSea() * (1.0 - smoothstep(150.0, 600.0, floorE));
             float pat = groundBand(uvm + gBase, 0.0016, 5.0, 3) * 0.55 + groundBand(uvm + gBase, 0.0075, 19.0, 3) * 0.3 + groundBand(uvm + gBase, 0.04, 3.0, 2) * 0.15;
-            // (flats of 1-3 m over most of it, shelving by degrees into pools of up to 16 m)
             float deepK = smoothstep(0.46, 0.8, pat);
-            // (as the satellite has this lagoon: pale sand flats under a metre of water over
-            // much of it, turquoise where it is a few metres, blue in the pools)
             floorE = mix(floorE, 0.6 + 1.6 * smoothstep(0.15, 0.45, pat) + 4.5 * smoothstep(0.42, 0.64, pat) + 13.0 * deepK * deepK, lagoonK);
         }
         floorW = floorE;
-        float lagoonFloor = floorE;
-        // (both reach full depth within 30 m: the finest tiles' field reaches 37 m, so tiles of
-        // every size agree, no seams)
-        depth = lake ? min(max(d, 0.0) * 0.6, 18.0) : max(min(max(d, 0.0) * 0.4, 12.0), floorE * smoothstep(15.0, 30.0, d));
-        // (an oasis's lake in the dunes is a few metres of water in a hollow of sand)
-        if (lake && biome == 13) depth = mix(depth, min(max(d, 0.0) * 0.16, 3.5), sandSea().w);
-        // (a lagoon shelves gently to its own floor: not the open coast's 12 m in 30 m, which
-        // left a strip of turquoise along the beach and deep blue beyond it)
-        depth = max(max(depth, -above), 0.02); // (the shallows fade to the shore that is seen)
-        // A lagoon shelves gently from nothing at the sand to its own floor: not the open
-        // coast's 12 m in 30 m, and not the ocean floor that the terrain's mesh has under it
-        // (which some tiles know the depth of and others do not: taken after it, the lagoon
-        // ended along the tiles' edges in steps).
-        // (to its floor within 30 m of the shore, as far as every tile's shore distance reaches:
-        // further, a coarser tile knew a greater distance than a finer one and the pools were
-        // deeper in it, a seam along the tiles' edge)
-        // (40 m at most from outside it: one tile has the ocean floor's hundreds of metres
-        // there and its neighbour the shelf's twelve, and part-way into the lagoon the two
-        // showed as a seam)
-        if (lagoonK > 0.0) {
-            // (what it is mixed with outside the lagoon is the same whichever tile draws it:
-            // the soundings' depth, 12 to 40 m; a tile's own figure only where the lagoon ends)
-            float lag = max(0.03 + (lagoonFloor - 0.03) * pow(smoothstep(0.0, 30.0, d), 1.4), 0.02);
-            float outer = clamp(max(-elevSmooth(elevUV(upE)), 0.0), 12.0, 40.0);
-            depth = mix(depth, mix(outer, lag, lagoonK), smoothstep(0.0, 0.2, lagoonK));
-            // (the bed lies its depth under the surface: with the surface on the mesh itself
-            // the waves' troughs fall behind the mesh, only their crests are found, and the
-            // water shows them as pale wavy bands)
-            // (exactly: where the coarse soundings are below the sea a vertex has their depth, and
-            // where they are not, none: the surface stood 2 m over the mesh on one side of a
-            // sounding's cell and 15 m on the other, a straight seam in the water)
-            above = mix(above, -depth, smoothstep(0.0, 0.2, lagoonK));
+        d = max(d, 0.0);
+        if (lake) {
+            depth = min(d * 0.6, 18.0);
+            if (biome == 13) depth = mix(depth, min(d * 0.16, 3.5), sandSea().w);
+            depth = max(max(depth, -above), 0.02);
+        } else {
+            // The shore field saturates at 16 cells. Join the soundings
+            // inside its shortest reach. Open beaches have a gentler bed.
+            float ramp = smoothstep(0.0, 30.0, d);
+            float shelf = mix(min(d * 0.4, 12.0), min(d * 0.13, 3.9), openBeach);
+            float sounded = max(1.2, mappedFloor);
+            float coast = mix(shelf, max(shelf, sounded), smoothstep(16.0, 30.0, d));
+            depth = max(coast, -above);
+            // Resolve real depth differences across banks at altitude.
+            // Restrict the near mesh's floor correction to the shore.
+            depth = mix(depth, max(2.0, sounded), farWater);
+            if (lagoonK > 0.0) {
+                float lagoon = 0.03 + (floorE - 0.03) * pow(ramp, 1.4);
+                depth = mix(depth, lagoon, lagoonK);
+                above = mix(above, -depth, lagoonK);
+            }
+            depth = max(depth, 0.02);
         }
     }
     float nW0 = groundBand(uvm, 0.3, 71.0, 2); // breaks up the wet strip
@@ -1102,7 +1096,7 @@ void main() {
         alb = openVegetation(alb, A, C.xy, biome, gSub, t, max(strand, snowS), uvm + gBase);
         float damp = 1.0 - smoothstep(0.0, 1.2 + 0.6 * nW0, sd);
         if (seaSide) {
-            float wetReach = 2.1 + 2.8 * nW0 + 1.4 * surfEnergy();
+            float wetReach = 2.1 + 2.8 * nW0 + 1.4 * surfEnergy(t);
             damp = max(damp, 0.78 * (1.0 - smoothstep(0.4, wetReach, sd)));
         }
         // (wet coral sand is a shade darker, not brown)
@@ -1323,6 +1317,14 @@ void main() {
         // the second coordinate runs along +-cross(up, wtan): length 2 marks the minus
         vec3 Tv = mat3(gl_ObjectToWorldEXT) * (e2 * d1.x - e1 * d2.x) * sign(det);
         if (dot(cross(up, pl.wtan), Tv) < 0.0) pl.wtan *= 2.0;
+        // Store the local shore normal in the upper 12 flag bits. UV
+        // increases with tile i,j. A zero code means no nearby coastline.
+        if (!lake && sd > -36.0 && footprint < 1.6) {
+            vec2 du = vec2(1.25 / float(FIELD), 0.0);
+            vec2 slope = vec2(shoreDist(V, tuv + du) - shoreDist(V, tuv - du),
+                              shoreDist(V, tuv + du.yx) - shoreDist(V, tuv - du.yx));
+            if (dot(slope, slope) > 0.01) pl.flags |= packShore(normalize(slope));
+        }
         pl.trans = vec3(uvm, sd);
         pl.wlevel = max(-above, 0.0);
         pl.wfloor = floorW;
